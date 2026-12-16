@@ -1,0 +1,7 @@
+/target/
+/dist/
+/build/
+/deps/
+*.partial.mp4
+*.pdb
+*.obj
