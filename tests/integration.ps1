@@ -1,6 +1,7 @@
 ﻿<#
     .\tests\integration.ps1 -Bin .\dist
     .\tests\integration.ps1 -Bin .\dist -Stress
+    .\tests\integration.ps1 -Bin .\dist -VideoProfile fast60
     .\tests\integration.ps1 -Bin .\dist -SoakMinutes 30 -OutputRoot D:\VoidTests
 
     Требуются Windows 11, NVIDIA NVENC, устройство вывода звука, Python 3.10+,
@@ -12,12 +13,15 @@
 param(
     [string] $Bin = (Join-Path $PSScriptRoot '..\dist'),
     [switch] $Stress,
+    [ValidateSet('normal','fast60','eco')]
+    [string] $VideoProfile='normal',
     [ValidateScript({$_ -eq 0 -or ($_ -ge 2 -and $_ -le 350)})]
     [int] $SoakMinutes = 0,
     [string] $OutputRoot,
     [string] $Python = 'python.exe'
 )
 Set-StrictMode -Version Latest
+if ($Stress -and $VideoProfile -ne 'normal') {throw 'Для Stress используется стандартный профиль.'}
 $ErrorActionPreference = 'Stop'
 # Получаем коды возврата явно, включая отрицательные результаты analyze.py.
 if (Test-Path variable:PSNativeCommandUseErrorActionPreference) {
@@ -49,7 +53,7 @@ Write-Host "Материалы теста и отчёт сохраняются �
 if ($LASTEXITCODE -ne 0) { throw 'Не удалось собрать тестовое окно.' }
 $fixtureExe = Join-Path $build 'fixture.exe'
 $tracePath = Join-Path $run 'fixture-trace.csv'
-$mode = if ($Stress) { 'stress' } else { 'normal' }
+$mode = if ($Stress) { 'stress' } else { $VideoProfile }
 $duration = if ($SoakMinutes) { 60 * $SoakMinutes } elseif ($Stress) { 49 } else { 21 }
 $expectedClips = if ($Stress) { 20 } else { 2 }
 if ($SoakMinutes) { $expectedClips++ }

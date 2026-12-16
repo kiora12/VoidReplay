@@ -158,7 +158,7 @@
   const speedButtons = all('[data-fps]');
   function videoMode(fps) {
     if (!prefs || (prefs.height === 1080 && prefs.fps === fps && !prefs.fastNvenc)) return;
-    const mbps = fps === 60 && prefs.fastNvenc && prefs.mbps === 25 ? 20 : prefs.mbps;
+    const mbps = prefs.fastNvenc && prefs.mbps === 25 ? 20 : prefs.mbps;
     save({width:1920,height:1080,fps,mbps,fastNvenc:false});
   }
   $('light60').onclick = () => save({width:1920,height:1080,fps:60,mbps:25,fastNvenc:true});

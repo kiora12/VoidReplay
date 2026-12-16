@@ -106,7 +106,9 @@ fn tool(name: &str) -> Result<Command> {
     };
     ensure!(bin.is_file(), "Нет файла {}", bin.display());
     let mut cmd = Command::new(bin);
-    cmd.creation_flags(0x08000000)
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
+    cmd.creation_flags(CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS)
         .stdin(Stdio::null())
         .stderr(Stdio::null());
     Ok(cmd)
@@ -131,6 +133,12 @@ fn run(cmd: &mut Command, timeout: u64) -> Result<Vec<u8>> {
     }
 }
 fn check(path: &Path, streams: Option<usize>) -> Result<f64> {
+    // Exports release their packets before reaching this point. Let only one
+    // decoder verify files at a time, independently of capture and muxing.
+    static VERIFY: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = VERIFY
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let data = run(
         tool("ffprobe")?
             .args([

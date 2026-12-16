@@ -19,6 +19,15 @@ use std::{
 #[derive(Clone, Default)]
 pub struct Budget(Arc<AtomicUsize>);
 const LIMIT: usize = 512 * 1024 * 1024;
+// Keep room for incoming packets between the 100 ms sweeps.
+const SWEEP_MARGIN: usize = 4_000_000;
+
+fn tail_reserve(mbps: i32, after: i64) -> usize {
+    // Two seconds for encoder lag, 2 Mbps for audio, 20% above nominal.
+    // A long tail at 80 Mbps legitimately needs more than half the budget.
+    (after as usize + 2) * (mbps as usize + 2) * 150_000
+}
+
 impl Budget {
     fn used(&self) -> usize {
         self.0.load(Ordering::Acquire)
@@ -71,6 +80,30 @@ struct Request {
     e: i64,
     marks: Vec<i64>,
 }
+
+fn trim_history(
+    ids: &mut VecDeque<i64>,
+    ring: &mut VecDeque<Packet>,
+    requests: &VecDeque<Request>,
+    budget: &Budget,
+    cutoff: i64,
+    reserve: usize,
+) {
+    // The earliest requested IDR stays pinned even under pressure. Payloads
+    // still referenced by an export remain charged after leaving the ring.
+    let keep = requests.iter().map(|r| r.s).min().unwrap_or(i64::MAX);
+    while ids.len() > 1
+        && ids[1] <= keep
+        && (ids[1] <= cutoff || budget.used() + reserve + SWEEP_MARGIN > LIMIT)
+    {
+        ids.pop_front();
+        let min = ids[0];
+        while ring.front().is_some_and(|p| p.t < min) {
+            ring.pop_front();
+        }
+    }
+}
+
 impl Request {
     fn mark(
         last: Option<&Request>,
@@ -318,24 +351,19 @@ impl Controller {
         }
     }
     fn sweep(&mut self) {
-        // Keep enough free space for a full tail even at the high bitrate presets.
-        let reserve = ((self.cfg.after as usize + 2) * (self.cfg.mbps as usize + 2) * 150_000
-            + 4_000_000)
-            .min(LIMIT / 2);
-        let cutoff = self.last[0] - (self.cfg.before.max(self.cfg.long) + 1) * US;
-        let keep = self.requests.iter().map(|r| r.s).min().unwrap_or(i64::MAX);
-        while self.ids.len() > 1
-            && self.ids[1] <= keep
-            && (self.ids[1] <= cutoff
-                || self.budget.used() + reserve > LIMIT
-                || !self.status.replay)
-        {
-            self.ids.pop_front();
-            let min = self.ids[0];
-            while self.ring.front().is_some_and(|p| p.t < min) {
-                self.ring.pop_front();
-            }
-        }
+        let cutoff = if self.status.replay {
+            self.last[0] - (self.cfg.before.max(self.cfg.long) + 1) * US
+        } else {
+            i64::MAX
+        };
+        trim_history(
+            &mut self.ids,
+            &mut self.ring,
+            &self.requests,
+            &self.budget,
+            cutoff,
+            tail_reserve(self.cfg.mbps, self.cfg.after),
+        );
         if !self.status.replay && self.requests.is_empty() {
             self.ring.clear();
             self.ids.clear();
@@ -357,6 +385,12 @@ impl Controller {
         }
         let before = if long { self.cfg.long } else { self.cfg.before };
         let tail = self.cfg.after;
+        let reserve = tail_reserve(self.cfg.mbps, tail);
+        if self.budget.used() + reserve > LIMIT {
+            // A burst can arrive between ticks. Reclaim unpinned GOPs before
+            // selecting the start IDR, never after accepting a request.
+            self.sweep();
+        }
         let last = self.requests.back();
         let merge = last.is_some_and(|r| t < r.e);
         if self.last[0] + 2 * US < t || !self.ready() {
@@ -367,7 +401,6 @@ impl Controller {
             self.note("Буфер ещё не готов");
             return;
         };
-        let reserve = (tail as usize + 2) * (self.cfg.mbps as usize + 2) * 150_000;
         if self.budget.used() + reserve > LIMIT
             || (!merge && self.jobs.load(Ordering::Acquire) + self.requests.len() >= 4)
         {
@@ -410,13 +443,13 @@ impl Controller {
                 .filter(|p| p.t >= r.s && p.t < end && p.t + p.d <= r.s + 120 * US)
                 .cloned()
                 .collect::<Vec<_>>();
-            list.sort_by_key(|p| (p.t, p.i));
             let marks = r.marks.into_iter().map(|t| t - r.s).collect();
             let job = self.job();
             let out = self.out.clone();
             let jobs = self.jobs.clone();
             jobs.fetch_add(1, Ordering::AcqRel);
             thread::spawn(move || {
+                list.sort_by_key(|p| (p.t, p.i));
                 let result = job.clip(list, r.s, marks);
                 jobs.fetch_sub(1, Ordering::AcqRel);
                 let _ = out.send(result);
@@ -628,6 +661,62 @@ mod tests {
         )
         .unwrap();
         assert_eq!(r.e - r.s, 17 * US);
+    }
+    fn history(budget: &Budget) -> (VecDeque<i64>, VecDeque<Packet>) {
+        let ids = VecDeque::from([0, US, 2 * US, 3 * US]);
+        let packets = ids
+            .iter()
+            .map(|&t| Packet {
+                i: 0,
+                t,
+                d: US,
+                key: true,
+                data: budget.allocate(&[42]).unwrap(),
+            })
+            .collect();
+        (ids, packets)
+    }
+    #[test]
+    fn sweep_and_admission_agree() {
+        for (rate, tail, expected) in [(25, 5, 28_350_000), (80, 30, 393_600_000)] {
+            let reserve = tail_reserve(rate, tail);
+            assert_eq!(reserve, expected);
+            let budget = Budget::default();
+            // Simulate other holders without allocating hundreds of MiB.
+            budget
+                .0
+                .store(LIMIT - reserve - SWEEP_MARGIN - 2, Ordering::Relaxed);
+            let (mut ids, mut ring) = history(&budget);
+            trim_history(&mut ids, &mut ring, &VecDeque::new(), &budget, 0, reserve);
+            assert_eq!(ids.front(), Some(&(2 * US)));
+            assert_eq!(ring.len(), 2);
+            assert_eq!(budget.used() + reserve + SWEEP_MARGIN, LIMIT);
+            let req = Request::mark(None, &ids, 3 * US, 30 * US, tail * US, false).unwrap();
+            assert_eq!(req.s, 2 * US);
+            assert_eq!(req.e, (3 + tail) * US);
+        }
+    }
+    #[test]
+    fn pending_clips_pin_the_earliest_idr() {
+        let reserve = tail_reserve(80, 30);
+        let budget = Budget::default();
+        budget.0.store(LIMIT - reserve, Ordering::Relaxed);
+        let (mut ids, mut ring) = history(&budget);
+        let exporting = ring[0].clone();
+        let mut pending = VecDeque::from([
+            Request::mark(None, &ids, 2 * US, US, 0, false).unwrap(),
+            Request::mark(None, &ids, 3 * US, US, 0, false).unwrap(),
+        ]);
+        trim_history(&mut ids, &mut ring, &pending, &budget, i64::MAX, reserve);
+        assert_eq!(ids.front(), Some(&US));
+        assert_eq!(ring[0].t, US);
+        assert_eq!(budget.used(), LIMIT - reserve + 4);
+        drop(exporting);
+        assert_eq!(budget.used(), LIMIT - reserve + 3);
+        pending.pop_front();
+        trim_history(&mut ids, &mut ring, &pending, &budget, i64::MAX, reserve);
+        assert_eq!(ring[0].t, 2 * US);
+        assert_eq!(ids.front(), Some(&(2 * US)));
     }
     #[test]
     fn unique_payloads() {

@@ -98,7 +98,7 @@ class Pulse {
     std::array<int16_t, pulseSamples> wave{};
 
 public:
-    bool start() {
+    bool start(bool silent) {
         WAVEFORMATEX fmt{WAVE_FORMAT_PCM, 1, rate, rate * 2, 2, 16, 0};
         if (waveOutOpen(&device, WAVE_MAPPER, &fmt, 0, 0, CALLBACK_NULL) != MMSYSERR_NOERROR)
             return false;
@@ -106,7 +106,7 @@ public:
         for (ULONG i = 0; i < pulseSamples; ++i) {
             // 1 kHz at about -42 dBFS, short ramps to keep the edges quiet.
             const double level = std::min({1.0, i / 48.0, (pulseSamples - 1 - i) / 48.0});
-            wave[i] = static_cast<int16_t>(256.0 * level * std::sin(i * 6.283185307179586 / 48));
+            wave[i] = silent ? 0 : static_cast<int16_t>(256.0 * level * std::sin(i * 6.283185307179586 / 48));
         }
         for (size_t n = 0; n < headers.size(); ++n) {
             auto& hdr = headers[n];
@@ -240,17 +240,21 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR args, int) {
     cls.lpfnWndProc = windowProc;
     if (!RegisterClassW(&cls)) return 1;
     Pattern pattern;
-    RECT bounds{0, 0, Pattern::width, Pattern::height};
-    AdjustWindowRect(&bounds, WS_OVERLAPPEDWINDOW, FALSE);
-    auto window = CreateWindowExW(0, cls.lpszClassName, L"VOID Test Pattern", WS_OVERLAPPEDWINDOW,
-        CW_USEDEFAULT, CW_USEDEFAULT, bounds.right - bounds.left, bounds.bottom - bounds.top,
+    const bool bench = GetEnvironmentVariableW(L"VOIDREPLAY_BENCH_1080", nullptr, 0) != 0;
+    RECT bounds{0, 0, bench ? 1920 : Pattern::width, bench ? 1080 : Pattern::height};
+    const DWORD style = bench ? WS_POPUP : WS_OVERLAPPEDWINDOW;
+    AdjustWindowRect(&bounds, style, FALSE);
+    auto window = CreateWindowExW(0, cls.lpszClassName, L"VOID Test Pattern", style,
+        bench ? 0 : CW_USEDEFAULT, bench ? 0 : CW_USEDEFAULT, bounds.right - bounds.left, bounds.bottom - bounds.top,
         nullptr, nullptr, instance, nullptr);
     if (!window || !pattern.init(window)) return 1;
     SetWindowLongPtrW(window, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(&pattern));
     ShowWindow(window, SW_SHOWNOACTIVATE);
+    if (bench) SetWindowPos(window, HWND_BOTTOM, 0, 0, 0, 0,
+                           SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
     Trace trace(seconds);
     Pulse pulse;
-    pattern.audio = pulse.start();
+    pattern.audio = pulse.start(bench);
     const auto start = GetTickCount64();
     HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
     LARGE_INTEGER first{};

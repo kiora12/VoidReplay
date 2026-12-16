@@ -56,7 +56,7 @@ int state=-1;
 UINT taskbar=0;
 bool diagnostic=false;
 void (*wake_ui)() = nullptr;
-constexpr auto hostTitle=L"VoidReplay.Instance.0.1.2";
+constexpr auto hostTitle=L"VoidReplay.Instance.0.1.3";
 void push(int index) {
     if(index==6 && !actions.empty() && actions.back().first==6)return;
     if(actions.size()<64)actions.emplace_back(index,vr_now());

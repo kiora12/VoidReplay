@@ -4,6 +4,7 @@
 #define NOMINMAX
 #endif
 #include "vr.h"
+#include "frame_clock.h"
 #include <windows.h>
 #include <d3d11_4.h>
 #include <dxgi1_6.h>
@@ -486,9 +487,8 @@ void record(Sink sink, uintptr_t target, bool monitor, int width, int height, in
     capture.session.StartCapture();
     const auto started = GetTickCount64();
     auto nextDeviceCheck = started + 1000;
-    int64_t previous = -1;
-    int64_t due = -1;
-    const auto period = encoder.framePeriod();
+    FrameClock clock(fps);
+    uint64_t captured = 0, submitted = 0;
     const auto drop = [&](int n) { sink.event(sink.ctx, 2, n, "Пропущены кадры захвата"); };
     try {
         while (!sink.stopped(sink.ctx) && !wake->closed.load()) {
@@ -502,7 +502,7 @@ void record(Sink sink, uintptr_t target, bool monitor, int width, int height, in
                     break;
                 }
                 check(gpu.device->GetDeviceRemovedReason(), "Видеоустройство потеряно. Запустите повтор заново");
-                if (previous < 0 && now - started > 8000)
+                if (!clock.started() && now - started > 8000)
                     throw Error("Нет кадров WGC. Разверните игру и проверьте доступность захвата.");
                 const auto screen = display();
                 if (screen != current || !dxgi->IsCurrent()) {
@@ -516,15 +516,21 @@ void record(Sink sink, uintptr_t target, bool monitor, int width, int height, in
 
             auto frame = capture.pool.TryGetNextFrame();
             if (!frame) continue;
-            int stale = 0;
+            ++captured;
+            int candidates = 0;
+            auto pending = clock;
             for (int i = 1; i < depth; ++i) {
                 auto fresher = capture.pool.TryGetNextFrame();
                 if (!fresher) break;
+                const int64_t older = frame.SystemRelativeTime().count() / 10;
+                if (pending.ready(older)) {
+                    pending.submit(older);
+                    ++candidates;
+                }
                 frame.Close();
                 frame = std::move(fresher);
-                ++stale;
+                ++captured;
             }
-            if (stale) drop(stale);
             const auto size = frame.ContentSize();
             if (size.Width <= 0 || size.Height <= 0) {
                 frame.Close();
@@ -539,10 +545,16 @@ void record(Sink sink, uintptr_t target, bool monitor, int width, int height, in
                 continue;
             }
             const int64_t pts = frame.SystemRelativeTime().count() / 10;
-            if (pts <= previous || pts + 500 < due) {
+            if (!clock.ready(pts)) {
                 // Deliberate rate limiting is not an overload drop.
                 frame.Close();
                 continue;
+            }
+            // Replacing an older WGC frame with a newer frame in the same
+            // output interval is not a lost video frame.
+            if (candidates) {
+                const int lost = candidates - (pending.ready(pts) ? 0 : 1);
+                if (lost > 0) drop(lost);
             }
             auto* targetFrame = encoder.acquire();
             if (!targetFrame) {
@@ -553,14 +565,18 @@ void record(Sink sink, uintptr_t target, bool monitor, int width, int height, in
             converter.convert(frame, encoder, *targetFrame);
             frame.Close();
             encoder.submit(*targetFrame, pts);
-            due = ((due < 0 || pts - due >= period) ? pts : due) + period;
-            previous = pts;
+            clock.submit(pts);
+            ++submitted;
         }
     } catch (const winrt::hresult_error&) {
         if (!wake->closed.load() && (!window || IsWindow(window))) throw;
         wake->closed.store(true);
     }
     encoder.finish();
+    char stats[128]{};
+    std::snprintf(stats, sizeof(stats), "WGC %llu, NVENC %llu", static_cast<unsigned long long>(captured),
+        static_cast<unsigned long long>(submitted));
+    sink.event(sink.ctx, 0, 0, stats);
     if (wake->closed.load()) sink.event(sink.ctx, 1, 0, "Источник видео закрыт");
 }
 } // namespace

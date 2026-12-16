@@ -182,16 +182,19 @@ fn self_test(args: &[String]) -> Result<()> {
         after: 2,
         ..Default::default()
     };
-    let stress = args.get(4).is_some_and(|x| x == "stress");
-    let standard = args.get(4).is_some_and(|x| x == "default");
-    if args.get(4).is_some_and(|x| x == "eco") {
+    let mode = args.get(4).map(String::as_str).unwrap_or("normal");
+    let stress = mode == "stress";
+    let standard = mode == "default";
+    let long_fast = mode == "fast60-long";
+    let render_bench = matches!(mode, "bench-p4" | "bench-p2");
+    if mode == "eco" {
         s.fps = 30;
     }
-    if args.get(4).is_some_and(|x| x == "fast60") {
+    if matches!(mode, "fast60" | "fast60-long" | "bench-p2") {
         s.mbps = 25;
         s.fast_nvenc = true;
     }
-    if standard {
+    if standard || long_fast || render_bench {
         s.before = 30;
         s.long = 90;
         s.after = 5;
@@ -206,7 +209,11 @@ fn self_test(args: &[String]) -> Result<()> {
     let start = native::now();
     let mut done = 0;
     let mut status = Status::default();
-    let mut actions = if standard {
+    let mut actions = if render_bench {
+        vec![]
+    } else if long_fast {
+        vec![(32, "clip"), (94, "long")]
+    } else if standard {
         vec![(32, "clip")]
     } else if stress {
         let mut v = vec![(2, "record")];
@@ -225,28 +232,39 @@ fn self_test(args: &[String]) -> Result<()> {
             (17, "clip"),
         ]
     };
-    let mut final_at = if standard {
+    let mut final_at = if render_bench {
+        13
+    } else if long_fast {
+        102
+    } else if standard {
         40
     } else if stress {
         49
     } else {
         21
     };
-    if let Some(t) = args
-        .get(5)
-        .and_then(|v| v.parse::<i64>().ok())
-        .filter(|t| *t > 60)
-    {
-        final_at = t;
-        actions.push((t - 4, "long"));
-    }
-    let count = if standard {
+    let mut count = if render_bench {
+        0
+    } else if long_fast {
+        2
+    } else if standard {
         1
     } else if stress {
         21
     } else {
         3
-    } + (final_at > 60) as i32;
+    };
+    if !render_bench
+        && !long_fast
+        && let Some(t) = args
+            .get(5)
+            .and_then(|v| v.parse::<i64>().ok())
+            .filter(|t| *t > 60)
+    {
+        final_at = t;
+        count += 1;
+        actions.push((t - 4, "long"));
+    }
     while native::now() - start < final_at * US {
         if let Ok(u) = session.rx.recv_timeout(Duration::from_millis(100)) {
             match u {
@@ -277,6 +295,13 @@ fn self_test(args: &[String]) -> Result<()> {
         }
     }
     session.stop();
+    log(&format!(
+        "TEST replay {:.3}s, {} bytes, {} drops",
+        status.seconds, status.memory, status.drops
+    ));
+    if render_bench {
+        ensure!(status.seconds >= 10.0, "Тест не накопил 10 секунд повтора");
+    }
     drop(rtx);
     while let Ok(r) = results.recv_timeout(Duration::from_secs(60)) {
         match r {
