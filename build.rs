@@ -21,6 +21,7 @@ fn main() {
         .files([
             "native/mux.cpp",
             "native/desktop.cpp",
+            "native/test_click.cpp",
             "native/video.cpp",
             "native/audio.cpp",
         ])

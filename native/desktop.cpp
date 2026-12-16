@@ -54,6 +54,14 @@ bool activeGlobal{},editing{};
 NOTIFYICONDATAW ni{};
 int state=-1;
 UINT taskbar=0;
+bool diagnostic=false;
+void (*wake_ui)() = nullptr;
+constexpr auto hostTitle=L"VoidReplay.Instance.0.1.1";
+void push(int index) {
+    if(index==6 && !actions.empty() && actions.back().first==6)return;
+    if(actions.size()<64)actions.emplace_back(index,vr_now());
+    if(wake_ui)wake_ui();
+}
 
 void bind(){
     const HWND fg=GetForegroundWindow();
@@ -65,7 +73,7 @@ void bind(){
         if(registered[i])UnregisterHotKey(host,20+i);
         registered[i]=0;
         if(v && !RegisterHotKey(host,20+i,(v>>16)|MOD_NOREPEAT,v&65535)){
-            if(!(blocked&(1u<<i))&&actions.size()<32)actions.emplace_back(10+i,vr_now());
+            if(!(blocked&(1u<<i)))push(10+i);
             blocked|=1u<<i;
         }else {registered[i]=v;blocked&=~(1u<<i);}
     }
@@ -73,20 +81,27 @@ void bind(){
 LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp){
     if(w==host&&msg==taskbar&&taskbar)Shell_NotifyIconW(NIM_ADD,&ni);
     if(msg==WM_TIMER){
-        if(w==host)bind();
+        if(w==host){
+            if(!diagnostic)bind();
+            if(wake_ui)wake_ui();
+        }
         if(w==toast){ShowWindow(w,SW_HIDE);KillTimer(w,1);}
         return 0;
     }
-    if(msg==WM_HOTKEY&&wp>=20&&wp<26){
+    if(w==host&&!diagnostic&&msg==WM_HOTKEY&&wp>=20&&wp<26){
         if(!editing&&(wp==25||activeGlobal||GetForegroundWindow()==selected)&&actions.size()<32)
-            actions.emplace_back(int(wp-20),vr_now());
+            push(int(wp-20));
         return 0;
     }
-    if(msg==WM_APP+10){
-        if(lp==WM_LBUTTONUP)actions.emplace_back(6,vr_now());
-        if(lp==WM_RBUTTONUP){
+    if(w==host&&msg==WM_APP+11){push(6);return 0;}
+    if(w==host&&msg==WM_APP+10){
+        if(lp==WM_LBUTTONUP)push(6);
+        if(!diagnostic&&lp==WM_RBUTTONUP){
             HMENU menu=CreatePopupMenu();
             AppendMenuW(menu,MF_STRING,7,L"Открыть VOID//REPLAY");
+            AppendMenuW(menu,MF_STRING,6,L"Оверлей");
+            AppendMenuW(menu,MF_STRING,10,L"Перезапустить панель");
+            AppendMenuW(menu,MF_SEPARATOR,0,nullptr);
             AppendMenuW(menu,MF_STRING,1,L"Сохранить момент");
             AppendMenuW(menu,MF_STRING,3,state&2?L"Завершить запись":L"Начать запись");
             AppendMenuW(menu,MF_STRING,9,state&1?L"Выключить повтор":L"Включить повтор");
@@ -94,8 +109,9 @@ LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp){
             AppendMenuW(menu,MF_STRING,8,L"Выйти");
             POINT p; GetCursorPos(&p); SetForegroundWindow(w);
             int i=TrackPopupMenu(menu,TPM_RETURNCMD|TPM_RIGHTBUTTON,p.x,p.y,0,w,nullptr);
+            PostMessageW(w,WM_NULL,0,0);
             DestroyMenu(menu);
-            if(i)actions.emplace_back(i-1,vr_now());
+            if(i)push(i-1);
         }
         return 0;
     }
@@ -119,23 +135,41 @@ extern "C" void vr_sources(void* ctx,Source item){
     EnumWindows(add_window,(LPARAM)&l);
     EnumDisplayMonitors(nullptr,nullptr,add_monitor,(LPARAM)&l);
 }
-extern "C" void vr_desktop(uintptr_t hwnd){
+extern "C" int vr_desktop(uintptr_t hwnd,int test,void (*wake)()){
     panel=(HWND)hwnd;
+    diagnostic=test!=0;
+    wake_ui=wake;
     SetWindowDisplayAffinity(panel,WDA_EXCLUDEFROMCAPTURE);
-    taskbar=RegisterWindowMessageW(L"TaskbarCreated");
+    if(!diagnostic)taskbar=RegisterWindowMessageW(L"TaskbarCreated");
     WNDCLASSW cls{};cls.hInstance=GetModuleHandleW(nullptr);cls.lpfnWndProc=proc;cls.lpszClassName=L"VoidReplayHostV1";
     RegisterClassW(&cls);
-    host=CreateWindowExW(WS_EX_TOOLWINDOW,cls.lpszClassName,L"",WS_POPUP,0,0,1,1,nullptr,nullptr,cls.hInstance,nullptr);
+    host=CreateWindowExW(WS_EX_TOOLWINDOW,cls.lpszClassName,diagnostic?L"VOID test":hostTitle,WS_POPUP,0,0,1,1,nullptr,nullptr,cls.hInstance,nullptr);
+    if(!host||!SetTimer(host,2,100,nullptr))return 0;
+    if(diagnostic)return 1;
     toast=CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_TOPMOST|WS_EX_NOACTIVATE|WS_EX_TRANSPARENT|WS_EX_LAYERED,cls.lpszClassName,L"",WS_POPUP,0,0,1,1,nullptr,nullptr,cls.hInstance,nullptr);
     SetLayeredWindowAttributes(toast,0,248,LWA_ALPHA);
     SetWindowDisplayAffinity(toast,WDA_EXCLUDEFROMCAPTURE);
-    SetTimer(host,2,100,nullptr);
     ni.cbSize=sizeof(ni);ni.hWnd=host;ni.uID=1; ni.uFlags=NIF_ICON|NIF_TIP|NIF_MESSAGE; ni.uCallbackMessage=WM_APP+10;
     ni.hIcon=LoadIconW(nullptr,IDI_APPLICATION);
     wcscpy_s(ni.szTip,L"VOID//REPLAY");
     Shell_NotifyIconW(NIM_ADD,&ni);
+    return 1;
+}
+extern "C" void vr_test_open(){
+    if(diagnostic)PostMessageW(host,WM_APP+10,1,WM_LBUTTONUP);
+}
+extern "C" void vr_activate(){
+    auto capture=GetCapture();
+    if(capture&&(capture==host||capture==panel||IsChild(panel,capture)))ReleaseCapture();
+    if(!diagnostic&&GetForegroundWindow()!=panel)SetForegroundWindow(panel);
+}
+extern "C" intptr_t vr_monitor(uintptr_t target,int display){
+    if(target&&display)return static_cast<intptr_t>(target);
+    auto active=target?(HWND)target:GetForegroundWindow();
+    return (intptr_t)MonitorFromWindow(active?active:panel,MONITOR_DEFAULTTONEAREST);
 }
 extern "C" void vr_tray(int mode){
+    if(diagnostic)return;
     if(state==mode)return;state=mode;
     auto old=ni.hIcon;
     DWORD px[32*32]{};
@@ -151,6 +185,7 @@ extern "C" void vr_tray(int mode){
     if(old&&old!=LoadIconW(nullptr,IDI_APPLICATION))DestroyIcon(old);
 }
 extern "C" void vr_notice(const wchar_t* txt){
+    if(diagnostic)return;
     notice=txt;
     MONITORINFO m{sizeof(m)};
     GetMonitorInfoW(MonitorFromWindow(selected?selected:panel,MONITOR_DEFAULTTOPRIMARY),&m);
@@ -159,6 +194,7 @@ extern "C" void vr_notice(const wchar_t* txt){
     InvalidateRect(toast,nullptr,TRUE); SetTimer(toast,1,2700,nullptr);
 }
 extern "C" uint32_t vr_bind(const uint32_t* keys,uintptr_t game,int global,int edit,int test){
+    if(diagnostic)return 0;
     for(int i=0;i<6;i++)if(registered[i]){UnregisterHotKey(host,20+i);registered[i]=0;}
     uint32_t fail=0;
     if(test)for(int i=0;i<6;i++) {
@@ -174,6 +210,9 @@ extern "C" int vr_poll(int64_t* t){
     auto [i,ts]=actions.front();actions.pop_front(); *t=ts;return i;
 }
 extern "C" void vr_desktop_end(){
+    wake_ui=nullptr;
+    KillTimer(host,2);
+    if(diagnostic){DestroyWindow(host);return;}
     for(int i=0;i<6;i++)UnregisterHotKey(host,20+i);
     Shell_NotifyIconW(NIM_DELETE,&ni);
     DestroyIcon(ni.hIcon);DestroyWindow(host);DestroyWindow(toast);
@@ -181,8 +220,12 @@ extern "C" void vr_desktop_end(){
 extern "C" int vr_single(){
     HANDLE h=CreateMutexW(nullptr,FALSE,L"Local\\VoidReplay.Single.0.1");
     if(h&&GetLastError()==ERROR_ALREADY_EXISTS){
-        HWND x=FindWindowW(nullptr,L"VOID//REPLAY");
-        if(x){ShowWindow(x,SW_RESTORE);SetForegroundWindow(x);}
+        HWND x=FindWindowW(L"VoidReplayHostV1",hostTitle);
+        if(x){
+            DWORD pid=0;GetWindowThreadProcessId(x,&pid);
+            if(pid)AllowSetForegroundWindow(pid);
+            PostMessageW(x,WM_APP+11,0,0);
+        }else MessageBoxW(nullptr,L"VOID уже запущен. Для обновления сохраните нужные моменты, выберите «Выйти» в трее и снова запустите VOID.",L"VOID//REPLAY",MB_OK|MB_ICONINFORMATION);
         CloseHandle(h);return 0;
     }
     return 1;

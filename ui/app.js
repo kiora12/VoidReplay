@@ -43,6 +43,9 @@
     return mb < 1024 ? mb.toFixed(1) + ' МБ' : (mb / 1024).toFixed(2) + ' ГБ';
   }
   const glyphs = {
+    widgets:'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',
+    settings:'M9 4l1-2h4l1 2 2 1 2.5.1 2 3.5L20 11v2l1.5 2.4-2 3.5L17 19l-2 1-1 2h-4l-1-2-2-1-2.5-.1-2-3.5L4 13v-2L2.5 8.6l2-3.5L7 5zM8.5 12a3.5 3.5 0 1 0 7 0 3.5 3.5 0 1 0-7 0',
+    grip:'M6 9h.2M12 9h.2M18 9h.2M6 15h.2M12 15h.2M18 15h.2',
     screen:'M4 4h16q1 0 1 1v11H3V5q0-1 1-1zM8 20h8M12 16v4',
     window:'M3 4H21V20H3ZM3 9H21M6 6.5h.3M9 6.5h.3',
     gallery:'M3 4H21V20H3ZM3 8h18M3 16h18M10 4v4M15 4v4M10 16v4M15 16v4',
@@ -112,7 +115,7 @@
         put($('heading'), [...button.childNodes].find(n => n.nodeType === Node.TEXT_NODE)?.textContent);
       } else button.removeAttribute('aria-current');
     }
-    if (id === 'gallery' || id === 'audio') send('refresh');
+    if (!state?.overlay && (id === 'gallery' || id === 'audio')) send('refresh');
     if (state) render(true);
     document.querySelector('main').scrollTo(0,0);
     $('heading').focus({preventScroll:true});
@@ -137,7 +140,7 @@
   const defaultOrder = ['replay','clip','long','record','pause','mark'];
   const actionNames = {
     replay:'Включить повтор', clip:'Сохранить момент', long:'Длинный повтор',
-    record:'Начать или завершить запись', pause:'Пауза и продолжение', mark:'Добавить метку', panel:'Открыть панель'
+    record:'Начать или завершить запись', pause:'Пауза и продолжение', mark:'Добавить метку', panel:'Открыть или скрыть оверлей'
   };
   const keyActions = ['clip','long','record','pause','mark','panel'];
   const buttonFor = name => document.querySelector('button[data-cmd="' + name + '"]');
@@ -152,6 +155,14 @@
   const recommended = {
     width:1920,height:1080,fps:60,mbps:20,bitrates:[320,128,192],before:30,long:90,after:5
   };
+  const speedButtons = all('[data-fps]');
+  function videoMode(fps) {
+    if (!prefs || (prefs.height === 1080 && prefs.fps === fps)) return;
+    save({width:1920,height:1080,fps});
+  }
+  for (const button of speedButtons) button.onclick = () => videoMode(Number(button.dataset.fps));
+  const alternateRate = () => prefs.height === 1080 && prefs.fps === 30 ? 60 : 30;
+  $('switch-rate').onclick = () => videoMode(alternateRate());
   $('apply-profile').onclick = () => {
     save(recommended);
     toast(state?.active ? 'Профиль подготовлен для следующего захвата.' : 'Профиль 1080p60 применён.');
@@ -717,7 +728,7 @@
     startReplay.classList.toggle('accent',!replay && !recordFirst);
     record.classList.toggle('accent',!recording && recordFirst);
     record.classList.toggle('danger',recording);
-    put(startReplay.querySelector('span'), replay ? 'Выключить' : 'Включить повтор');
+    put(startReplay.querySelector('span'), replay ? 'Выключить повтор' : 'Включить повтор');
     put(record.querySelector('span'), recording ? 'Завершить' : 'Начать запись');
     draw(record.querySelector('i'),recording ? 'stop' : 'record');
     startReplay.title = record.title = ready ? '' : 'Сначала выберите источник захвата';
@@ -735,6 +746,8 @@
     label(mark,'Добавить метку · ' + prefs.keys[4]);
     draw(pause.querySelector('i'), paused ? 'play' : 'pause');
     put($('profile'),running.height+'p · '+running.fps+' кадр/с · '+running.mbps+' Мбит/с');
+    $('switch-rate').hidden = false;
+    put($('switch-rate'),alternateRate() === 30 ? 'Экономный · 1080p30' : 'Обычный · 1080p60');
     const sources = running.audio === 'off' ? [] : [
       {game:'Звук игры',system:'Звук Windows'}[running.audio],
       running.mic && 'Микрофон',running.chat && 'Чат'
@@ -745,6 +758,235 @@
     put($('drops'),'Пропущено кадров — '+(state.drops || 0));
     put($('last-message'),lastMessage);
   }
+  // The host chooses full-screen vs normal window bounds. Coordinates are
+  // fractions of each widget's available travel area so DPI changes are safe.
+  const overlay = $('overlay');
+  const widgets = ['capture','audio','clips'];
+  const widgetFor = id => $('widget-'+id);
+  const toggleFor = id => document.querySelector('[data-widget-toggle="'+id+'"]');
+  const overlayAction = cmd => document.querySelector('[data-overlay-cmd="'+cmd+'"]');
+  let overlayOpen = false, drag = null, layoutKey = '', clipKey = '', panelTarget = null;
+  const clamp = (x,lo,hi) => Math.min(hi,Math.max(lo,x));
+  const layoutOf = id => prefs?.overlayLayout?.[id] || {};
+  function widgetBounds(id) {
+    const widget = widgetFor(id), bar = $('overlay-toolbar');
+    const pad = innerHeight < 630 ? 8 : 14;
+    const top = bar.offsetTop + bar.offsetHeight + pad;
+    return {
+      left:pad, top,
+      travelX:Math.max(0,innerWidth - widget.offsetWidth - 2*pad),
+      travelY:Math.max(0,innerHeight - top - widget.offsetHeight - pad)
+    };
+  }
+  function putWidget(widget,x,y) {
+    widget.style.left = Math.round(x)+'px';
+    widget.style.top = Math.round(y)+'px';
+  }
+  function arrangeOverlay() {
+    if (!overlayOpen || drag) return;
+    const gap = innerHeight < 630 ? 9 : 18;
+    const capture = widgetFor('capture'), audio = widgetFor('audio');
+    const leftHeight = capture.offsetHeight + audio.offsetHeight + (!capture.hidden && !audio.hidden ? gap : 0);
+    const bounds = widgetBounds('capture');
+    const room = innerHeight - bounds.top - bounds.left;
+    const offsetY = Math.min(innerHeight*.065,Math.max(0,(room-leftHeight)*.35));
+    for (const id of widgets) {
+      const widget = widgetFor(id);
+      if (widget.hidden) continue;
+      const b = widgetBounds(id), saved = layoutOf(id);
+      const edge = clamp(innerWidth*.025-b.left,0,45);
+      let x = id === 'clips' ? b.travelX-edge : edge;
+      let y = offsetY;
+      if (id === 'audio' && !capture.hidden) y += capture.offsetHeight+gap;
+      if (Number.isFinite(saved.x)) x = saved.x*b.travelX;
+      if (Number.isFinite(saved.y)) y = saved.y*b.travelY;
+      putWidget(widget,b.left+clamp(x,0,b.travelX),b.top+clamp(y,0,b.travelY));
+    }
+  }
+  window.addEventListener('resize',arrangeOverlay);
+  function saveWidget(id,fields) {
+    save({overlayLayout:{...prefs.overlayLayout,[id]:{...layoutOf(id),...fields}}});
+  }
+  function moveWidget(id,x,y,b,commit) {
+    const left = clamp(x-b.left,0,b.travelX), top = clamp(y-b.top,0,b.travelY);
+    putWidget(widgetFor(id),b.left+left,b.top+top);
+    if (commit) saveWidget(id,{x:left/(b.travelX || 1),y:top/(b.travelY || 1)});
+  }
+  for (const grip of all('[data-drag]')) {
+    const id = grip.dataset.drag, widget = widgetFor(id);
+    grip.onpointerdown = event => {
+      if (event.button !== 0 || drag) return;
+      grip.focus({preventScroll:true});
+      grip.setPointerCapture(event.pointerId);
+      drag = {id,pointer:event.pointerId,dx:event.clientX-widget.offsetLeft,dy:event.clientY-widget.offsetTop,b:widgetBounds(id)};
+      widget.classList.add('dragging');
+    };
+    grip.onpointermove = event => {
+      if (drag?.pointer !== event.pointerId || drag.id !== id) return;
+      moveWidget(id,event.clientX-drag.dx,event.clientY-drag.dy,drag.b,false);
+    };
+    function finishMove(event) {
+      if (drag?.pointer !== event.pointerId || drag.id !== id) return;
+      const last = drag;
+      drag = null;
+      widget.classList.remove('dragging');
+      if (event.type === 'pointerup') moveWidget(id,event.clientX-last.dx,event.clientY-last.dy,last.b,true);
+      else arrangeOverlay();
+    }
+    grip.onpointerup = grip.onlostpointercapture = grip.onpointercancel = finishMove;
+    grip.onkeydown = event => {
+      const delta = {ArrowUp:[0,-1],ArrowDown:[0,1],ArrowLeft:[-1,0],ArrowRight:[1,0]}[event.key];
+      if (!delta || drag) return;
+      event.preventDefault();
+      const step = event.shiftKey ? 40 : 10;
+      moveWidget(id,widget.offsetLeft+delta[0]*step,widget.offsetTop+delta[1]*step,widgetBounds(id),true);
+    };
+  }
+  for (const id of widgets) {
+    toggleFor(id).onclick = () => saveWidget(id,{hidden:!widgetFor(id).hidden});
+    document.querySelector('[data-dismiss="'+id+'"]').onclick = () => {
+      toggleFor(id).focus();
+      saveWidget(id,{hidden:true});
+    };
+  }
+  $('open-overlay').onclick = () => send('overlay');
+  $('overlay-reset').onclick = () => save({overlayLayout:{}});
+  $('overlay-close').onclick = () => send('hide');
+  let onBackdrop = false;
+  overlay.onpointerdown = event => { onBackdrop = event.target === overlay && event.button === 0; };
+  overlay.onclick = event => {
+    if ((onBackdrop || event.detail === 0) && event.target === overlay) send('hide');
+    onBackdrop = false;
+  };
+  function panel(id,clipId = null) {
+    panelTarget = {id,clipId};
+    navigate(id);
+    send('show-panel');
+  }
+  for (const button of all('[data-panel]')) button.onclick = () => panel(button.dataset.panel);
+  for (const button of all('[data-overlay-cmd]')) button.onclick = () => {
+    if (!state.active && !state.sources.some(s => s.id === prefs.source)) {
+      panel('home');
+      return;
+    }
+    send(button.dataset.overlayCmd);
+  };
+  channels.forEach(([,name,glyph],i) => {
+    const channel = el('div'), row = el('div','overlay-channel');
+    const desc = el('span'), gain = el('small'), level = el('div','level');
+    row.id = 'overlay-channel-'+i;
+    level.id = 'overlay-peak-'+i;
+    level.setAttribute('role','meter');
+    level.setAttribute('aria-label',name+', уровень сигнала');
+    level.setAttribute('aria-valuemin','0');
+    level.setAttribute('aria-valuemax','100');
+    level.append(el('span'));
+    row.append(icon(glyph),desc,gain);
+    channel.append(row,level);
+    $('overlay-levels').append(channel);
+  });
+  function overlayAudio(s) {
+    const names = [
+      s.audio === 'off' ? '' : s.audio === 'system' ? 'Звук Windows' : 'Звук игры',
+      s.audio !== 'off' && s.mic && (state.mics.find(m => m.id === s.mic)?.name || 'Микрофон'),
+      s.audio === 'game' && s.chat && (state.sources.find(src => src.pid === s.chat)?.name || 'Голосовой чат')
+    ];
+    names.forEach((name,i) => {
+      const row = $('overlay-channel-'+i), level = $('overlay-peak-'+i);
+      const text = name || ['Звук игры','Микрофон','Голосовой чат'][i];
+      row.classList.toggle('off',!name);
+      put(row.querySelector('span'),text);
+      row.title = text;
+      put(row.lastChild,name ? s.volumes[i]+'%' : 'Выкл.');
+      const percent = name && state.active ? clamp(Math.round(state.peaks?.[i] || 0),0,100) : 0;
+      level.setAttribute('aria-valuenow',String(percent));
+      level.firstChild.style.clipPath = 'inset(0 '+(100-percent)+'% 0 0)';
+    });
+  }
+  function overlayClips() {
+    const clips = (state.clips || []).slice(0,3);
+    const signature = JSON.stringify(clips);
+    if (signature === clipKey) return;
+    clipKey = signature;
+    const list = $('overlay-clips');
+    list.replaceChildren();
+    if (!clips.length) list.append(el('p','','Здесь появятся сохранённые моменты и записи.'));
+    for (const clip of clips) {
+      const button = el('button','overlay-clip'), details = el('span','details');
+      const game = typeof clip.game === 'string' && clip.game ? clip.game.replace(/\.exe$/i,'') : clip.name;
+      const info = [dateText(clip.date,readableDay),dateText(clip.date,readableTime)].filter(Boolean);
+      details.append(el('span','',game),el('span','hint',info.join(' · ')));
+      button.append(icon('play'), details, el('time','',clip.duration > 0 ? seconds(clip.duration) : '—'));
+      button.title = clip.name;
+      button.onclick = () => panel('gallery',clip.id);
+      list.append(button);
+    }
+    arrangeOverlay();
+  }
+  function overlayCapture(s) {
+    const {recording,replay,paused,elapsed} = state;
+    const src = state.sources.find(x => x.id === s.source);
+    const source = $('overlay-source'), status = $('overlay-record-status');
+    const name = src?.name || (s.source ? 'Источник недоступен' : 'Выбрать окно игры');
+    put(source.querySelector('span'),name);
+    source.title = name + ' · Выбор источника';
+    draw(source.firstElementChild,src?.monitor ? 'screen' : 'window');
+    put($('overlay-elapsed'),seconds(recording ? elapsed : 0,true));
+    put(status,recording ? (paused ? 'Пауза' : 'Идёт запись') : 'Запись видео');
+    status.dataset.state = recording ? (paused ? 'pause' : 'record') : 'idle';
+    const record = overlayAction('record'), pause = overlayAction('pause'), mark = overlayAction('mark');
+    record.classList.toggle('danger',recording);
+    put(record.querySelector('span'),recording ? 'Завершить' : 'Начать запись');
+    draw(record.querySelector('i'),recording ? 'stop' : 'record');
+    pause.disabled = !recording;
+    mark.disabled = !recording || paused;
+    draw(pause.firstElementChild,paused ? 'play' : 'pause');
+    const toggle = overlayAction('replay');
+    toggle.setAttribute('aria-pressed',String(!!replay));
+    toggle.title = replay ? 'Выключить повтор' : 'Включить повтор';
+    put($('overlay-buffer'),replay ? seconds(state.seconds)+' / '+seconds(Math.max(s.long,s.before)) : 'Выключен');
+    for (const [i,cmd] of keyActions.slice(0,5).entries()) {
+      const button = overlayAction(cmd), key = prefs.keys[i];
+      const text = cmd === 'pause' && paused ? 'Продолжить' : actionNames[cmd];
+      label(button,text+' · '+key);
+      const shortcut = button.querySelector('kbd');
+      if (shortcut) {
+        put(shortcut,key);
+        shortcut.hidden = key.length > 10;
+      }
+      if (i < 2) button.disabled = !replay || !state.seconds;
+    }
+  }
+  function drawOverlay() {
+    const s = state.active && state.runningSettings ? state.runningSettings : prefs;
+    put($('overlay-clock'),readableTime.format(new Date()));
+    const signature = JSON.stringify([prefs.overlayLayout,prefs.theme,prefs.layout,prefs.keys]);
+    const changed = signature !== layoutKey;
+    if (changed) {
+      layoutKey = signature;
+      for (const id of widgets) {
+        widgetFor(id).hidden = layoutOf(id).hidden === true;
+        toggleFor(id).setAttribute('aria-pressed',String(!widgetFor(id).hidden));
+      }
+    }
+    if (!widgetFor('capture').hidden) overlayCapture(s);
+    if (!widgetFor('audio').hidden) overlayAudio(s);
+    if (!widgetFor('clips').hidden) overlayClips();
+    if (changed) arrangeOverlay();
+  }
+  function setOverlay(open) {
+    if (overlayOpen === open) return;
+    overlayOpen = open;
+    layoutKey = '';
+    drag = null;
+    onBackdrop = false;
+    all('.widget.dragging').forEach(w => w.classList.remove('dragging'));
+    if (open) all('dialog[open]').forEach(dialog => dialog.close());
+    document.documentElement.classList.toggle('overlay-active',open);
+    document.body.classList.toggle('overlay-active',open);
+    overlay.hidden = !open;
+    if (open) toggleFor('capture').focus({preventScroll:true});
+  }
   let fullKey = '';
   function render(force = false) {
     const {active,replay,recording,paused,runningSettings} = state;
@@ -752,17 +994,26 @@
     if (force || key !== fullKey) {
       fullKey = key;
       devices();
+      $('open-overlay').title = 'Оверлей · ' + prefs.keys[5];
       settingsControls.forEach(input => setValue(input,prefs[input.dataset.pref]));
       setValue($('resolution'),prefs.height);
+      for (const button of speedButtons) {
+        const selected = prefs.height === 1080 && prefs.fps === Number(button.dataset.fps);
+        button.setAttribute('aria-pressed',String(selected));
+      }
       put($('dir'),prefs.dir);
       mixer();
       bindings();
       appearance();
     }
+    if (overlayOpen) { drawOverlay(); return; }
     const changes = active && runningSettings && modeFields.some(field =>
       JSON.stringify(prefs[field]) !== JSON.stringify(runningSettings[field]));
+    const newMode = changes && (runningSettings.height !== prefs.height || runningSettings.fps !== prefs.fps);
+    const modeName = s => s.height + 'p' + s.fps;
     put($('pending'),changes && runningSettings.audio !== 'off' && runningSettings.mic && !prefs.mic ?
       'Микрофон продолжает запись до остановки захвата. Новые настройки применятся при следующем запуске.' :
+      newMode ? 'Сейчас ' + modeName(runningSettings) + '. При следующем запуске захвата — ' + modeName(prefs) + '.' :
       'Изменения вступят в силу после остановки захвата.');
     $('pending').hidden = !changes || !['home','audio','quality'].includes(current);
     const status = $('status');
@@ -790,12 +1041,23 @@
     if (!next?.settings) return;
     state = next;
     prefs = next.settings;
+    setOverlay(!!next.overlay);
     if (next.message && (next.message !== lastMessage || next.messageId !== lastMessageId)) {
       lastMessage = next.message;
       lastMessageId = next.messageId;
       toast(next.message);
     }
     render();
+    if (!overlayOpen && panelTarget) {
+      const {id,clipId} = panelTarget;
+      panelTarget = null;
+      $(id === 'home' ? 'source' : 'heading').focus({preventScroll:true});
+      if (clipId) {
+        const clip = state.clips.find(x => x.id === clipId);
+        if (clip) openClip(clip);
+        else toast('Файл недоступен. Обновите галерею.');
+      }
+    }
   };
 })();
 

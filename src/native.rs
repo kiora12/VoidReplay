@@ -37,7 +37,11 @@ unsafe extern "C" {
     fn vr_mics(ctx: Ptr, cb: extern "C" fn(Ptr, *const u16, *const u16));
     fn vr_sources(ctx: Ptr, cb: extern "C" fn(Ptr, usize, u32, i32, *const u16, *const u16));
     fn vr_now() -> i64;
-    pub fn vr_desktop(hwnd: usize);
+    pub fn vr_desktop(hwnd: usize, diagnostic: i32, wake: extern "C" fn()) -> i32;
+    pub fn vr_test_open();
+    pub fn vr_test_click(root: usize, x: i32, y: i32, browser_pid: u32) -> i32;
+    pub fn vr_activate();
+    pub fn vr_monitor(target: usize, display: i32) -> isize;
     pub fn vr_single() -> i32;
     fn vr_free(path: *const u16) -> u64;
     fn vr_front() -> i32;

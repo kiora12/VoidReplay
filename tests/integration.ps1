@@ -150,7 +150,7 @@ if (-not (Test-Path -LiteralPath $tracePath -PathType Leaf)) {
     Write-Host "Журнал перерисовки и позиции звука в $tracePath"
 }
 if ($recorderCode -ne 0) {
-    Add-TestFailure "Код --test-fixture — $recorderCode. Подробности в $env:LOCALAPPDATA\VoidReplay\void.log"
+    Add-TestFailure "Код --test-fixture — $recorderCode. Подробности в $run\.void-test\void.log"
 }
 
 $files = @(Get-ChildItem -LiteralPath $run -File -Filter '*.mp4' | Sort-Object Name)

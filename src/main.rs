@@ -133,7 +133,11 @@ impl Settings {
         Ok(())
     }
 }
+static TEST_DATA: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 fn data() -> PathBuf {
+    if let Some(d) = TEST_DATA.get() {
+        return d.clone();
+    }
     dirs::data_local_dir()
         .unwrap_or_else(std::env::temp_dir)
         .join("VoidReplay")
@@ -149,20 +153,24 @@ fn log(text: &str) {
         let _ = writeln!(f, "{} {text}", chrono::Local::now().format("%F %T%.3f"));
     }
 }
-fn self_test(args: &[String]) -> Result<()> {
-    let dir = PathBuf::from(args.get(2).context("Укажите папку теста")?).canonicalize()?;
-    let pid = args
-        .get(3)
-        .context("Нужен PID fixture.exe")?
-        .parse::<u32>()?;
-    let src = native::sources()
+fn fixture(pid: u32) -> Result<Source> {
+    native::sources()
         .into_iter()
         .find(|x| {
             x.pid == pid
                 && x.name == "VOID Test Pattern"
                 && x.exe.eq_ignore_ascii_case("fixture.exe")
         })
-        .context("Тестовое окно не найдено")?;
+        .context("Тестовое окно не найдено")
+}
+fn self_test(args: &[String]) -> Result<()> {
+    let dir = PathBuf::from(args.get(2).context("Укажите папку теста")?).canonicalize()?;
+    let _ = TEST_DATA.set(dir.join(".void-test"));
+    let pid = args
+        .get(3)
+        .context("Нужен PID fixture.exe")?
+        .parse::<u32>()?;
+    let src = fixture(pid)?;
     let mut s = Settings {
         dir: dir.to_string_lossy().to_string(),
         source: src.id.clone(),
@@ -174,6 +182,9 @@ fn self_test(args: &[String]) -> Result<()> {
     };
     let stress = args.get(4).is_some_and(|x| x == "stress");
     let standard = args.get(4).is_some_and(|x| x == "default");
+    if args.get(4).is_some_and(|x| x == "eco") {
+        s.fps = 30;
+    }
     if standard {
         s.before = 30;
         s.long = 90;
