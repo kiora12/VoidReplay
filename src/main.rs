@@ -34,6 +34,7 @@ struct Settings {
     height: i32,
     fps: i32,
     mbps: i32,
+    fast_nvenc: bool,
     before: i64,
     long: i64,
     after: i64,
@@ -65,6 +66,7 @@ impl Default for Settings {
             height: 1080,
             fps: 60,
             mbps: 20,
+            fast_nvenc: false,
             before: 30,
             long: 90,
             after: 5,
@@ -184,6 +186,10 @@ fn self_test(args: &[String]) -> Result<()> {
     let standard = args.get(4).is_some_and(|x| x == "default");
     if args.get(4).is_some_and(|x| x == "eco") {
         s.fps = 30;
+    }
+    if args.get(4).is_some_and(|x| x == "fast60") {
+        s.mbps = 25;
+        s.fast_nvenc = true;
     }
     if standard {
         s.before = 30;

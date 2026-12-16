@@ -91,14 +91,15 @@
 
       <section id="quality" hidden>
         <div class="video-modes" role="group" aria-label="Быстрый выбор режима видео">
-          <button data-fps="30">Экономный · 1080p30</button>
-          <button data-fps="60">Обычный · 1080p60</button>
+          <button data-fps="30">Экономный<small>1080p30 · P4</small></button>
+          <button data-fps="60">Обычный<small>1080p60 · P4</small></button>
+          <button id="light60" aria-describedby="mode-hint">Лёгкий 60<small>1080p60 · P2</small></button>
         </div>
-        <p class="hint mode-note">Меняются только разрешение и частота кадров. При 30 кадр/с нагрузка на NVENC ниже.</p>
+        <p class="hint mode-note" id="mode-hint">«Лёгкий 60» ускоряет кодирование. При 25 вместо 20 Мбит/с видео занимает примерно на 25% больше места. В сложных сценах качество может отличаться.</p>
         <div class="card row profile-card">
           <div>
             <h2>1080p60 · RTX 2060 Super</h2>
-            <span class="hint">20 Мбит/с · AAC 320 / 128 / 192 кбит/с</span>
+            <span class="hint">NVENC P4 · 20 Мбит/с · AAC 320 / 128 / 192 кбит/с</span>
             <span class="hint">Повтор 30 или 90 с до события и ещё 5 с после</span>
             <span class="hint" id="preset-space">Около 9,1 ГБ/ч с одной стереодорожкой</span>
           </div>
@@ -109,6 +110,7 @@
           <div class="row"><label for="resolution">Разрешение</label><select id="resolution"><option value="1080">1920 × 1080</option><option value="720">1280 × 720</option></select></div>
           <div class="row"><label for="fps">Частота кадров</label><select id="fps" data-pref="fps"><option value="60">60 кадр/с</option><option value="30">30 кадр/с</option></select></div>
           <div class="row"><label for="mbps">Битрейт видео</label><div class="slider"><input id="mbps" data-pref="mbps" type="range" min="5" max="80"><output for="mbps"></output></div></div>
+          <div class="row"><label for="fastNvenc">Ускоренный режим NVENC P2<span class="hint">Выключите для возврата к P4 с текущим битрейтом и разрешением.</span></label><input id="fastNvenc" data-pref="fastNvenc" type="checkbox" role="switch"></div>
           <div class="row"><label for="auto">Автозапись игры<span class="hint" id="auto-hint"></span></label><input id="auto" data-pref="auto" type="checkbox" role="switch"></div>
         </div>
         <h2>Мгновенный повтор</h2>

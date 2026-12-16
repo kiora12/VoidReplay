@@ -153,13 +153,15 @@
     render(true);
   }
   const recommended = {
-    width:1920,height:1080,fps:60,mbps:20,bitrates:[320,128,192],before:30,long:90,after:5
+    width:1920,height:1080,fps:60,mbps:20,fastNvenc:false,bitrates:[320,128,192],before:30,long:90,after:5
   };
   const speedButtons = all('[data-fps]');
   function videoMode(fps) {
-    if (!prefs || (prefs.height === 1080 && prefs.fps === fps)) return;
-    save({width:1920,height:1080,fps});
+    if (!prefs || (prefs.height === 1080 && prefs.fps === fps && !prefs.fastNvenc)) return;
+    const mbps = fps === 60 && prefs.fastNvenc && prefs.mbps === 25 ? 20 : prefs.mbps;
+    save({width:1920,height:1080,fps,mbps,fastNvenc:false});
   }
+  $('light60').onclick = () => save({width:1920,height:1080,fps:60,mbps:25,fastNvenc:true});
   for (const button of speedButtons) button.onclick = () => videoMode(Number(button.dataset.fps));
   const alternateRate = () => prefs.height === 1080 && prefs.fps === 30 ? 60 : 30;
   $('switch-rate').onclick = () => videoMode(alternateRate());
@@ -745,7 +747,7 @@
     label(pause,(paused ? 'Продолжить' : 'Пауза') + ' · ' + prefs.keys[3]);
     label(mark,'Добавить метку · ' + prefs.keys[4]);
     draw(pause.querySelector('i'), paused ? 'play' : 'pause');
-    put($('profile'),running.height+'p · '+running.fps+' кадр/с · '+running.mbps+' Мбит/с');
+    put($('profile'),running.height+'p'+running.fps+' · '+(running.fastNvenc ? 'P2' : 'P4')+' · '+running.mbps+' Мбит/с');
     $('switch-rate').hidden = false;
     put($('switch-rate'),alternateRate() === 30 ? 'Экономный · 1080p30' : 'Обычный · 1080p60');
     const sources = running.audio === 'off' ? [] : [
@@ -998,19 +1000,21 @@
       settingsControls.forEach(input => setValue(input,prefs[input.dataset.pref]));
       setValue($('resolution'),prefs.height);
       for (const button of speedButtons) {
-        const selected = prefs.height === 1080 && prefs.fps === Number(button.dataset.fps);
+        const selected = !prefs.fastNvenc && prefs.height === 1080 && prefs.fps === Number(button.dataset.fps);
         button.setAttribute('aria-pressed',String(selected));
       }
+      $('light60').setAttribute('aria-pressed',String(!!prefs.fastNvenc && prefs.height === 1080 && prefs.fps === 60 && prefs.mbps === 25));
       put($('dir'),prefs.dir);
       mixer();
       bindings();
       appearance();
     }
     if (overlayOpen) { drawOverlay(); return; }
-    const changes = active && runningSettings && modeFields.some(field =>
-      JSON.stringify(prefs[field]) !== JSON.stringify(runningSettings[field]));
-    const newMode = changes && (runningSettings.height !== prefs.height || runningSettings.fps !== prefs.fps);
-    const modeName = s => s.height + 'p' + s.fps;
+    const encoderChange = active && runningSettings && !!runningSettings.fastNvenc !== !!prefs.fastNvenc;
+    const changes = encoderChange || (active && runningSettings && modeFields.some(field =>
+      JSON.stringify(prefs[field]) !== JSON.stringify(runningSettings[field])));
+    const newMode = changes && (encoderChange || runningSettings.height !== prefs.height || runningSettings.fps !== prefs.fps);
+    const modeName = s => s.height + 'p' + s.fps + (s.fastNvenc ? ' P2' : ' P4');
     put($('pending'),changes && runningSettings.audio !== 'off' && runningSettings.mic && !prefs.mic ?
       'Микрофон продолжает запись до остановки захвата. Новые настройки применятся при следующем запуске.' :
       newMode ? 'Сейчас ' + modeName(runningSettings) + '. При следующем запуске захвата — ' + modeName(prefs) + '.' :

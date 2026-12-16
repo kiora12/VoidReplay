@@ -20,7 +20,16 @@ struct Sink {
     event: extern "C" fn(Ptr, i32, i32, *const c_char),
 }
 unsafe extern "C" {
-    fn vr_video(s: Sink, hwnd: usize, monitor: i32, w: i32, h: i32, fps: i32, bitrate: i32) -> i32;
+    fn vr_video(
+        s: Sink,
+        hwnd: usize,
+        monitor: i32,
+        w: i32,
+        h: i32,
+        fps: i32,
+        bitrate: i32,
+        fast: i32,
+    ) -> i32;
     fn vr_audio(
         s: Sink,
         pid: u32,
@@ -244,6 +253,7 @@ pub fn spawn(
                     s.height,
                     s.fps,
                     s.mbps * 1_000_000,
+                    s.fast_nvenc as i32,
                 )
             }
         };

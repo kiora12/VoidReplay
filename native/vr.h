@@ -10,7 +10,7 @@ struct Sink {
   // kind: -1 fatal, 0 log, 1 source closed, 2 dropped video count; 3..5 peak % game/mic/chat
   void (*event)(void*, int kind, int value, const char* utf8);
 };
-extern "C" int vr_video(Sink sink, uintptr_t hwnd, int monitor, int width, int height, int fps, int bitrate);
+extern "C" int vr_video(Sink sink, uintptr_t hwnd, int monitor, int width, int height, int fps, int bitrate, int fast);
 // pid 0 = system, >0 process. mic empty = off. chat 0 = off. Volumes 0..150%.
 extern "C" int vr_audio(Sink sink, uint32_t pid, const wchar_t* mic, uint32_t chat, int separate,
  int mix_kbps, int mic_kbps, int chat_kbps, int game_vol, int mic_vol, int chat_vol);

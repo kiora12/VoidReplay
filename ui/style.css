@@ -211,7 +211,10 @@ body[data-position=left] #elapsed { margin-left:0 }
 #replay-load { margin:12px 0 0; font-size:13px }
 #switch-rate { color:var(--accent); background:var(--shade); font-weight:550; min-height:32px; padding:6px 10px }
 #switch-rate:hover { background:var(--emphasis) }
-.video-modes { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:9px }
+.video-modes { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:9px }
+.video-modes button { flex-direction:column; gap:3px; padding:10px 6px }
+.video-modes small { font-size:12px; color:var(--muted); font-weight:450 }
+.video-modes [aria-pressed=true] small { color:inherit }
 .mode-note.hint { margin:9px 0 18px }
 .summary svg { width:17px; height:17px }
 #drops { margin-left:auto; color:var(--warning); font-size:12px }

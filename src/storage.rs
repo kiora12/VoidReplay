@@ -505,6 +505,7 @@ mod tests {
     #[ignore = "requires an H264/AAC fixture in VOID_TEST_MEDIA"]
     fn copy_recover_collisions() -> Result<()> {
         let src = PathBuf::from(std::env::var("VOID_TEST_MEDIA")?);
+        let _ = crate::TEST_DATA.set(src.parent().unwrap().join(".void-test"));
         let dir = src
             .parent()
             .unwrap()

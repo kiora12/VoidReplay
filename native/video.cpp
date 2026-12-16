@@ -199,7 +199,7 @@ class Encoder {
     }
 
 public:
-    Encoder(Sink s, Gpu& gpu, int width, int height, int fps, int bitrate) : sink(s) {
+    Encoder(Sink s, Gpu& gpu, int width, int height, int fps, int bitrate, bool fast) : sink(s) {
         const auto* encoder = avcodec_find_encoder_by_name("h264_nvenc");
         if (!encoder) throw Error("В этой сборке FFmpeg отсутствует h264_nvenc.");
         bool supportsD3d = false;
@@ -250,7 +250,7 @@ public:
         const auto set = [&](const char* name, const char* value) {
             ff(av_opt_set(codec->priv_data, name, value, 0), name);
         };
-        set("preset", "p4");
+        set("preset", fast ? "p2" : "p4");
         set("tune", "ll");
         set("profile", "high");
         set("rc", "cbr");
@@ -301,9 +301,9 @@ public:
     }
 };
 
-// The capture surface is borrowed. Queue its copy into our own BGRA texture
-// before closing the WGC frame. All copies and VP blits use the same immediate
-// context, so one BGRA scratch texture suffices even with multiple NV12 slots.
+// Consume the WGC texture while the frame is checked out. A video processor
+// input view must never outlive that frame. Keep the copy path for surfaces
+// that the driver cannot use directly or that require even-size padding.
 class Converter {
     Gpu& gpu;
     com_ptr<ID3D11VideoProcessorEnumerator> formats;
@@ -312,6 +312,7 @@ class Converter {
     com_ptr<ID3D11VideoProcessorInputView> view;
     SizeInt32 size{};
     UINT frameIndex = 0;
+    bool tryDirect = false;
     const int width, height, fps;
 
     void resize(SizeInt32 src, Encoder& encoder) {
@@ -342,18 +343,7 @@ class Converter {
         check(gpu.video->CreateVideoProcessor(formats.get(), 0, processor.put()),
             "Не удалось создать видеопроцессор D3D11");
 
-        D3D11_TEXTURE2D_DESC tex{};
-        tex.Width = desc.InputWidth;
-        tex.Height = desc.InputHeight;
-        tex.MipLevels = tex.ArraySize = tex.SampleDesc.Count = 1;
-        tex.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
-        tex.Usage = D3D11_USAGE_DEFAULT;
-        tex.BindFlags = D3D11_BIND_RENDER_TARGET;
-        check(gpu.device->CreateTexture2D(&tex, nullptr, input.put()), "Не удалось создать текстуру BGRA");
-        D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC in{};
-        in.ViewDimension = D3D11_VPIV_DIMENSION_TEXTURE2D;
-        check(gpu.video->CreateVideoProcessorInputView(input.get(), formats.get(), &in, view.put()),
-            "Не удалось создать вход видеопроцессора");
+        tryDirect = !(src.Width & 1) && !(src.Height & 1);
 
         const double scale = std::min(double(width) / src.Width, double(height) / src.Height);
         const int w = std::clamp(int(src.Width * scale + 0.5) & ~1, 2, width);
@@ -380,27 +370,54 @@ class Converter {
 public:
     Converter(Gpu& g, int w, int h, int rate) : gpu(g), width(w), height(h), fps(rate) {}
 
-    void copy(Direct3D11CaptureFrame const& frame, Encoder& encoder) {
+    void convert(Direct3D11CaptureFrame const& frame, Encoder& encoder, Surface& target) {
         const auto src = frame.ContentSize();
         if (src.Width != size.Width || src.Height != size.Height) resize(src, encoder);
         com_ptr<ID3D11Texture2D> texture;
         check(frame.Surface().as<IDirect3DDxgiInterfaceAccess>()->GetInterface(IID_PPV_ARGS(texture.put())),
             "Не удалось получить текстуру WGC");
-        D3D11_BOX region{0, 0, 0, static_cast<UINT>(size.Width), static_cast<UINT>(size.Height), 1};
-        gpu.context->CopySubresourceRegion(input.get(), 0, 0, 0, 0, texture.get(), 0, &region);
-    }
-
-    void convert(Surface& target) {
         if (!target.view) {
-            auto* texture = reinterpret_cast<ID3D11Texture2D*>(target.frame->data[0]);
+            auto* output = reinterpret_cast<ID3D11Texture2D*>(target.frame->data[0]);
             D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC out{};
             out.ViewDimension = D3D11_VPOV_DIMENSION_TEXTURE2D;
-            check(gpu.video->CreateVideoProcessorOutputView(texture, formats.get(), &out, target.view.put()),
+            check(gpu.video->CreateVideoProcessorOutputView(output, formats.get(), &out, target.view.put()),
                 "Не удалось создать выход NV12 видеопроцессора");
         }
         D3D11_VIDEO_PROCESSOR_STREAM stream{};
         stream.Enable = TRUE;
         stream.InputFrameOrField = frameIndex;
+        D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC in{};
+        in.ViewDimension = D3D11_VPIV_DIMENSION_TEXTURE2D;
+        if (tryDirect) {
+            D3D11_TEXTURE2D_DESC desc{};
+            texture->GetDesc(&desc);
+            com_ptr<ID3D11VideoProcessorInputView> borrowed;
+            if (desc.Width == static_cast<UINT>(size.Width) && desc.Height == static_cast<UINT>(size.Height)
+                && desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM && desc.ArraySize == 1 && desc.SampleDesc.Count == 1
+                && SUCCEEDED(gpu.video->CreateVideoProcessorInputView(texture.get(), formats.get(), &in, borrowed.put()))) {
+                stream.pInputSurface = borrowed.get();
+                if (SUCCEEDED(gpu.processor->VideoProcessorBlt(processor.get(), target.view.get(), frameIndex, 1, &stream))) {
+                    ++frameIndex;
+                    return;
+                }
+            }
+            // Retry direct input only on a new source size.
+            tryDirect = false;
+        }
+        if (!input) {
+            D3D11_TEXTURE2D_DESC tex{};
+            tex.Width = (size.Width + 1) & ~1;
+            tex.Height = (size.Height + 1) & ~1;
+            tex.MipLevels = tex.ArraySize = tex.SampleDesc.Count = 1;
+            tex.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+            tex.Usage = D3D11_USAGE_DEFAULT;
+            tex.BindFlags = D3D11_BIND_RENDER_TARGET;
+            check(gpu.device->CreateTexture2D(&tex, nullptr, input.put()), "Не удалось создать текстуру BGRA");
+            check(gpu.video->CreateVideoProcessorInputView(input.get(), formats.get(), &in, view.put()),
+                "Не удалось создать вход видеопроцессора");
+        }
+        D3D11_BOX region{0, 0, 0, static_cast<UINT>(size.Width), static_cast<UINT>(size.Height), 1};
+        gpu.context->CopySubresourceRegion(input.get(), 0, 0, 0, 0, texture.get(), 0, &region);
         stream.pInputSurface = view.get();
         check(gpu.processor->VideoProcessorBlt(processor.get(), target.view.get(), frameIndex++, 1, &stream),
             "Сбой преобразования кадра BGRA → NV12");
@@ -416,7 +433,7 @@ struct Capture {
     }
 };
 
-void record(Sink sink, uintptr_t target, bool monitor, int width, int height, int fps, int bitrate) {
+void record(Sink sink, uintptr_t target, bool monitor, int width, int height, int fps, int bitrate, bool fast) {
     if (!target || width < 2 || height < 2 || width > 8192 || height > 8192 ||
         (width & 1) || (height & 1) || fps < 1 || fps > 240 || bitrate < 1000)
         throw Error("Проверьте выбранное окно, размер видео, частоту и битрейт.");
@@ -448,7 +465,10 @@ void record(Sink sink, uintptr_t target, bool monitor, int width, int height, in
         SetEvent(wake->signal.get());
     });
     Gpu gpu(dxgi.get(), sink);
-    Encoder encoder(sink, gpu, width, height, fps, bitrate);
+    Encoder encoder(sink, gpu, width, height, fps, bitrate, fast);
+    char profile[124]{};
+    std::snprintf(profile,sizeof(profile),"NVENC H.264 %s %dx%d %d fps %d kbps",fast?"P2":"P4",width,height,fps,bitrate/1000);
+    sink.event(sink.ctx, 0, 0, profile);
     Converter converter(gpu, width, height, fps);
     auto device = gpu.wgc_device();
     SizeInt32 poolSize = item.Size();
@@ -530,9 +550,8 @@ void record(Sink sink, uintptr_t target, bool monitor, int width, int height, in
                 drop(1);
                 continue;
             }
-            converter.copy(frame, encoder);
+            converter.convert(frame, encoder, *targetFrame);
             frame.Close();
-            converter.convert(*targetFrame);
             encoder.submit(*targetFrame, pts);
             due = ((due < 0 || pts - due >= period) ? pts : due) + period;
             previous = pts;
@@ -546,7 +565,7 @@ void record(Sink sink, uintptr_t target, bool monitor, int width, int height, in
 }
 } // namespace
 
-extern "C" int vr_video(Sink sink, uintptr_t hwnd, int monitor, int width, int height, int fps, int bitrate) {
+extern "C" int vr_video(Sink sink, uintptr_t hwnd, int monitor, int width, int height, int fps, int bitrate, int fast) {
     if (!sink.stopped || !sink.config || !sink.packet || !sink.event) return -1;
     try {
         Apartment apartment;
@@ -556,7 +575,7 @@ extern "C" int vr_video(Sink sink, uintptr_t hwnd, int monitor, int width, int h
             const auto text = "Windows, сборка " + std::to_string((v >> 16) & 65535) + "." + std::to_string(v & 65535);
             sink.event(sink.ctx, 0, 0, text.c_str());
         } catch (...) {} // Version information is optional.
-        record(sink, hwnd, monitor != 0, width, height, fps, bitrate);
+        record(sink, hwnd, monitor != 0, width, height, fps, bitrate, fast != 0);
         return 0;
     } catch (const winrt::hresult_error& e) {
         try {

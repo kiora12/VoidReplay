@@ -995,6 +995,32 @@ pub fn launch() -> Result<()> {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn existing_settings_keep_p4_until_selected() {
+        use super::*;
+        let old: Settings = serde_json::from_value(
+            json!({"mbps":20,"fps":60,"overlayLayout":{"audio":{"hidden":true}}}),
+        )
+        .unwrap();
+        assert!(!old.fast_nvenc);
+        assert_eq!(
+            (old.width, old.height, old.fps, old.mbps),
+            (1920, 1080, 60, 20)
+        );
+        let mut next = serde_json::to_value(&old).unwrap();
+        next["fastNvenc"] = json!(true);
+        next["mbps"] = json!(25);
+        let new: Settings = serde_json::from_value(next).unwrap();
+        assert!(new.fast_nvenc);
+        assert_eq!(new.mbps, 25);
+        assert_eq!(old.other, new.other);
+        assert_eq!(old.keys, new.keys);
+        assert_eq!(old.bitrates, new.bitrates);
+        assert_eq!(
+            (old.before, old.long, old.after),
+            (new.before, new.long, new.after)
+        );
+    }
+    #[test]
     fn keys() {
         assert_eq!(super::parse_key("PgDn").unwrap(), 0x22);
         assert_eq!(super::parse_key("Shift+PgDn").unwrap(), 0x40022);
