@@ -259,7 +259,9 @@ public:
         set("rc-lookahead", "0");
         set("zerolatency", "1");
         set("surfaces", "6");
-        set("delay", "0");
+        // Leave enough submitted work for the video engine to run alongside
+        // a busy 3D queue. Preserve ordering, source PTS, GOP and rate control.
+        set("delay", fast && fps == 60 ? "3" : "0");
         ff(avcodec_open2(codec.get(), encoder, nullptr),
             "Не удалось запустить NVENC. Проверьте драйвер NVIDIA и закройте другие программы записи");
         if (!has_nal(codec->extradata, codec->extradata_size, 7) ||
@@ -295,6 +297,8 @@ public:
         if (force) requestedIdr = pts;
         receive();
     }
+
+    bool has_output() const noexcept { return lastPts >= 0; }
 
     void finish() {
         ff(avcodec_send_frame(codec.get(), nullptr), "Ошибка завершения кодирования NVENC");
@@ -476,7 +480,7 @@ void record(Sink sink, uintptr_t target, bool monitor, int width, int height, in
     if (poolSize.Width <= 0 || poolSize.Height <= 0)
         throw Error("Разверните окно игры перед началом захвата.");
     constexpr auto format = DirectXPixelFormat::B8G8R8A8UIntNormalized;
-    constexpr int depth = 3;
+    constexpr int depth = 4;
     Capture capture;
     capture.pool = Direct3D11CaptureFramePool::CreateFreeThreaded(device, format, depth, poolSize);
     auto onFrame = capture.pool.FrameArrived(winrt::auto_revoke, [wake](auto&&, auto&&) noexcept {
@@ -492,8 +496,6 @@ void record(Sink sink, uintptr_t target, bool monitor, int width, int height, in
     const auto drop = [&](int n) { sink.event(sink.ctx, 2, n, "Пропущены кадры захвата"); };
     try {
         while (!sink.stopped(sink.ctx) && !wake->closed.load()) {
-            const auto result = WaitForSingleObject(wake->signal.get(), 80);
-            if (result == WAIT_FAILED) winrt::throw_last_error();
             if (wake->closed.load()) break;
             const auto now = GetTickCount64();
             if (now >= nextDeviceCheck) {
@@ -502,8 +504,8 @@ void record(Sink sink, uintptr_t target, bool monitor, int width, int height, in
                     break;
                 }
                 check(gpu.device->GetDeviceRemovedReason(), "Видеоустройство потеряно. Запустите повтор заново");
-                if (!clock.started() && now - started > 8000)
-                    throw Error("Нет кадров WGC. Разверните игру и проверьте доступность захвата.");
+                if (!encoder.has_output() && now - started > 8000)
+                    throw Error("Нет видеопакетов. Разверните игру и проверьте захват и NVENC.");
                 const auto screen = display();
                 if (screen != current || !dxgi->IsCurrent()) {
                     dxgi = factory();
@@ -512,25 +514,16 @@ void record(Sink sink, uintptr_t target, bool monitor, int width, int height, in
                 }
                 nextDeviceCheck = now + 1000;
             }
-            if (result != WAIT_OBJECT_0) continue;
-
+            // Several WGC frames can arrive together when the game saturates
+            // the GPU. Drain the bounded pool in timestamp order. Its event is
+            // auto-reset and may coalesce multiple FrameArrived callbacks.
             auto frame = capture.pool.TryGetNextFrame();
-            if (!frame) continue;
-            ++captured;
-            int candidates = 0;
-            auto pending = clock;
-            for (int i = 1; i < depth; ++i) {
-                auto fresher = capture.pool.TryGetNextFrame();
-                if (!fresher) break;
-                const int64_t older = frame.SystemRelativeTime().count() / 10;
-                if (pending.ready(older)) {
-                    pending.submit(older);
-                    ++candidates;
-                }
-                frame.Close();
-                frame = std::move(fresher);
-                ++captured;
+            if (!frame) {
+                if (WaitForSingleObject(wake->signal.get(), 80) == WAIT_FAILED)
+                    winrt::throw_last_error();
+                continue;
             }
+            ++captured;
             const auto size = frame.ContentSize();
             if (size.Width <= 0 || size.Height <= 0) {
                 frame.Close();
@@ -549,12 +542,6 @@ void record(Sink sink, uintptr_t target, bool monitor, int width, int height, in
                 // Deliberate rate limiting is not an overload drop.
                 frame.Close();
                 continue;
-            }
-            // Replacing an older WGC frame with a newer frame in the same
-            // output interval is not a lost video frame.
-            if (candidates) {
-                const int lost = candidates - (pending.ready(pts) ? 0 : 1);
-                if (lost > 0) drop(lost);
             }
             auto* targetFrame = encoder.acquire();
             if (!targetFrame) {
