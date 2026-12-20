@@ -73,14 +73,15 @@ mod imp {
                     IsChild, IsIconic, IsWindowVisible, KillTimer, LWA_ALPHA, LoadIconW,
                     MA_NOACTIVATE, MB_ICONINFORMATION, MB_OK, MF_SEPARATOR, MF_STRING, MessageBoxW,
                     PostMessageW, RegisterClassW, RegisterWindowMessageW, SW_HIDE,
-                    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE,
-                    SWP_NOZORDER, SWP_SHOWWINDOW, SetForegroundWindow, SetLayeredWindowAttributes,
-                    SetTimer, SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos,
-                    ShowWindow, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu,
-                    WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WM_APP, WM_ERASEBKGND, WM_HOTKEY,
-                    WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_NCHITTEST, WM_NULL, WM_PAINT, WM_RBUTTONUP,
-                    WM_TIMER, WNDCLASSW, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
-                    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+                    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOCOPYBITS, SWP_NOMOVE,
+                    SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
+                    SetForegroundWindow, SetLayeredWindowAttributes, SetTimer,
+                    SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos, ShowWindow,
+                    TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, WDA_EXCLUDEFROMCAPTURE,
+                    WDA_NONE, WM_APP, WM_ERASEBKGND, WM_HOTKEY, WM_LBUTTONUP, WM_MOUSEACTIVATE,
+                    WM_NCHITTEST, WM_NULL, WM_PAINT, WM_RBUTTONUP, WM_TIMER, WNDCLASSW,
+                    WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+                    WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
                 },
             },
         },
@@ -90,7 +91,7 @@ mod imp {
     use crate::error::PlatformError;
 
     const HOST_CLASS: PCWSTR = w!("VoidReplayHostV1");
-    const HOST_TITLE: PCWSTR = w!("VoidReplay.Instance.0.1.8");
+    const HOST_TITLE: PCWSTR = w!("VoidReplay.Instance.0.1.9");
     const TRAY_CALLBACK_MSG: u32 = WM_APP + 10;
     const ACTIVATE_EXISTING_MSG: u32 = WM_APP + 11;
     const WAKE_MSG: u32 = WM_APP + 12;
@@ -1393,6 +1394,14 @@ mod imp {
         if width <= 0 || height <= 0 {
             return false;
         }
+        // Reusing the same (procedure, id) pair updates the existing subclass.
+        // SAFETY: only our thread's overlay. No context pointer or borrowed state
+        // survives the call. The callback removes itself on WM_NCDESTROY.
+        if !unsafe { windows::Win32::UI::Shell::SetWindowSubclass(hwnd, Some(overlay_proc), 1, 0) }
+            .as_bool()
+        {
+            return false;
+        }
         // SAFETY: own top-level viewport, never show or activate it here.
         unsafe {
             SetWindowPos(
@@ -1402,10 +1411,66 @@ mod imp {
                 area.top,
                 width,
                 height,
-                SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+                SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOCOPYBITS,
             )
         }
         .is_ok()
+    }
+
+    // DirectComposition draws above the HWND's own bitmap. An egui clear
+    // cannot erase stale pixels underneath the transparent part of the visual.
+    fn erase_underlay(hwnd: HWND, dc: HDC) -> bool {
+        use windows::Win32::Graphics::Gdi::{BLACKNESS, PatBlt};
+        let mut rect = RECT::default();
+        // SAFETY: called with the live viewport and its borrowed client DC.
+        if dc.is_invalid() || unsafe { GetClientRect(hwnd, &raw mut rect) }.is_err() {
+            return false;
+        }
+        // SAFETY: zero the clipped BGRA pixels. No GDI objects are retained.
+        unsafe { PatBlt(dc, 0, 0, rect.right, rect.bottom, BLACKNESS) }.as_bool()
+    }
+
+    unsafe extern "system" fn overlay_proc(
+        hwnd: HWND,
+        msg: u32,
+        wp: WPARAM,
+        lp: LPARAM,
+        id: usize,
+        _: usize,
+    ) -> LRESULT {
+        use windows::Win32::UI::{
+            Shell::{DefSubclassProc, RemoveWindowSubclass},
+            WindowsAndMessaging::WM_NCDESTROY,
+        };
+        if msg == WM_ERASEBKGND && erase_underlay(hwnd, HDC(wp.0 as *mut c_void)) {
+            return LRESULT(1);
+        }
+        if msg == WM_NCDESTROY {
+            // SAFETY: final notification for the HWND that owns this subclass.
+            let _ = unsafe { RemoveWindowSubclass(hwnd, Some(overlay_proc), id) };
+        }
+        // SAFETY: forward all unhandled messages to the next window procedure.
+        unsafe { DefSubclassProc(hwnd, msg, wp, lp) }
+    }
+
+    /// A hidden window can have an empty clipping region. Clear once after
+    /// showing as well, even when Windows reuses the bitmap without an erase.
+    #[must_use]
+    pub fn clear_overlay_background(handle: WindowHandle) -> bool {
+        use windows::Win32::Graphics::Gdi::{GetDC, ReleaseDC};
+        if find_overlay() != Some(handle) {
+            return false;
+        }
+        let hwnd = HWND(handle.0 as *mut c_void);
+        // SAFETY: borrow only the visible overlay's client DC on its UI thread.
+        let dc = unsafe { GetDC(Some(hwnd)) };
+        if dc.is_invalid() {
+            return false;
+        }
+        let ok = erase_underlay(hwnd, dc);
+        // SAFETY: release the same DC with the original HWND on the same thread.
+        unsafe { ReleaseDC(Some(hwnd), dc) };
+        ok
     }
 
     /// Set only the child viewport's sharing policy. Zero indicates success.
@@ -1445,6 +1510,34 @@ mod imp {
             return ERROR_GEN_FAILURE.0;
         }
         0
+    }
+
+    /// Inspect only our own diagnostic viewport's backing bitmap, below the
+    /// DirectComposition visual. An egui screenshot cannot see this layer.
+    #[must_use]
+    pub fn test_overlay_background() -> Option<[u32; 4]> {
+        use windows::Win32::Graphics::Gdi::{GetDC, GetPixel, ReleaseDC};
+        if !DESKTOP.with(|cell| cell.borrow().as_ref().is_some_and(|st| st.diagnostic)) {
+            return None;
+        }
+        let hwnd = HWND(find_overlay()?.0 as *mut c_void);
+        let mut rect = RECT::default();
+        // SAFETY: find_overlay returns our visible viewport on this thread.
+        unsafe { GetClientRect(hwnd, &raw mut rect) }.ok()?;
+        let (w, h) = (rect.right, rect.bottom);
+        // SAFETY: use the viewport DC only, never the desktop or another app.
+        let dc = unsafe { GetDC(Some(hwnd)) };
+        if dc.is_invalid() {
+            return None;
+        }
+        let samples =
+            [(w / 4, h / 3), (w / 3, h / 2), (w / 2, h / 2), (w - w / 4, h / 2)].map(|(x, y)| {
+                // SAFETY: query the borrowed DC synchronously in client coordinates.
+                unsafe { GetPixel(dc, x, y) }.0
+            });
+        // SAFETY: release on the same thread with the HWND used to acquire it.
+        unsafe { ReleaseDC(Some(hwnd), dc) };
+        Some(samples)
     }
 
     pub fn test_open() {
@@ -2093,6 +2186,9 @@ mod imp {
         None
     }
     pub const fn set_root(_handle: WindowHandle) {}
+    pub const fn clear_overlay_background(_handle: WindowHandle) -> bool {
+        false
+    }
     pub const fn overlay_affinity(_handle: WindowHandle, _share: bool) -> u32 {
         1
     }
@@ -2104,6 +2200,9 @@ mod imp {
         false
     }
     pub const fn restore_focus() {}
+    pub const fn test_overlay_background() -> Option<[u32; 4]> {
+        None
+    }
     pub const fn test_open() {}
     pub const fn test_notice() -> bool {
         false
@@ -2140,9 +2239,9 @@ mod imp {
 }
 
 pub use imp::{
-    DesktopGuard, SingleInstanceGuard, find_overlay, find_overlay_hidden, hide_notice,
-    notice_target, overlay_affinity, position_overlay, restore_focus, set_root, test_notice,
-    test_open,
+    DesktopGuard, SingleInstanceGuard, clear_overlay_background, find_overlay, find_overlay_hidden,
+    hide_notice, notice_target, overlay_affinity, position_overlay, restore_focus, set_root,
+    test_notice, test_open, test_overlay_background,
 };
 
 #[must_use]

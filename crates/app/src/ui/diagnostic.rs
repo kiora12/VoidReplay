@@ -52,8 +52,8 @@ impl Check {
             Tab::Home,
         ];
         match self.stage {
-            0..=6 | 8 | 10 | 12 => {
-                let overlay = self.stage == 8 || self.stage == 12;
+            0..=6 | 8 | 10 | 12 | 14 => {
+                let overlay = matches!(self.stage, 8 | 12 | 14);
                 if overlay
                     && (win::find_overlay().is_none()
                         || app.settings.share_overlay != app.sharing_active)
@@ -67,6 +67,17 @@ impl Check {
                 }
                 if !self.requested {
                     let id = self.stage;
+                    if overlay {
+                        let pixels = win::desktop::test_overlay_background();
+                        if pixels != Some([0; 4]) {
+                            log(&format!(
+                                "UI FAIL · overlay {id} stale or unreadable HWND background"
+                            ));
+                            let _ = app.handle_command(ctx, UiCommand::Quit, win::now());
+                            return;
+                        }
+                        log(&format!("UI overlay {id} · HWND background clear"));
+                    }
                     let saved = Arc::clone(&self.saved);
                     let cmd =
                         ViewportCommand::Screenshot(egui::ScreenshotCallback::new(move |image| {
@@ -102,31 +113,36 @@ impl Check {
                     if self.stage == 5 {
                         app.settings.theme = "glass".into();
                     }
-                    if self.stage == 6 || self.stage == 8 || self.stage == 12 {
+                    if self.stage == 6 || overlay {
                         app.set_visible(ctx, false, false);
                     }
                     self.next();
                 }
             }
             7 => {
+                app.settings.share_overlay = false;
                 app.set_visible(ctx, true, true);
                 self.next();
             }
             11 => {
                 app.settings.share_overlay = true;
+                app.settings.other.insert(
+                    "overlayLayout".into(),
+                    serde_json::json!({"toolbar":{"dim":0,"scale":140,"opacity":35}}),
+                );
                 app.set_visible(ctx, true, true);
-                if let Ok(mut v) = app.overlay_view.lock() {
-                    v.ui.customize_toolbar();
-                }
                 self.next();
             }
             13 => {
                 if win::find_overlay().is_none() && !app.visible {
-                    win::test_open();
+                    app.set_visible(ctx, true, true);
+                    if let Ok(mut v) = app.overlay_view.lock() {
+                        v.ui.customize_toolbar();
+                    }
                     self.next();
                 }
             }
-            9 => {
+            9 | 15 => {
                 if win::find_overlay().is_none() && !app.visible {
                     win::test_open();
                     self.next();
@@ -135,7 +151,9 @@ impl Check {
             _ => {
                 if app.visible && !app.overlay && win::test_notice() {
                     PASSED.store(true, Ordering::Release);
-                    log("UI PASS · 6 pages, glass, overlay, editor, 2 tray returns, notice");
+                    log(
+                        "UI PASS · 6 pages, glass, 3 overlay backgrounds, editor, 2 tray returns, notice",
+                    );
                 } else {
                     log("UI FAIL · check panel or notice");
                 }

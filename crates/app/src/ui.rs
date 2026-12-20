@@ -457,6 +457,11 @@ impl VoidApp {
         }
         if self.pending_activation {
             self.pending_activation = false;
+            if !win::desktop::clear_overlay_background(hwnd) {
+                self.set_visible(ctx, false, false);
+                self.say("Не удалось подготовить прозрачный фон оверлея.");
+                return;
+            }
             win::activate_panel();
         }
         if self.monitor_session && self.filter_request == 0 {
@@ -523,7 +528,7 @@ impl VoidApp {
                 .map_or((WindowHandle(0), false), |s| (s.window_handle(), s.monitor));
             if !win::position_overlay(hwnd, id, monitor) {
                 win::set_root(self.panel);
-                self.say("Не удалось определить монитор оверлея");
+                self.say("Не удалось подготовить окно оверлея на выбранном мониторе.");
                 return;
             }
             self.overlay = true;
@@ -996,7 +1001,7 @@ pub(crate) fn launch() -> Result<()> {
             .with_title(if diagnostic {
                 "VOID · Проверка интерфейса"
             } else {
-                "VOID//REPLAY · 0.1.8"
+                "VOID//REPLAY · 0.1.9"
             })
             .with_active(!diagnostic && start.is_none())
             .with_inner_size([960.0, 690.0])
