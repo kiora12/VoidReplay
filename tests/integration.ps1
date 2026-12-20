@@ -29,7 +29,7 @@ if (Test-Path variable:PSNativeCommandUseErrorActionPreference) {
 }
 
 $root = Split-Path -Parent $PSScriptRoot
-$build = Join-Path $root 'build'
+$build = if ($OutputRoot) { Join-Path ($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputRoot)) 'build' } else { Join-Path $root 'build' }
 $Bin = (Resolve-Path -LiteralPath $Bin).ProviderPath
 $app = Join-Path $Bin 'VoidReplay.exe'
 if (-not (Test-Path -LiteralPath $app -PathType Leaf)) { $app = Join-Path $Bin 'void-replay.exe' }
@@ -165,7 +165,7 @@ foreach ($notice in 'Запись включена','Запись выключе
     }
 }
 
-$files = @(Get-ChildItem -LiteralPath $run -File -Filter '*.mp4' | Sort-Object Name)
+$files = @(Get-ChildItem -LiteralPath (Join-Path $run 'fixture') -File -Filter '*.mp4' | Sort-Object Name)
 $pending = @($files | Where-Object Name -like '*.partial.mp4')
 $clips = @($files | Where-Object Name -match '_Clip_\d+\.mp4$')
 $sessions = @($files | Where-Object Name -match '_Session_\d+\.mp4$')

@@ -4,6 +4,7 @@
 // Notes: Writes *.partial.mp4 first, verifies streams/duration via ffprobe in a child process with timeout, atomically renames without overwriting, and never uses unsafe code.
 
 pub mod error;
+mod folders;
 pub mod process;
 
 use std::{
@@ -50,7 +51,8 @@ pub struct Job {
 
 impl Job {
     fn start(&self, tag: &str) -> Result<(MuxWriter, PathBuf), StorageError> {
-        let path = tmp(&self.dir, tag)?;
+        let dir = folders::for_capture(&self.dir, &self.game)?;
+        let path = tmp(&dir, tag)?;
         let writer = MuxWriter::new(&path, &self.tracks, self.fps, false)?;
         Ok((writer, path))
     }
@@ -118,7 +120,11 @@ impl Job {
 }
 
 pub fn tmp(dir: &Path, tag: &str) -> Result<PathBuf, StorageError> {
+    if tag.is_empty() || !tag.bytes().all(|c| c.is_ascii_alphanumeric()) {
+        return Err(StorageError::msg("Некорректное имя записи"));
+    }
     fs::create_dir_all(dir)?;
+    folders::check_dir(dir)?;
     let name = format!(
         "VOID_{}_{}_{:03}.partial.mp4",
         Local::now().format("%Y-%m-%d_%H-%M-%S-%3f"),
@@ -238,7 +244,7 @@ fn check(path: &Path, streams: Option<usize>) -> Result<f64, StorageError> {
 #[must_use]
 pub fn metadata(path: &Path) -> Value {
     let json_path = path.with_extension("json");
-    if fs::metadata(&json_path).is_ok_and(|m| m.len() < 2_000_000) {
+    if folders::check_file(&json_path).is_ok_and(|m| m.len() < 2_000_000) {
         fs::read(json_path)
             .ok()
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
@@ -254,6 +260,7 @@ fn publish(
     game: &str,
     streams: Option<usize>,
 ) -> Result<String, StorageError> {
+    folders::check_file(partial_path)?;
     let len = check(partial_path, streams)?;
     let partial_name = partial_path
         .file_name()
@@ -284,9 +291,6 @@ fn publish(
     let temp_json = final_path.with_extension("json.tmp");
     let final_json = final_path.with_extension("json");
     let sidecar_res = write_sidecar(&temp_json, &final_json, &meta);
-    if sidecar_res.is_err() {
-        let _ = fs::remove_file(&temp_json);
-    }
     Ok(format!(
         "{} · {:.1} с",
         if sidecar_res.is_ok() {
@@ -300,14 +304,20 @@ fn publish(
 
 fn write_sidecar(temp_json: &Path, final_json: &Path, meta: &Value) -> Result<(), StorageError> {
     let mut file = fs::File::create_new(temp_json)?;
-    file.write_all(&serde_json::to_vec_pretty(meta)?)?;
-    file.sync_all()?;
+    let write = file.write_all(&serde_json::to_vec_pretty(meta)?).and_then(|()| file.sync_all());
     drop(file);
-    move_file_no_replace(temp_json, final_json)?;
-    Ok(())
+    let result = write
+        .map_err(StorageError::from)
+        .and_then(|()| move_file_no_replace(temp_json, final_json).map_err(StorageError::from));
+    // Only clean up a temporary file we created ourselves.
+    if result.is_err() {
+        let _ = fs::remove_file(temp_json);
+    }
+    result
 }
 
 pub fn remux(src: &Path, trim: Option<(f64, f64)>) -> Result<String, StorageError> {
+    folders::check_file(src)?;
     let meta = metadata(src);
     let parent = src.parent().ok_or_else(|| StorageError::msg("Нет каталога"))?;
     let dst = tmp(parent, if trim.is_some() { "Copy" } else { "Recovered" })?;
@@ -387,18 +397,35 @@ pub fn extract_preview_frame(
     width: u32,
     height: u32,
 ) -> Result<Vec<u8>, StorageError> {
-    if !at_secs.is_finite() || at_secs < 0.0 || width == 0 || height == 0 {
+    let expected = frame_bytes(width, height);
+    if !at_secs.is_finite() || at_secs < 0.0 || expected.is_none() {
         return Err(StorageError::msg("Некорректные параметры предпросмотра"));
     }
+    folders::check_file(path)?;
     let filter = format!(
         "scale={width}:{height}:force_original_aspect_ratio=decrease,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:black"
     );
     let rgba = run_command(
         tool("ffmpeg")?
-            .args(["-nostdin", "-v", "error", "-ss", &format!("{at_secs:.3}"), "-i"])
+            .args([
+                "-nostdin",
+                "-v",
+                "error",
+                "-filter_threads",
+                "1",
+                "-threads",
+                "2",
+                "-protocol_whitelist",
+                "file",
+                "-ss",
+                &format!("{at_secs:.3}"),
+                "-i",
+            ])
             .arg(path)
             .args([
                 "-frames:v",
+                "1",
+                "-threads:v",
                 "1",
                 "-vf",
                 &filter,
@@ -410,52 +437,43 @@ pub fn extract_preview_frame(
             ]),
         Duration::from_secs(10),
     )?;
-    let expected = usize::try_from(width)
-        .unwrap_or(0)
-        .saturating_mul(usize::try_from(height).unwrap_or(0))
-        .saturating_mul(4);
-    if rgba.len() != expected {
+    if Some(rgba.len()) != expected {
         return Err(StorageError::msg("Не удалось получить кадр предпросмотра"));
     }
     Ok(rgba)
 }
 
+fn frame_bytes(width: u32, height: u32) -> Option<usize> {
+    let bytes = width.checked_mul(height)?.checked_mul(4)?;
+    if bytes == 0 || u64::from(bytes) > process::MAX_STDOUT_BYTES {
+        return None;
+    }
+    usize::try_from(bytes).ok()
+}
+
 #[must_use]
 pub fn gallery(dir: &Path) -> (Vec<ClipInfo>, Vec<PathBuf>) {
-    let mut paths = Vec::new();
-    let mut partials = Vec::new();
-    if let Ok(entries) = fs::read_dir(dir) {
-        for entry in entries.flatten() {
-            let name = entry.file_name();
-            let lossy = name.to_string_lossy();
-            if !lossy.starts_with("VOID_")
-                || !lossy.ends_with(".mp4")
-                || !entry.file_type().is_ok_and(|ft| ft.is_file())
-            {
-                continue;
-            }
-            if lossy.ends_with(".partial.mp4") {
-                partials.push(entry.path());
-            } else {
-                paths.push(entry.path());
-            }
-        }
-    }
-    paths.sort_unstable_by(|a, b| b.cmp(a));
+    let (paths, partials) = folders::scan(dir);
     let clips = paths
         .into_iter()
         .filter_map(|path| {
             let file_name = path.file_name()?.to_string_lossy().into_owned();
-            let id = file_name.trim_end_matches(".mp4").to_owned();
+            let id = path.strip_prefix(dir).ok()?.with_extension("").to_string_lossy().into_owned();
             let meta = metadata(&path);
-            let file_meta = path.metadata().ok();
+            let file_meta = folders::check_file(&path).ok()?;
             let date = file_meta
-                .as_ref()
-                .and_then(|m| m.modified().ok())
+                .modified()
+                .ok()
                 .map(|v| DateTime::<Local>::from(v).to_rfc3339())
                 .unwrap_or_default();
-            let size = file_meta.map_or(0, |m| m.len());
-            let game = meta.get("game").and_then(Value::as_str).unwrap_or("VOID").to_owned();
+            let size = file_meta.len();
+            let game = meta
+                .get("game")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty() && *s != "VOID")
+                .or_else(|| path.parent().filter(|p| *p != dir)?.file_name()?.to_str())
+                .unwrap_or("VOID")
+                .to_owned();
             let duration = meta.get("duration").and_then(Value::as_f64).unwrap_or(0.0);
             let marks = meta
                 .get("marks")
@@ -473,6 +491,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn checked_preview_buffer_sizes() {
+        assert_eq!(frame_bytes(224, 126), Some(112_896));
+        assert_eq!(frame_bytes(0, 126), None);
+        assert_eq!(frame_bytes(u32::MAX, u32::MAX), None);
+        assert_eq!(frame_bytes(4096, 4096), None);
+    }
+
+    #[test]
     fn reject_empty_recording() {
         assert!(check(Path::new("missing-test-nofile.mp4"), Some(2)).is_err());
     }
@@ -486,8 +512,10 @@ mod tests {
         );
         let dir = src.parent().unwrap().join(format!("checks-{}", std::process::id()));
         fs::create_dir(&dir)?;
-        let stem = dir.join("VOID_Original.mp4");
+        let game = folders::for_capture(&dir, "fixture.exe")?;
+        let stem = game.join("VOID_Original.mp4");
         fs::copy(&src, &stem)?;
+        assert_eq!(extract_preview_frame(&stem, 0.2, 224, 126)?.len(), 112_896);
         fs::write(stem.with_extension("json"), br#"{"marks":[0.05,2.4,6.7]}"#)?;
         let original = fs::read(&stem)?;
         remux(&stem, Some((1.45, 3.8)))?;
@@ -496,11 +524,12 @@ mod tests {
         assert!((2.3..=3.9).contains(&length));
         assert_eq!(metadata(&copy)["marks"].as_array().unwrap().len(), 1);
         assert_eq!(original, fs::read(&stem)?);
-        let partial = dir.join("VOID_Original.partial.mp4");
+        assert_eq!(copy.parent(), Some(game.as_path()));
+        let partial = game.join("VOID_Original.partial.mp4");
         fs::copy(&copy, &partial)?;
         assert!(publish(&partial, &[], "test", Some(3)).is_err());
         assert_eq!(original, fs::read(&stem)?);
-        let damaged = dir.join("VOID_Damaged.partial.mp4");
+        let damaged = game.join("VOID_Damaged.partial.mp4");
         run_command(
             tool("ffmpeg")?
                 .arg("-i")
@@ -513,7 +542,10 @@ mod tests {
         fs::OpenOptions::new().write(true).open(&damaged)?.set_len(n - n / 5)?;
         remux(&damaged, None)?;
         assert_eq!(fs::metadata(&damaged)?.len(), n - n / 5);
-        assert_eq!(gallery(&dir).0.len(), 3);
+        let (clips, partials) = gallery(&dir);
+        assert_eq!(clips.len(), 3);
+        assert!(clips.iter().all(|clip| clip.path.parent() == Some(game.as_path())));
+        assert!(partials.contains(&damaged));
         Ok(())
     }
 }

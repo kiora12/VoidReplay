@@ -199,6 +199,13 @@ fn self_test(args: &[String]) -> Result<()> {
 fn main() {
     std::panic::set_hook(Box::new(|info| log(&format!("Ошибка: {info}"))));
     let args: Vec<String> = std::env::args().collect();
+    if args.get(1).is_some_and(|s| s == "--uninstall-startup") {
+        // Only remove a managed Startup shortcut pointing to this exact install.
+        if matches!(win::autostart::get(), Ok(true)) {
+            let _ = win::autostart::set(false);
+        }
+        return;
+    }
     let result = if args.get(1).is_some_and(|s| s == "--test-fixture") {
         self_test(&args)
     } else {

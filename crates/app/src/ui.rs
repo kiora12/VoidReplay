@@ -29,6 +29,7 @@ use crate::{TEST_DATA, data_dir, default_output_dir, log};
 mod diagnostic;
 mod player;
 mod player_check;
+mod thumbnails;
 fn overlay_id() -> egui::ViewportId {
     egui::ViewportId::from_hash_of("void-floating-tools")
 }
@@ -39,6 +40,7 @@ struct OverlayView {
     active: bool,
     window: WindowHandle,
     regions: Vec<[i32; 5]>,
+    panes: Vec<[i32; 5]>,
     changes: u32,
 }
 
@@ -83,15 +85,13 @@ fn save_settings(settings: &Settings) -> Result<()> {
     Ok(())
 }
 
+fn capture_globally(settings: &Settings) -> bool {
+    settings.source.starts_with("m:") || (settings.global && !settings.source.is_empty())
+}
+
 fn bind(settings: &Settings, game: WindowHandle, editing: bool, test: bool) -> Result<()> {
     let keys = validate_keys(&settings.keys)?;
-    let fail_mask = win::bind_hotkeys(
-        &keys,
-        game,
-        settings.global && !settings.source.is_empty(),
-        editing,
-        test,
-    );
+    let fail_mask = win::bind_hotkeys(&keys, game, capture_globally(settings), editing, test);
     if fail_mask != 0 {
         let idx = usize::try_from(fail_mask.trailing_zeros().min(4)).unwrap_or(0);
         let label = settings.keys.get(idx).map_or("", String::as_str);
@@ -152,7 +152,11 @@ struct VoidApp {
     live: Option<Settings>,
     sources: Vec<Source>,
     mics: Vec<MicDevice>,
-    clips: Vec<ClipInfo>,
+    clips: Arc<Vec<ClipInfo>>,
+    thumbs: Arc<Mutex<thumbnails::Thumbnails>>,
+    filter_windows: Vec<WindowHandle>,
+    border_permission: Option<Receiver<bool>>,
+    autostart: bool,
     partials: Vec<PathBuf>,
     session: Option<Session>,
     status: Status,
@@ -233,7 +237,11 @@ impl VoidApp {
             live: None,
             sources: Vec::new(),
             mics: Vec::new(),
-            clips: Vec::new(),
+            clips: Arc::default(),
+            thumbs: Arc::default(),
+            filter_windows: Vec::new(),
+            border_permission: None,
+            autostart: TEST_DATA.get().is_none() && win::autostart::get().unwrap_or(false),
             partials: Vec::new(),
             session: None,
             status: Status::default(),
@@ -284,6 +292,9 @@ impl VoidApp {
             app.refresh();
         }
         win::set_hide_from_capture(true);
+        if let Err(e) = app.sync_sharing() {
+            log(&e.to_string());
+        }
         if let Err(err) = app.shortcuts(false) {
             app.say(err.to_string());
         }
@@ -341,7 +352,11 @@ impl VoidApp {
     }
 
     fn shortcuts(&self, test: bool) -> Result<()> {
-        bind(&self.settings, self.game_handle(), self.editing, test)
+        let mut config = self.settings.clone();
+        if let Some(live) = &self.live {
+            config.source.clone_from(&live.source);
+        }
+        bind(&config, self.game_handle(), self.editing, test)
     }
 
     fn export_tx(&self) -> Result<Sender<Result<String, StorageError>>> {
@@ -364,17 +379,21 @@ impl VoidApp {
         self.settings.validate(&target, |pid| win::sources().iter().any(|x| x.pid == pid))?;
         fs::create_dir_all(&self.settings.dir).context("Не удалось открыть папку записей")?;
         let out_tx = self.export_tx()?;
-        if target.monitor && self.overlay {
-            ensure!(
-                win::overlay_affinity(self.overlay_window, false) == 0,
-                "Не удалось скрыть оверлей перед захватом монитора"
-            );
-            self.sharing_active = false;
+        if target.monitor {
+            self.apply_sharing(false)?;
+            win::desktop::protect_new_glass(true);
         }
         self.monitor_session = target.monitor;
         self.reset_filter();
         self.notification_target = (target.window_handle(), target.monitor);
         self.live = Some(self.settings.clone());
+        // Refresh the selected HWND even if the source scan finished on a different tick.
+        if !self.sources.iter().any(|s| s.id == target.id) {
+            self.sources.push(target.clone());
+        }
+        if let Err(err) = self.shortcuts(false) {
+            self.say(err.to_string());
+        }
         self.status.active = true;
         self.status.replay = matches!(cmd, CaptureCommand::Replay);
         self.status.recording = matches!(cmd, CaptureCommand::Record);
@@ -393,6 +412,8 @@ impl VoidApp {
                 cfg.audio = "game".into();
             }
         }
+        let previous_path = self.auto_path.clone();
+        let previous_seen = self.auto_seen;
         cfg.dir.clone_from(&self.settings.dir);
         cfg.other.remove("approvedAppPath");
         if cfg.keys != self.settings.keys {
@@ -412,12 +433,8 @@ impl VoidApp {
             self.auto_seen = 0;
             cfg.auto_exe.clear();
         }
-        if self.overlay && self.settings.share_overlay && !cfg.share_overlay {
-            ensure!(
-                win::overlay_affinity(self.overlay_window, false) == 0,
-                "Не удалось скрыть оверлей от захвата"
-            );
-            self.sharing_active = false;
+        if self.settings.share_overlay && !cfg.share_overlay {
+            self.apply_sharing(false)?;
         }
         if self.settings.notifications != cfg.notifications {
             if cfg.notifications {
@@ -430,22 +447,89 @@ impl VoidApp {
         let update_keys = cfg.keys != self.settings.keys
             || cfg.global != self.settings.global
             || cfg.source != self.settings.source;
-        self.settings = cfg;
-        if self.overlay && !update_keys {
-            self.save_after = Some(Instant::now() + Duration::from_millis(220));
-        } else {
-            self.persist()?;
-            self.save_after = None;
+        if cfg.keys != self.settings.keys {
+            self.editing = false;
         }
-        if update_keys {
-            self.shortcuts(false)?;
+        let previous = std::mem::replace(&mut self.settings, cfg);
+        let result = (|| -> Result<()> {
+            if update_keys {
+                self.shortcuts(false)?;
+            }
+            if self.overlay && !update_keys {
+                self.save_after = Some(Instant::now() + Duration::from_millis(220));
+            } else {
+                self.persist()?;
+                self.save_after = None;
+            }
+            Ok(())
+        })();
+        if let Err(err) = result {
+            self.settings = previous;
+            self.auto_path = previous_path;
+            self.auto_seen = previous_seen;
+            if update_keys {
+                let _ = self.shortcuts(false);
+            }
+            return Err(err);
         }
-        Ok(())
+        self.sync_sharing()
     }
-
     fn reset_filter(&mut self) {
         self.status.overlay_filter = 0;
-        self.filter_request = win::request_overlay_filter(WindowHandle(0));
+        self.filter_windows.clear();
+        self.filter_request = win::request_overlay_filter(&[]);
+    }
+    fn apply_sharing(&mut self, allow: bool) -> Result<()> {
+        self.sharing_active = false;
+        if !allow {
+            win::desktop::share_glass(false);
+        }
+        let panel = win::overlay_affinity(self.panel, allow);
+        let overlay = if self.overlay && self.overlay_window.0 != 0 {
+            win::overlay_affinity(self.overlay_window, allow)
+        } else {
+            0
+        };
+        let toast = win::desktop::share_notice(allow);
+        if panel != 0 || overlay != 0 || !toast {
+            if allow {
+                let _ = self.apply_sharing(false);
+            }
+            anyhow::bail!(
+                "Не удалось настроить показ окон VOID · панель {panel}, оверлей {overlay}, уведомления {toast}"
+            );
+        }
+        if allow {
+            win::desktop::share_glass(true);
+        }
+        self.sharing_active = allow;
+        Ok(())
+    }
+    fn sync_sharing(&mut self) -> Result<()> {
+        let mut group = win::desktop::capture_windows();
+        group.push(self.panel);
+        if self.overlay && self.overlay_window.0 != 0 {
+            group.push(self.overlay_window);
+        }
+        let changed = self.filter_windows != group;
+        if self.monitor_session
+            && self.settings.share_overlay
+            && (changed || self.filter_request == 0)
+        {
+            // Exclusions replace the entire list. Protect all windows while WGC
+            // switches the session, including toasts and newly added backdrops.
+            self.apply_sharing(false)?;
+            self.status.overlay_filter = 0;
+            self.filter_request = win::request_overlay_filter(&group);
+        }
+        self.filter_windows = group;
+        let allow = self.settings.share_overlay
+            && (!self.monitor_session
+                || (self.filter_request > 0 && self.status.overlay_filter == self.filter_request));
+        if changed || allow != self.sharing_active {
+            self.apply_sharing(allow)?;
+        }
+        Ok(())
     }
     fn sync_overlay(&mut self, ctx: &egui::Context) {
         if !self.overlay {
@@ -469,23 +553,6 @@ impl VoidApp {
             }
             win::activate_panel();
         }
-        if self.monitor_session && self.filter_request == 0 {
-            self.filter_request = win::request_overlay_filter(hwnd);
-        }
-        let allowed = self.settings.share_overlay
-            && (!self.monitor_session
-                || (self.filter_request > 0 && self.status.overlay_filter == self.filter_request));
-        if allowed != self.sharing_active {
-            let err = win::overlay_affinity(hwnd, allowed);
-            if err == 0 {
-                self.sharing_active = allowed;
-            } else {
-                self.set_visible(ctx, false, false);
-                self.say(format!("Не удалось настроить защиту оверлея · код {err}"));
-                return;
-            }
-        }
-        win::desktop::share_glass(self.sharing_active && !self.monitor_session);
         let snap = self.snapshot(true);
         if let Ok(mut view) = self.overlay_view.lock() {
             // A first paint may have run with the native viewport still hidden.
@@ -511,6 +578,7 @@ impl VoidApp {
             ctx.send_viewport_cmd_to(overlay_id(), ViewportCommand::Visible(false));
             if let Ok(mut view) = self.overlay_view.lock() {
                 view.active = false;
+                view.snapshot = UiState::default();
                 view.ui.reset_transient();
             }
             if !visible {
@@ -518,7 +586,6 @@ impl VoidApp {
             }
             win::set_root(self.panel);
             self.overlay = false;
-            self.sharing_active = false;
             self.reset_filter();
         }
         self.pending_activation = false;
@@ -540,7 +607,7 @@ impl VoidApp {
                 .find(|s| s.id == target.source)
                 .map_or((WindowHandle(0), false), |s| (s.window_handle(), s.monitor));
             if !win::position_overlay(hwnd, id, monitor)
-                || !win::desktop::set_overlay_regions(hwnd, &[])
+                || !win::desktop::set_overlay_regions(hwnd, &[], &[])
             {
                 win::set_root(self.panel);
                 self.say("Не удалось подготовить окно оверлея на выбранном мониторе.");
@@ -574,6 +641,9 @@ impl VoidApp {
             self.pending_activation = true;
             self.refresh();
         } else {
+            if let Ok(mut thumbs) = self.thumbs.lock() {
+                thumbs.clear();
+            }
             let fallback = TEST_DATA.get().is_none()
                 && !self.desktop_guard.as_ref().is_some_and(DesktopGuard::ensure_tray);
             self.visible = fallback;
@@ -586,6 +656,33 @@ impl VoidApp {
         }
     }
 
+    fn choose_root(&mut self, dir: &Path) -> Result<()> {
+        ensure!(dir.is_absolute() && dir.is_dir(), "Папка недоступна");
+        let text = dir.to_str().context("Windows не смогла прочитать путь")?;
+        if self.settings.dir == text {
+            return Ok(());
+        }
+        let previous = std::mem::replace(&mut self.settings.dir, text.to_owned());
+        if let Err(err) = self.persist() {
+            self.settings.dir = previous;
+            return Err(err);
+        }
+        self.clips = Arc::default();
+        self.partials.clear();
+        self.free = None;
+        self.ui.search.clear();
+        if let Ok(mut view) = self.overlay_view.lock() {
+            view.ui.search.clear();
+        }
+        if let Ok(mut thumbs) = self.thumbs.lock() {
+            thumbs.clear();
+        }
+        self.gallery();
+        if self.status.active {
+            self.say("Новая папка применяется со следующего сеанса");
+        }
+        Ok(())
+    }
     fn handle_command(&mut self, ctx: &egui::Context, cmd: UiCommand, ts: i64) -> Result<()> {
         match cmd {
             UiCommand::TestNotice => {
@@ -603,17 +700,38 @@ impl VoidApp {
                 self.shortcuts(false)?;
             }
             UiCommand::PickFolder => {
-                if let Some(dir) = rfd::FileDialog::new()
-                    .set_title("Папка записей VOID")
-                    .set_directory(&self.settings.dir)
-                    .pick_folder()
-                {
-                    self.settings.dir = dir.to_string_lossy().into_owned();
-                    self.persist()?;
-                    self.clips.clear();
-                    self.partials.clear();
-                    self.free = None;
-                    self.gallery();
+                let owner = if self.overlay { self.overlay_window } else { self.panel };
+                if let Some(dir) = win::folder::pick(owner, Path::new(&self.settings.dir)) {
+                    self.choose_root(&dir)?;
+                }
+            }
+            UiCommand::Thumbnail(path) => {
+                if let Ok(mut thumbs) = self.thumbs.lock() {
+                    thumbs.request(ctx, &self.clips, path);
+                }
+            }
+            UiCommand::SetAutostart(on) => {
+                ensure!(TEST_DATA.get().is_none(), "Изменение автозапуска недоступно в тесте");
+                win::autostart::set(on)?;
+                self.autostart = win::autostart::get()?;
+                ensure!(self.autostart == on, "Проверьте папку автозагрузки Windows");
+                self.say(if on {
+                    "VOID будет запускаться в трее при входе в Windows"
+                } else {
+                    "Автозапуск VOID выключен"
+                });
+            }
+            UiCommand::AllowBorderless => {
+                if self.border_permission.is_none() {
+                    let request = win::video::request_borderless()?;
+                    let (tx, rx) = bounded(1);
+                    std::thread::Builder::new().name("void-border-permission".to_string()).spawn(
+                        move || {
+                            let _ = tx.try_send(request());
+                            wake();
+                        },
+                    )?;
+                    self.border_permission = Some(rx);
                 }
             }
             UiCommand::Capture(cap) => self.start_capture(cap, ts)?,
@@ -675,6 +793,19 @@ impl VoidApp {
                 self.say(format!("Настройки не сохранены · {err}"));
             }
         }
+        if let Ok(mut thumbs) = self.thumbs.lock() {
+            thumbs.poll(ctx);
+        }
+        if let Some(rx) = &self.border_permission
+            && let Ok(allowed) = rx.try_recv()
+        {
+            self.border_permission = None;
+            self.say(if allowed {
+                "Windows разрешила захват без рамки. Перезапустите захват."
+            } else {
+                "Windows не разрешила отключить рамку. Захват продолжит работать."
+            });
+        }
         self.poll_workers();
         self.poll_session_and_auto();
         let mode = i32::from(self.status.replay)
@@ -694,6 +825,9 @@ impl VoidApp {
                 self.say(err.to_string());
             }
         }
+        if let Err(err) = self.sync_sharing() {
+            self.message = err.to_string();
+        }
         self.sync_overlay(ctx);
     }
 
@@ -704,7 +838,7 @@ impl VoidApp {
         if let Some(catalog) = self.library.result()
             && catalog.dir == self.settings.dir
         {
-            self.clips = catalog.clips;
+            self.clips = Arc::new(catalog.clips);
             self.partials = catalog.partials;
         }
         if let Some((dir, free)) = self.disk.result()
@@ -746,6 +880,7 @@ impl VoidApp {
                     self.session = None;
                     self.live = None;
                     self.monitor_session = false;
+                    win::desktop::protect_new_glass(false);
                     self.reset_filter();
                     self.status = Status::default();
                     self.gallery();
@@ -843,13 +978,8 @@ impl VoidApp {
             live: self.live.clone(),
             sources: self.sources.clone(),
             mics: self.mics.clone(),
-            clips: if overlay {
-                self.clips.iter().take(3).cloned().collect()
-            } else if self.ui.tab == void_ui::Tab::Gallery {
-                self.clips.clone()
-            } else {
-                Vec::new()
-            },
+            clips: Arc::clone(&self.clips),
+            thumbnails: self.thumbs.lock().map(|t| Arc::clone(&t.ids)).unwrap_or_default(),
             total_clips: self.clips.len(),
             partials_count: if self.status.active { 0 } else { self.partials.len() },
             status: self.status.clone(),
@@ -858,6 +988,7 @@ impl VoidApp {
             overlay,
             exporting: self.exporting,
             sharing_active: self.sharing_active,
+            autostart: self.autostart,
             playback: self.playback(),
         }
     }
@@ -940,6 +1071,7 @@ impl eframe::App for VoidApp {
         // The root viewport can be hidden and throttled by eframe. Paint and
         // control the current clip directly from the visible child instead.
         let player = Arc::downgrade(&self.player);
+        let thumbs = Arc::downgrade(&self.thumbs);
         let render_state = self.render_state.clone();
         let tx = self.to_host.clone();
         let builder = egui::ViewportBuilder::default()
@@ -973,7 +1105,17 @@ impl eframe::App for VoidApp {
                     ui.render(child, snapshot)
                 };
                 if !actions.is_empty() {
+                    let mut forward = false;
                     for cmd in actions {
+                        if let UiCommand::Thumbnail(path) = cmd {
+                            if let Some(thumbs) = thumbs.upgrade()
+                                && let Ok(mut thumbs) = thumbs.lock()
+                            {
+                                thumbs.request(&ctx, &snapshot.clips, path);
+                            }
+                            continue;
+                        }
+                        forward = true;
                         if let UiCommand::Player(control) = cmd {
                             if let Some(p) = &player
                                 && let Ok(mut hub) = p.lock()
@@ -984,18 +1126,24 @@ impl eframe::App for VoidApp {
                             let _ = tx.try_send((cmd, ui.tab));
                         }
                     }
-                    ctx.request_repaint_of(egui::ViewportId::ROOT);
+                    if forward {
+                        ctx.request_repaint_of(egui::ViewportId::ROOT);
+                    }
                 }
-                let regions = ui.overlay_regions(&ctx);
+                let (regions, panes) = ui.overlay_surfaces(&ctx);
                 let tab = ui.tab;
-                if !regions.is_empty() && regions != view.regions && !ctx.will_discard() {
+                if !regions.is_empty()
+                    && (regions != view.regions || view.panes != panes)
+                    && !ctx.will_discard()
+                {
+                    view.panes.clone_from(&panes);
                     let hwnd = view.window;
                     view.regions.clone_from(&regions);
                     view.changes = view.changes.saturating_add(1);
                     // SetWindowRgn can synchronously send window messages. Never
                     // keep the overlay mutex or an egui memory lock across it.
                     drop(view);
-                    if !win::desktop::set_overlay_regions(hwnd, &regions) {
+                    if !win::desktop::set_overlay_regions(hwnd, &regions, &panes) {
                         log("Не удалось установить границы виджетов оверлея");
                         let _ = tx.try_send((UiCommand::HideToTray, tab));
                         ctx.request_repaint_of(egui::ViewportId::ROOT);
@@ -1058,7 +1206,7 @@ pub(crate) fn launch() -> Result<()> {
             .with_title(if diagnostic {
                 "VOID · Проверка интерфейса"
             } else {
-                "VOID//REPLAY · 0.1.11"
+                "VOID//REPLAY · 0.1.12"
             })
             .with_active(!diagnostic && start.is_none())
             .with_inner_size([960.0, 690.0])
@@ -1113,4 +1261,20 @@ pub(crate) fn launch() -> Result<()> {
         "Проверка интерфейса не завершилась"
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn monitor_commands_do_not_require_a_foreground_game_window() {
+        let mut cfg = Settings { source: "m:65537".into(), global: false, ..Settings::default() };
+        assert!(capture_globally(&cfg));
+        cfg.source = "w:123".into();
+        assert!(!capture_globally(&cfg));
+        cfg.global = true;
+        assert!(capture_globally(&cfg));
+        cfg.source.clear();
+        assert!(!capture_globally(&cfg));
+    }
 }

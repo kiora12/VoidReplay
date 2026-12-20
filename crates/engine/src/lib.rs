@@ -18,7 +18,7 @@ use crossbeam_channel::{Receiver, Sender, bounded, select};
 use serde::Serialize;
 use void_core::{
     Budget, CaptureCommand, CaptureEvent, LIMIT, Packet, Request, Settings, Source, Track, TrackId,
-    US, encoder_reserve, trim_history,
+    US, WindowHandle, encoder_reserve, trim_history,
 };
 use void_platform_win::{CaptureMsg, now, spawn_audio, spawn_video};
 use void_storage::{Job, Results, WriteCommand};
@@ -131,9 +131,34 @@ impl Drop for Session {
     }
 }
 
+enum Target {
+    Window(String),
+    Monitor(WindowHandle),
+}
+
+impl Target {
+    fn from_source(source: &Source) -> Self {
+        if source.monitor {
+            Self::Monitor(source.window_handle())
+        } else {
+            Self::Window(source.exe.clone())
+        }
+    }
+
+    fn label(&self) -> String {
+        match self {
+            Self::Window(exe) if exe.is_empty() => "Приложение".into(),
+            Self::Window(exe) => exe.clone(),
+            Self::Monitor(handle) => void_platform_win::foreground::application(*handle)
+                .unwrap_or_else(|| "Рабочий стол".into()),
+        }
+    }
+}
+
 struct Controller {
     cfg: Settings,
-    game: String,
+    target: Target,
+    recording_game: String,
     status: Status,
     tracks: Vec<Track>,
     budget: Budget,
@@ -142,6 +167,8 @@ struct Controller {
     ring: VecDeque<Packet>,
     ids: VecDeque<i64>,
     requests: VecDeque<Request>,
+    // Same order as the immutable ranges retained by void_core::trim_history.
+    clip_games: VecDeque<String>,
     clip_cooldown: ClipCooldown,
     last: [i64; TrackId::COUNT],
     writer: Option<Sender<WriteCommand>>,
@@ -176,10 +203,10 @@ impl Controller {
         }
     }
 
-    fn job(&self) -> Job {
+    fn job(&self, game: String) -> Job {
         Job {
             dir: PathBuf::from(&self.cfg.dir),
-            game: self.game.clone(),
+            game,
             fps: self.cfg.fps,
             tracks: self.tracks.clone(),
         }
@@ -195,7 +222,7 @@ impl Controller {
 
     fn start_writer(&mut self) -> bool {
         let (tx, rx) = bounded(768);
-        let job = self.job();
+        let job = self.job(self.recording_game.clone());
         let out = self.out.clone();
         if let Err(error) = thread::Builder::new().name("VOID record".into()).spawn(move || {
             let _ = out.send(job.record(&rx));
@@ -396,6 +423,8 @@ impl Controller {
         }
         // A request is immutable once accepted. Drain only samples that were
         // captured by the trigger time, including the delayed WASAPI packets.
+        // Resolve at the hotkey, before audio drain/export or a focus change.
+        self.clip_games.push_back(self.target.label());
         self.requests.push_back(request);
         self.clip_cooldown = ClipCooldown::start(t, self.cfg.before);
         self.note("Сохраняю клип…");
@@ -418,7 +447,8 @@ impl Controller {
             let end = request.end_us.min(video_last);
             let mut list = request.packets(&self.ring, end);
             let marks = [end.saturating_sub(request.start_us)];
-            let job = self.job();
+            let game = self.clip_games.pop_front().unwrap_or_else(|| self.target.label());
+            let job = self.job(game);
             let out = self.out.clone();
             let guard = JobGuard::acquire(&self.jobs);
             if let Err(error) = thread::Builder::new().name("VOID clip".into()).spawn(move || {
@@ -461,6 +491,7 @@ impl Controller {
                         self.cut = Some((t, false));
                     }
                 } else {
+                    self.recording_game = self.target.label();
                     self.rec_start = t;
                     self.written = 0;
                     self.status.recording = true;
@@ -505,7 +536,8 @@ impl Controller {
         let mut threads = Vec::new();
         let mut controller = Self {
             cfg: settings.clone(),
-            game: if source.exe.is_empty() { source.name.clone() } else { source.exe.clone() },
+            target: Target::from_source(&source),
+            recording_game: String::new(),
             status: Status { active: true, ..Default::default() },
             tracks: Vec::new(),
             budget: budget.clone(),
@@ -514,6 +546,7 @@ impl Controller {
             ring: VecDeque::new(),
             ids: VecDeque::new(),
             requests: VecDeque::new(),
+            clip_games: VecDeque::new(),
             clip_cooldown: ClipCooldown::default(),
             last: [0; TrackId::COUNT],
             writer: None,
@@ -618,6 +651,24 @@ impl Controller {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn output_labels_do_not_disclose_titles() {
+        let mut source = Source {
+            id: "w:1:1".into(),
+            pid: 1,
+            hwnd: 1,
+            monitor: false,
+            name: "private document.txt".into(),
+            exe: String::new(),
+            path: String::new(),
+        };
+        assert_eq!(Target::from_source(&source).label(), "Приложение");
+        source.exe = "editor.exe".into();
+        assert_eq!(Target::from_source(&source).label(), "editor.exe");
+        source.monitor = true;
+        assert!(matches!(Target::from_source(&source), Target::Monitor(WindowHandle(1))));
+    }
 
     #[test]
     fn burst_does_not_extend_or_duplicate_a_clip() {

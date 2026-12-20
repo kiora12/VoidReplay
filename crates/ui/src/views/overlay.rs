@@ -17,6 +17,18 @@ use void_core::{CaptureCommand, Settings};
 const NAMES: [&str; 5] = ["Панель оверлея", "Захват", "Звук", "Клипы", "Параметры"];
 const GLYPHS: [&str; 5] = ["widgets", "camera", "wave", "film", "activity"];
 const HEIGHTS: [f32; 5] = [56., 317., 234., 274., 275.];
+const ALL: usize = NAMES.len();
+const PAGE: &str = "void-overlay-page";
+const PAGES: [(Tab, &str, &str); 6] = [
+    (Tab::Home, "screen", "Захват"),
+    (Tab::Gallery, "gallery", "Галерея"),
+    (Tab::Quality, "tune", "Видео"),
+    (Tab::Audio, "wave", "Звук"),
+    (Tab::Hotkeys, "keyboard", "Клавиши"),
+    (Tab::Style, "palette", "Оформление"),
+];
+const BAR_OPACITY: f32 = 85.;
+const CARD_OPACITY: f32 = 79.;
 const ENTER_SECONDS: f32 = 0.18;
 const ROW_DELAY: f32 = 0.024;
 
@@ -31,6 +43,8 @@ struct Widget {
     tone: String,
     scale: f32,
     opacity: f32,
+    // Legacy dim was implicit whenever local blur was disabled. Require an explicit opt-in.
+    #[serde(rename = "gameDim")]
     dim: f32,
     position: String,
 }
@@ -44,8 +58,8 @@ impl Default for Widget {
             material: "glass".into(),
             tone: "global".into(),
             scale: 100.,
-            opacity: 79.,
-            dim: 28.,
+            opacity: CARD_OPACITY,
+            dim: 0.,
             position: "top".into(),
         }
     }
@@ -61,6 +75,7 @@ pub(crate) struct OverlayLayout {
     audio: Widget,
     clips: Widget,
     quality: Widget,
+    page_position: [f32; 2],
     #[serde(skip)]
     loaded: bool,
 }
@@ -69,11 +84,12 @@ impl Default for OverlayLayout {
         Self {
             widgets_only: true,
             animate: true,
-            toolbar: Widget { opacity: 85., ..Widget::default() },
+            toolbar: Widget { opacity: BAR_OPACITY, ..Widget::default() },
             capture: Widget::default(),
             audio: Widget::default(),
             clips: Widget::default(),
             quality: Widget::default(),
+            page_position: [0.5; 2],
             loaded: false,
         }
     }
@@ -103,6 +119,11 @@ impl OverlayLayout {
             l.widgets_only =
                 layout.get("widgetsOnly").and_then(serde_json::Value::as_bool).unwrap_or(true);
             l.animate = layout.get("animate").and_then(serde_json::Value::as_bool).unwrap_or(true);
+            if let Some(position) = layout.get("page_position")
+                && let Ok(pos) = serde_json::from_value::<[f32; 2]>(position.clone())
+            {
+                l.page_position = pos.map(|v| v.clamp(0., 1.));
+            }
             for (i, id) in
                 ["toolbar", "capture", "audio", "clips", "quality"].into_iter().enumerate()
             {
@@ -137,7 +158,6 @@ fn draw_panel(ui: &Ui, r: Rect, w: &Widget, c: Colors) {
     let a = w.opacity * 0.01;
     let matte = w.material == "matte";
     let base = if matte { C::from_rgb(23, 23, 31) } else { C::from_rgb(15, 15, 25) };
-    ui.painter().rect_filled(r.translate(vec2(0., 5.)).expand(2.), 23, C::from_black_alpha(26));
     let from = if matte { base } else { theme::mix(base, c.accent, 0.07) };
     design::glass(ui, r, from.gamma_multiply(a), base.gamma_multiply(a), 22);
     ui.painter().rect_stroke(
@@ -199,8 +219,8 @@ fn toolbar(ui: &Ui, app: &mut VoidUi, r: Rect, c: Colors, out: &mut Vec<UiComman
         c.fg,
     );
     for (i, (g, title)) in [
-        ("palette", "Настроить оверлей"),
-        ("external", "Открыть панель VOID"),
+        ("palette", "Оформление всех виджетов"),
+        ("settings", "Настройки, горячие клавиши и галерея"),
         ("close", "Закрыть оверлей · Esc"),
     ]
     .iter()
@@ -217,11 +237,8 @@ fn toolbar(ui: &Ui, app: &mut VoidUi, r: Rect, c: Colors, out: &mut Vec<UiComman
             .clicked()
         {
             match i {
-                0 => app.customizer = Some(0),
-                1 => {
-                    app.tab = Tab::Home;
-                    out.push(UiCommand::SetOverlay(false));
-                }
+                0 => app.customizer = Some(ALL),
+                1 => app.open_overlay_page(Tab::Home),
                 _ => out.push(UiCommand::HideToTray),
             }
         }
@@ -260,12 +277,111 @@ fn nav(
     label(ui, b.left_center() + vec2(35., 0.), Align2::LEFT_CENTER, title, 13.5, true, c.accent);
     icon(ui.painter(), b.right_center() - vec2(18., 0.), "right", 16., c.accent);
     if resp.clicked() {
-        app.tab = tab;
-        out.push(UiCommand::SetOverlay(false));
+        app.open_overlay_page(tab);
+        out.push(UiCommand::Refresh);
     }
 }
+fn recent_clips(
+    ui: &mut Ui,
+    viewport: Rect,
+    c: Colors,
+    app: &mut VoidUi,
+    state: &UiState,
+    out: &mut Vec<UiCommand>,
+) {
+    // The widget is a transformed Area. Keep the scroller and every row in
+    // local points, so hit testing also works when the widget is resized.
+    let mut list = ui.new_child(
+        egui::UiBuilder::new()
+            .id_salt("recent-clips")
+            .max_rect(viewport)
+            .layout(egui::Layout::top_down(egui::Align::Min)),
+    );
+    list.set_clip_rect(viewport.intersect(ui.clip_rect()));
+    list.spacing_mut().item_spacing.y = 8.;
+    let clips = &state.clips;
+    egui::ScrollArea::vertical()
+        .id_salt(("recent-scroll", &state.settings.dir))
+        .content_margin(0)
+        .max_height(viewport.height())
+        .auto_shrink([false, false])
+        .show_rows(&mut list, 42., clips.len(), |ui, range| {
+            for n in range.clone() {
+                let (row, _) =
+                    ui.allocate_exact_size(vec2(ui.available_width(), 42.), Sense::hover());
+                let Some(clip) = clips.get(n) else { continue };
+                if !ui.is_rect_visible(row) {
+                    continue;
+                }
+                let mut item = row;
+                item.max.x -= if clips.len() > 3 { 11. } else { 0. };
+                let resp = hit(ui, item, ("recent", &clip.path), true).on_hover_text(&clip.name);
+                let active = resp.hovered() || resp.has_focus();
+                if active {
+                    design::glass(
+                        ui,
+                        item,
+                        c.accent.gamma_multiply(0.17),
+                        c.accent.gamma_multiply(0.04),
+                        9,
+                    );
+                }
+                let thumb =
+                    Rect::from_center_size(item.left_center() + vec2(36., 0.), vec2(72., 40.5));
+                gallery::thumbnail(ui, thumb, state.thumbnails.get(&clip.path).copied(), c, active);
+                let title = Rect::from_min_max(item.min + vec2(83., 0.), item.max - vec2(54., 0.));
+                design::clipped(
+                    ui,
+                    title.translate(vec2(0., -10.)),
+                    gallery::game_name(clip),
+                    14.,
+                    true,
+                    if active { c.accent } else { c.fg },
+                );
+                design::clipped(
+                    ui,
+                    title.translate(vec2(0., 10.)),
+                    &gallery::compact_date(clip),
+                    12.,
+                    false,
+                    c.sub,
+                );
+                let duration = if clip.duration > 0. {
+                    format_duration_mmss(clip.duration)
+                } else {
+                    "—".to_owned()
+                };
+                label(
+                    ui,
+                    item.right_center() - vec2(3., 0.),
+                    Align2::RIGHT_CENTER,
+                    &duration,
+                    12.,
+                    true,
+                    c.sub,
+                );
+                if resp.clicked() {
+                    gallery::open_clip(app, clip, out);
+                }
+            }
+            if app.player_dialog.is_none() && ui.is_visible() {
+                // show_rows includes the first row below the visible range.
+                // Queue visible items first, then the nearest neighbours.
+                let before = range.start.saturating_sub(2)..range.start;
+                let after = range.end..range.end.saturating_add(1).min(clips.len());
+                for idx in range.chain(before.rev()).chain(after) {
+                    if let Some(clip) = clips.get(idx)
+                        && !state.thumbnails.contains_key(&clip.path)
+                    {
+                        out.push(UiCommand::Thumbnail(clip.path.clone()));
+                    }
+                }
+            }
+        });
+}
+
 fn content(
-    ui: &Ui,
+    ui: &mut Ui,
     r: Rect,
     c: Colors,
     i: usize,
@@ -413,48 +529,8 @@ fn content(
                     c.sub,
                 );
             }
-            for (n, clip) in state.clips.iter().take(3).enumerate() {
-                let item = span(63. + 50. * n as f32, 42.);
-                let resp = hit(ui, item, ("recent", n), true);
-                let thumb = Rect::from_min_size(item.min, vec2(72., 42.));
-                design::glass(ui, thumb, [c.accent, LIVE, RED][n], C::from_rgb(26, 30, 50), 10);
-                ui.painter().circle_filled(thumb.center(), 12., C::from_black_alpha(125));
-                icon(ui.painter(), thumb.center(), "play", 13., c.fg);
-                let mut title = item;
-                title.min.x += 86.;
-                title.max.x -= 50.;
-                design::clipped(
-                    ui,
-                    title.translate(vec2(0., -10.)),
-                    if clip.game.is_empty() {
-                        &clip.name
-                    } else {
-                        clip.game.trim_end_matches(".exe")
-                    },
-                    14.,
-                    true,
-                    if resp.hovered() { c.accent } else { c.fg },
-                );
-                design::clipped(
-                    ui,
-                    title.translate(vec2(0., 10.)),
-                    &clip.date.replace('T', " ").chars().take(16).collect::<String>(),
-                    12.,
-                    false,
-                    c.sub,
-                );
-                label(
-                    ui,
-                    item.right_center(),
-                    Align2::RIGHT_CENTER,
-                    &format_duration_mmss(clip.duration),
-                    12.,
-                    true,
-                    c.sub,
-                );
-                if resp.clicked() {
-                    gallery::open_clip(app, clip, out);
-                }
+            if !state.clips.is_empty() {
+                recent_clips(ui, span(63., 142.), c, app, state, out);
             }
             nav(ui, r, c, "Вся галерея", "gallery", Tab::Gallery, app, out);
         }
@@ -520,10 +596,27 @@ fn entrance(elapsed: f32, i: usize) -> f32 {
 }
 
 impl VoidUi {
+    #[must_use]
+    pub fn widget_blur(&self) -> bool {
+        self.overlay_layout.widgets_only
+    }
+
+    pub fn set_widget_blur(&mut self, enabled: bool) {
+        self.overlay_layout.widgets_only = enabled;
+    }
+
     /// Bounds of the current viewport in physical client pixels. Include egui's
     /// menus, tooltips, player and editor, but never their modal backdrops.
     #[must_use]
     pub fn overlay_regions(&self, ctx: &Context) -> Vec<[i32; 5]> {
+        self.overlay_surfaces(ctx).0
+    }
+
+    /// The native hit mask and DWM backdrops have different lifetimes.
+    /// System acrylic has a fixed tint that cannot follow the opacity slider.
+    /// Below each panel's default, draw just the transparent egui material.
+    #[must_use]
+    pub fn overlay_surfaces(&self, ctx: &Context) -> (Vec<[i32; 5]>, Vec<[i32; 5]>) {
         let screen = ctx.content_rect();
         let ppp = ctx.pixels_per_point();
         let physical = |r: Rect, radius: f32| {
@@ -535,9 +628,6 @@ impl VoidUi {
                 (radius * ppp).round() as i32,
             ]
         };
-        if !self.overlay_layout.widgets_only {
-            return vec![physical(screen, 0.)];
-        }
         let widgets = std::array::from_fn::<_, 5, _>(|i| Id::unique(("void-widget", i)));
         let layers = ctx.memory(|mem| {
             mem.areas()
@@ -548,6 +638,7 @@ impl VoidUi {
                     let transform = mem.to_global.get(&id).copied().unwrap_or_default();
                     let rect = (transform * mem.area_rect(id.id)?).intersect(screen);
                     let radius = if widgets.contains(&id.id)
+                        || id.id == Id::unique(PAGE)
                         || id.id == Id::unique("void-overlay-style")
                         || id.id == Id::unique("gallery-player")
                     {
@@ -561,21 +652,36 @@ impl VoidUi {
                 .collect::<Vec<_>>()
         });
         // Area memory includes the preceding frame. Ignore closed layers immediately.
+        let mut panes = Vec::new();
         let mut regions = ctx.graphics(|g| {
             layers
                 .into_iter()
                 // egui inserts Noop shapes for widgets at zero opacity.
                 .filter_map(|(id, rect)| {
-                    g.get(id)?
-                        .all_entries()
-                        .any(|s| !matches!(&s.shape, egui::Shape::Noop))
-                        .then_some(rect)
+                    if !g.get(id)?.all_entries().any(|s| !matches!(&s.shape, egui::Shape::Noop)) {
+                        return None;
+                    }
+                    if self.widget_blur()
+                        && widgets.iter().position(|v| *v == id.id).is_none_or(|i| {
+                            let min_opacity = if i == 0 { BAR_OPACITY } else { CARD_OPACITY };
+                            self.overlay_layout.get(i).opacity >= min_opacity
+                        })
+                    {
+                        panes.push(rect);
+                    }
+                    Some(rect)
                 })
                 .collect::<Vec<_>>()
         });
         regions.sort_unstable();
         regions.dedup();
-        regions
+        panes.sort_unstable();
+        panes.dedup();
+        // Radius 0 is the optional egui dimmer, never a native acrylic surface.
+        if !self.overlay_page && self.overlay_layout.toolbar.dim > 0. {
+            regions.push(physical(screen, 0.));
+        }
+        (regions, panes)
     }
 }
 
@@ -588,7 +694,7 @@ fn widgets(app: &mut VoidUi, ctx: &Context, state: &UiState, out: &mut Vec<UiCom
     if opening {
         ctx.request_repaint_after(std::time::Duration::from_millis(10));
     }
-    if !app.overlay_layout.widgets_only && toolbar_skin.dim > 0. {
+    if toolbar_skin.dim > 0. {
         let painter = ctx.layer_painter(LayerId::background());
         let fade = if opening { entrance(elapsed, 0) } else { 1. };
         painter.rect_filled(screen, 0, C::from_black_alpha((toolbar_skin.dim * fade * 2.55) as u8));
@@ -743,6 +849,100 @@ fn widgets(app: &mut VoidUi, ctx: &Context, state: &UiState, out: &mut Vec<UiCom
         );
     }
 }
+fn settings_page(app: &mut VoidUi, ctx: &Context, state: &UiState, out: &mut Vec<UiCommand>) {
+    let c = colors(&state.settings.theme, &state.settings.accent);
+    let screen = ctx.content_rect().shrink(10.);
+    let size = screen.size().min(vec2(960., 740.));
+    let room = screen.size() - size;
+    let [x, y] = app.overlay_layout.page_position;
+    let origin = screen.min + room * vec2(x, y);
+    let area = Area::new(Id::unique(PAGE))
+        .order(Order::Middle)
+        .fixed_pos(origin)
+        .default_size(size)
+        .constrain(false)
+        .fade_in(false);
+    area.show(ctx, |ui| {
+        ui.set_min_size(size);
+        let r = Rect::from_min_size(ui.min_rect().min, size);
+        ui.set_clip_rect(r);
+        let tint = theme::mix(c.bg, c.accent, 0.075);
+        design::glass(ui, r, tint.gamma_multiply(0.98), c.bg.gamma_multiply(0.96), 22);
+        ui.painter().rect_stroke(r, 22, Stroke::new(1.2, c.line), StrokeKind::Inside);
+        let bar = Rect::from_min_size(r.min, vec2(size.x, 62.));
+        ui.painter().hline(bar.x_range(), bar.bottom(), Stroke::new(1., c.line));
+        let handle = Rect::from_center_size(bar.left_center() + vec2(23., 0.), vec2(34., 38.));
+        icon(ui.painter(), handle.center(), "grip", 18., c.sub);
+        let drag = ui
+            .interact(handle, ui.scope_id().with("drag-page"), Sense::drag())
+            .on_hover_cursor(egui::CursorIcon::Grab)
+            .on_hover_text("Переместить");
+        if drag.dragged() {
+            let d = drag.drag_delta();
+            for (k, span, delta) in [(0, room.x, d.x), (1, room.y, d.y)] {
+                if span > 0. {
+                    let v = &mut app.overlay_layout.page_position[k];
+                    *v = (*v + delta / span).clamp(0., 1.);
+                }
+            }
+        }
+        let width = (bar.width() - 98.) / PAGES.len() as f32;
+        for (i, (tab, glyph, name)) in PAGES.iter().copied().enumerate() {
+            let b = Rect::from_center_size(
+                bar.left_center() + vec2(42. + (i as f32 + 0.5) * width, 0.),
+                vec2(width - 4., 38.),
+            );
+            let action = if width >= 134. {
+                Action::new(name, glyph)
+            } else if width >= 101. {
+                Action::new(name, "")
+            } else {
+                Action::new("", glyph)
+            };
+            if action
+                .kind(if app.tab == tab { Kind::Tinted } else { Kind::Ghost })
+                .draw(ui, b, c, ("overlay-tab", i))
+                .on_hover_text(tab.title())
+                .clicked()
+            {
+                app.tab = tab;
+                if matches!(tab, Tab::Home | Tab::Gallery | Tab::Audio) {
+                    out.push(UiCommand::Refresh);
+                }
+            }
+        }
+        let b = Rect::from_center_size(bar.right_center() - vec2(30., 0.), vec2(36., 36.));
+        if Action::new("", "close")
+            .kind(Kind::Ghost)
+            .draw(ui, b, c, "return-widgets")
+            .on_hover_text("Вернуться к виджетам · Esc")
+            .clicked()
+        {
+            app.overlay_page = false;
+        }
+        let compact = size.x < 850. || size.y < 615.;
+        let pad = if compact { 16. } else { 26. };
+        let body = Rect::from_min_max(bar.left_bottom() + vec2(pad, 12.), r.max - vec2(pad, 14.));
+        let mut content = ui.new_child(
+            egui::UiBuilder::new().max_rect(body).layout(egui::Layout::top_down(egui::Align::Min)),
+        );
+        content.set_clip_rect(body);
+        crate::render_page(app, &mut content, state, c, compact, out);
+    });
+    // The style page normally opens an overlay viewport. We are already in it.
+    out.retain(|cmd| {
+        if matches!(cmd, UiCommand::SetOverlay(true)) {
+            app.overlay_page = false;
+            app.customizer = Some(ALL);
+            return false;
+        }
+        true
+    });
+    if !app.overlay_page {
+        ctx.request_repaint();
+    }
+}
+
 fn edit_widget(app: &mut VoidUi, ctx: &Context, state: &UiState, out: &mut Vec<UiCommand>) {
     let Some(mut i) = app.customizer else {
         return;
@@ -752,6 +952,7 @@ fn edit_widget(app: &mut VoidUi, ctx: &Context, state: &UiState, out: &mut Vec<U
     let mut prefs = state.settings.clone();
     let mut changed = false;
     let result = egui::Modal::new(Id::unique("void-overlay-style"))
+        .backdrop_color(C::TRANSPARENT)
         .frame(
             egui::Frame::new()
                 .inner_margin(21)
@@ -777,9 +978,15 @@ fn edit_widget(app: &mut VoidUi, ctx: &Context, state: &UiState, out: &mut Vec<U
                 });
             });
             egui::ComboBox::from_id_salt("which-widget")
-                .selected_text(NAMES[i])
+                .selected_text(if i == ALL {
+                    "Все виджеты и панель"
+                } else {
+                    NAMES[i]
+                })
                 .width(ui.available_width())
                 .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut i, ALL, "Все виджеты и панель");
+                    ui.separator();
                     for (k, name) in NAMES.iter().enumerate() {
                         ui.selectable_value(&mut i, k, *name);
                     }
@@ -788,7 +995,26 @@ fn edit_widget(app: &mut VoidUi, ctx: &Context, state: &UiState, out: &mut Vec<U
             egui::ScrollArea::vertical()
                 .max_height((ctx.content_rect().height() - 202.).clamp(176., 540.))
                 .show(ui, |ui| {
-                    if i == 0 {
+                    if i == ALL {
+                        ui.horizontal(|ui| {
+                            for (name, hidden) in [("Показать все", false), ("Скрыть все", true)]
+                            {
+                                let (r, _) =
+                                    ui.allocate_exact_size(vec2(199., 38.), Sense::hover());
+                                if Action::new(name, "")
+                                    .kind(Kind::Tinted)
+                                    .draw(ui, r, c, ("all-show", hidden))
+                                    .clicked()
+                                {
+                                    for k in 1..ALL {
+                                        app.overlay_layout.edit(k).hidden = hidden;
+                                    }
+                                }
+                            }
+                        });
+                        ui.small("Меняются только выбранные свойства. Панель остаётся доступной.");
+                    }
+                    if i == 0 || i == ALL {
                         for (name, value) in [
                             ("Размытие только под виджетами", &mut app.overlay_layout.widgets_only),
                             ("Анимация появления", &mut app.overlay_layout.animate),
@@ -803,14 +1029,16 @@ fn edit_widget(app: &mut VoidUi, ctx: &Context, state: &UiState, out: &mut Vec<U
                                 );
                             });
                         }
-                        if app.overlay_layout.widgets_only {
-                            ui.small("Клики между виджетами передаются игре.");
-                        }
+                        ui.small(if app.overlay_layout.toolbar.dim == 0. {
+                            "Клики между виджетами передаются игре."
+                        } else {
+                            "Чтобы кликать по игре, установите затемнение на 0%."
+                        });
                         ui.separator();
                     }
-                    let local = app.overlay_layout.widgets_only;
-                    let w = app.overlay_layout.edit(i);
-                    if i == 0 {
+                    let mut sample = app.overlay_layout.get(i).clone();
+                    let w = &mut sample;
+                    if i == 0 || i == ALL {
                         ui.horizontal(|ui| {
                             ui.label("Расположение");
                             ui.with_layout(
@@ -843,17 +1071,19 @@ fn edit_widget(app: &mut VoidUi, ctx: &Context, state: &UiState, out: &mut Vec<U
                     }
                     ui.separator();
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new("Показывать на скриншотах и в Discord").strong());
+                        ui.label(
+                            RichText::new("Показывать VOID на скриншотах и в Discord").strong(),
+                        );
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             changed |= design::toggle(ui, &mut prefs.share_overlay, c.accent);
                         });
                     });
                     ui.small(if !prefs.share_overlay {
-                        "Оверлей скрыт от захвата экрана."
+                        "Окна VOID скрыты от захвата экрана."
                     } else if state.sharing_active {
-                        "Оверлей виден на демонстрации всего экрана."
+                        "Окна VOID видны при демонстрации всего экрана."
                     } else {
-                        "Оверлей скрыт, пока VOID проверяет исключение из записи."
+                        "Окна VOID скрыты, пока проверяется фильтр записи монитора."
                     });
                     ui.horizontal(|ui| {
                         ui.label("Уведомления поверх окон");
@@ -868,17 +1098,22 @@ fn edit_widget(app: &mut VoidUi, ctx: &Context, state: &UiState, out: &mut Vec<U
                         });
                     });
                     ui.separator();
+                    let mut apply_material = false;
+                    let mut apply_tone = false;
+                    let mixed_tone = i == ALL && (1..ALL).any(|k| app.overlay_layout.get(k).tone != w.tone);
+                    let mixed_material = i == ALL && (1..ALL).any(|k| app.overlay_layout.get(k).material != w.material);
                     ui.horizontal(|ui| {
                         for (id, title, g) in
                             [("glass", "Liquid Glass", "drop"), ("matte", "Матовый", "layers")]
                         {
                             let (r, _) = ui.allocate_exact_size(vec2(199., 40.), Sense::hover());
                             if Action::new(title, g)
-                                .kind(if w.material == id { Kind::Tinted } else { Kind::Normal })
+                                .kind(if !mixed_material && w.material == id { Kind::Tinted } else { Kind::Normal })
                                 .draw(ui, r, c, ("material", id))
                                 .clicked()
                             {
                                 id.clone_into(&mut w.material);
+                                apply_material = true;
                             }
                         }
                     });
@@ -893,7 +1128,7 @@ fn edit_widget(app: &mut VoidUi, ctx: &Context, state: &UiState, out: &mut Vec<U
                         .chain(theme::ACCENTS)
                         {
                             let (r, b) = ui.allocate_exact_size(vec2(31., 32.), Sense::click());
-                            if w.tone == id {
+                            if !mixed_tone && w.tone == id {
                                 ui.painter().circle_stroke(
                                     r.center(),
                                     15.,
@@ -907,24 +1142,57 @@ fn edit_widget(app: &mut VoidUi, ctx: &Context, state: &UiState, out: &mut Vec<U
                             }
                             if b.on_hover_text(title).clicked() {
                                 id.clone_into(&mut w.tone);
+                                apply_tone = true;
                             }
                         }
                     });
-                    for (name, value, range) in [
-                        ("Непрозрачность", &mut w.opacity, 35.0..=100.0),
-                        ("Масштаб", &mut w.scale, 70.0..=140.0),
-                        ("Затемнение игры", &mut w.dim, 0.0..=75.0),
+                    let mut opacity = false;
+                    let mut scale = false;
+                    let mut dim = false;
+                    let mixed_opacity = i == ALL && (1..ALL).any(|k| app.overlay_layout.get(k).opacity != w.opacity);
+                    let mixed_scale = i == ALL && (1..ALL).any(|k| app.overlay_layout.get(k).scale != w.scale);
+                    for (name, value, range, mixed, apply) in [
+                        ("Непрозрачность", &mut w.opacity, 35.0..=100.0, mixed_opacity, &mut opacity),
+                        ("Масштаб", &mut w.scale, 70.0..=140.0, mixed_scale, &mut scale),
+                        ("Затемнение игры", &mut w.dim, 0.0..=75.0, false, &mut dim),
                     ] {
-                        if (i != 0 || local) && name == "Затемнение игры" {
+                        if i != 0 && i != ALL && name == "Затемнение игры"
+                        {
                             continue;
                         }
                         ui.horizontal(|ui| {
-                            ui.add_sized([146., 30.], egui::Label::new(name));
+                            let label = ui.add_sized([146., 30.], egui::Label::new(name));
+                            if name == "Непрозрачность" {
+                                label.on_hover_text("Ниже 85% для панели и 79% для виджетов системное размытие убирается, чтобы фон оставался прозрачным.");
+                            }
                             ui.spacing_mut().slider_width = 180.;
-                            ui.add(egui::Slider::new(value, range).step_by(1.).show_value(false));
-                            ui.label(format!("{value:.0}%"));
+                            let response = ui.add(egui::Slider::new(value, range).step_by(1.).show_value(false));
+                            *apply = response.clicked() || response.changed();
+                            if mixed && !*apply {
+                                ui.label("Разные").on_hover_text("У виджетов разные значения. Нажмите на шкалу, чтобы задать общее.");
+                            } else {
+                                ui.label(format!("{value:.0}%"));
+                            }
                         });
                     }
+                    if i == ALL {
+                        for k in 1..ALL {
+                            let target = app.overlay_layout.edit(k);
+                            if opacity {
+                                target.opacity = w.opacity;
+                            }
+                            if scale {
+                                target.scale = w.scale;
+                            }
+                            if apply_material {
+                                target.material.clone_from(&w.material);
+                            }
+                            if apply_tone {
+                                target.tone.clone_from(&w.tone);
+                            }
+                        }
+                    }
+                    *app.overlay_layout.edit(i) = sample;
                     ui.small("Изменения сохраняются автоматически.");
                 });
             ui.separator();
@@ -932,13 +1200,14 @@ fn edit_widget(app: &mut VoidUi, ctx: &Context, state: &UiState, out: &mut Vec<U
                 if ui.button("Сбросить всё").clicked() {
                     app.overlay_layout = OverlayLayout { loaded: true, ..Default::default() };
                 }
-                if ui
-                    .button(if i == 0 {
-                        "Сбросить панель"
-                    } else {
-                        "Сбросить виджет"
-                    })
-                    .clicked()
+                if i != ALL
+                    && ui
+                        .button(if i == 0 {
+                            "Сбросить панель"
+                        } else {
+                            "Сбросить виджет"
+                        })
+                        .clicked()
                 {
                     *app.overlay_layout.edit(i) = OverlayLayout::default().get(i).clone();
                 }
@@ -970,24 +1239,318 @@ pub fn render(app: &mut VoidUi, ctx: &Context, state: &UiState, out: &mut Vec<Ui
         && app.customizer.is_none()
         && app.player_dialog.is_none()
         && app.monitor_dialog.is_none()
+        && app.hotkey_dialog.is_none()
+        && !app.confirm_exit
         && !egui::Popup::is_any_open(ctx)
     {
-        out.push(UiCommand::HideToTray);
-        return;
+        if app.overlay_page {
+            app.overlay_page = false;
+            ctx.request_repaint();
+        } else {
+            out.push(UiCommand::HideToTray);
+            return;
+        }
     }
     let old = app.overlay_layout.clone();
-    widgets(app, ctx, state, out);
-    edit_widget(app, ctx, state, out);
+    if app.overlay_page {
+        settings_page(app, ctx, state, out);
+    } else {
+        widgets(app, ctx, state, out);
+        edit_widget(app, ctx, state, out);
+        if app.overlay_page {
+            ctx.request_repaint();
+        }
+    }
     if app.overlay_layout != old {
-        let mut cfg = state.settings.clone();
-        app.overlay_layout.persist(&mut cfg);
-        out.push(UiCommand::UpdateSettings(Box::new(cfg)));
+        if let Some(UiCommand::UpdateSettings(cfg)) =
+            out.iter_mut().rev().find(|cmd| matches!(cmd, UiCommand::UpdateSettings(_)))
+        {
+            app.overlay_layout.persist(cfg);
+        } else {
+            let mut cfg = state.settings.clone();
+            app.overlay_layout.persist(&mut cfg);
+            out.push(UiCommand::UpdateSettings(Box::new(cfg)));
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use egui::{Event, Key, Modifiers, PointerButton, RawInput};
+
+    fn frame(
+        ctx: &Context,
+        app: &mut VoidUi,
+        events: Vec<Event>,
+    ) -> (Vec<UiCommand>, Vec<[i32; 5]>) {
+        let state = UiState { overlay: true, ..Default::default() };
+        let mut result = (Vec::new(), Vec::new());
+        let raw = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1920., 1080.))),
+            events,
+            ..Default::default()
+        };
+        ctx.run_ui(raw, |ui| {
+            result = (app.render(ui, &state), app.overlay_regions(ctx));
+        })
+        .drop_without_applying_deltas();
+        assert!(
+            !result
+                .0
+                .iter()
+                .any(|cmd| matches!(cmd, UiCommand::SetOverlay(_) | UiCommand::HideToTray))
+        );
+        result
+    }
+
+    fn click(ctx: &Context, app: &mut VoidUi, pos: Pos2) -> Vec<UiCommand> {
+        let press = |pressed| Event::PointerButton {
+            pos,
+            pressed,
+            button: PointerButton::Primary,
+            modifiers: Modifiers::NONE,
+        };
+        for _ in 0..3 {
+            frame(ctx, app, vec![]);
+        }
+        frame(ctx, app, vec![Event::PointerMoved(pos)]);
+        frame(ctx, app, vec![press(true)]);
+        frame(ctx, app, vec![press(false)]).0
+    }
+
+    fn escape(ctx: &Context, app: &mut VoidUi) -> Vec<UiCommand> {
+        let key = |pressed| Event::Key {
+            key: Key::Escape,
+            physical_key: Some(Key::Escape),
+            repeat: false,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        frame(ctx, app, vec![key(true), key(false)]).0
+    }
+
+    #[test]
+    fn gear_tabs_source_popup_and_hotkey_dialog_stay_inside_overlay() {
+        let ctx = Context::default();
+        let mut app = VoidUi::new();
+        app.overlay_layout = OverlayLayout { loaded: true, animate: false, ..Default::default() };
+        click(&ctx, &mut app, pos2(1151., 54.));
+        assert!(app.overlay_page);
+        assert_eq!(app.tab, Tab::Home);
+        click(&ctx, &mut app, pos2(760., 280.));
+        let _ = frame(&ctx, &mut app, vec![]);
+        let (_, regions) = frame(&ctx, &mut app, vec![]);
+        assert!(egui::Popup::is_any_open(&ctx));
+        assert!(regions.len() >= 2, "{regions:?}");
+        escape(&ctx, &mut app);
+        assert!(app.overlay_page);
+        assert!(!egui::Popup::is_any_open(&ctx));
+        for (i, (tab, _, _)) in PAGES.iter().enumerate() {
+            let x = 522. + (i as f32 + 0.5) * 862. / 6.;
+            click(&ctx, &mut app, pos2(x, 201.));
+            assert_eq!(app.tab, *tab);
+            assert!(app.overlay_page);
+            if *tab == Tab::Hotkeys {
+                let cmds = click(&ctx, &mut app, pos2(850., 404.));
+                assert!(cmds.iter().any(|cmd| matches!(cmd, UiCommand::SetEditingHotkeys(true))));
+                for _ in 0..3 {
+                    frame(&ctx, &mut app, vec![]);
+                }
+                let cmds = escape(&ctx, &mut app);
+                assert!(cmds.iter().any(|cmd| matches!(cmd, UiCommand::SetEditingHotkeys(false))));
+                assert!(app.overlay_page && app.hotkey_dialog.is_none());
+            }
+        }
+        escape(&ctx, &mut app);
+        assert!(!app.overlay_page);
+        for _ in 0..3 {
+            frame(&ctx, &mut app, vec![]);
+        }
+        click(&ctx, &mut app, pos2(1670., 330.));
+        assert!(app.overlay_page && app.tab == Tab::Gallery);
+        click(&ctx, &mut app, pos2(1410., 201.));
+        assert!(!app.overlay_page);
+    }
+
+    #[test]
+    fn page_drag_persists_fractional_position_without_moving_widgets() {
+        let ctx = Context::default();
+        let mut app = VoidUi::new();
+        app.open_overlay_page(Tab::Quality);
+        for _ in 0..3 {
+            frame(&ctx, &mut app, vec![]);
+        }
+        let start = pos2(503., 201.);
+        let target = start + vec2(100., 50.);
+        let action = |pos, pressed| Event::PointerButton {
+            pos,
+            pressed,
+            button: PointerButton::Primary,
+            modifiers: Modifiers::NONE,
+        };
+        frame(&ctx, &mut app, vec![Event::PointerMoved(start)]);
+        frame(&ctx, &mut app, vec![action(start, true)]);
+        let (cmds, _) = frame(&ctx, &mut app, vec![Event::PointerMoved(target)]);
+        frame(&ctx, &mut app, vec![action(target, false)]);
+        let (_, areas) = frame(&ctx, &mut app, vec![]);
+        let config = cmds
+            .iter()
+            .find_map(|cmd| match cmd {
+                UiCommand::UpdateSettings(config) => Some(config),
+                _ => None,
+            })
+            .expect("drag should persist the page position");
+        let restored = OverlayLayout::from_settings(config);
+        assert_eq!(restored, app.overlay_layout);
+        assert_eq!(restored.capture, Widget::default());
+        assert!(
+            areas.iter().any(|r| (r[0] - 580).abs() <= 1 && (r[1] - 220).abs() <= 1),
+            "{areas:?}"
+        );
+    }
+
+    #[test]
+    fn opacity_slider_removes_only_the_selected_acrylic_without_changing_clicks() {
+        for target in [0, 3, ALL] {
+            let ctx = Context::default();
+            let mut app = VoidUi::new();
+            app.overlay_layout =
+                OverlayLayout { loaded: true, animate: false, ..Default::default() };
+            app.customizer = Some(target);
+            let run = |app: &mut VoidUi| {
+                let mut surfaces = (Vec::new(), Vec::new());
+                let output = ctx.run_ui(
+                    RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1920., 1080.))),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        let _ = app.render(ui, &UiState { overlay: true, ..Default::default() });
+                        surfaces = app.overlay_surfaces(&ctx);
+                    },
+                );
+                let pos = output.shapes.iter().find_map(|s| {
+                    if let egui::Shape::Text(t) = &s.shape
+                        && t.galley.text() == "Непрозрачность"
+                    {
+                        return Some(t.pos + vec2(155., t.galley.size().y / 2.));
+                    }
+                    None
+                });
+                output.drop_without_applying_deltas();
+                (surfaces, pos)
+            };
+            for _ in 0..32 {
+                frame(&ctx, &mut app, vec![]);
+            }
+            let ((mask, initial), pos) = run(&mut app);
+            assert_eq!(initial, mask);
+            assert_eq!(mask.len(), 6);
+            click(&ctx, &mut app, pos.expect("visible opacity slider"));
+            let ((after, panes), _) = run(&mut app);
+            assert_eq!(mask, after);
+            assert_eq!(panes.len(), if target == ALL { 1 } else { 5 }, "target {target}");
+            for i in 0..ALL {
+                let low = target == ALL || i == target;
+                assert_eq!(app.overlay_layout.get(i).opacity < 55., low);
+            }
+            app.customizer = None;
+            let ((after, panes), _) = run(&mut app);
+            assert_eq!(after.len(), 5);
+            assert_eq!(panes.len(), if target == ALL { 0 } else { 4 });
+        }
+    }
+
+    #[test]
+    fn editor_blur_switch_toggles_effect_without_covering_the_game() {
+        let ctx = Context::default();
+        let mut app = VoidUi::new();
+        app.overlay_layout = OverlayLayout { loaded: true, animate: false, ..Default::default() };
+        for index in [0, ALL] {
+            app.customizer = Some(index);
+            for _ in 0..32 {
+                frame(&ctx, &mut app, vec![]);
+            }
+            let (_, before) = frame(&ctx, &mut app, vec![]);
+            assert_eq!(before.len(), 6);
+            for expected in [false, true] {
+                let output = ctx.run_ui(
+                    RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1920., 1080.))),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        let _ = app.render(ui, &UiState { overlay: true, ..Default::default() });
+                    },
+                );
+                let pos = output
+                    .shapes
+                    .iter()
+                    .find_map(|s| {
+                        if let egui::Shape::Text(t) = &s.shape
+                            && t.galley.text() == "Размытие только под виджетами"
+                        {
+                            return Some(t.pos + vec2(396., t.galley.size().y / 2.));
+                        }
+                        None
+                    })
+                    .expect("visible blur switch");
+                output.drop_without_applying_deltas();
+                let commands = click(&ctx, &mut app, pos);
+                assert_eq!(app.widget_blur(), expected, "editor {index} at {pos:?}");
+                assert!(commands.iter().any(|cmd| matches!(cmd, UiCommand::UpdateSettings(config)
+                    if OverlayLayout::from_settings(config).widgets_only == expected)));
+                let (_, after) = frame(&ctx, &mut app, vec![]);
+                assert_eq!(before, after);
+                assert!(after.iter().all(|rect| rect[4] > 0));
+            }
+        }
+    }
+
+    #[test]
+    fn common_visibility_preserves_individual_widget_preferences() {
+        let ctx = Context::default();
+        let mut app = VoidUi::new();
+        app.overlay_layout = OverlayLayout { loaded: true, animate: false, ..Default::default() };
+        app.overlay_layout.audio.tone = "mint".into();
+        app.overlay_layout.audio.scale = 134.;
+        let original = app.overlay_layout.clone();
+        click(&ctx, &mut app, pos2(1107., 54.));
+        assert_eq!(app.customizer, Some(ALL));
+        for _ in 0..4 {
+            frame(&ctx, &mut app, vec![]);
+        }
+        let rect = ctx.memory(|m| m.area_rect(Id::unique("void-overlay-style"))).unwrap();
+        for hidden in [true, false] {
+            let label = if hidden { "Скрыть все" } else { "Показать все" };
+            let output = ctx.run_ui(RawInput::default(), |ui| {
+                let _ = app.render(ui, &UiState { overlay: true, ..Default::default() });
+            });
+            let center = output
+                .shapes
+                .iter()
+                .find_map(|s| {
+                    if let egui::Shape::Text(t) = &s.shape
+                        && t.galley.text() == label
+                    {
+                        return Some(t.pos + t.galley.size() * 0.5);
+                    }
+                    None
+                })
+                .expect("common visibility button should be visible");
+            output.drop_without_applying_deltas();
+            let cmds = click(&ctx, &mut app, center);
+            assert!(
+                cmds.iter().any(|cmd| matches!(cmd, UiCommand::UpdateSettings(_))),
+                "{rect:?} {center:?} {cmds:?} {app:?}"
+            );
+            for k in 1..ALL {
+                assert_eq!(app.overlay_layout.get(k).hidden, hidden);
+            }
+        }
+        assert_eq!(app.overlay_layout, original);
+    }
     fn mask_at(
         ctx: &Context,
         app: &mut VoidUi,
@@ -998,7 +1561,7 @@ mod tests {
         let mut rects = Vec::new();
         let screen = Rect::from_min_size(Pos2::ZERO, vec2(1920., 1080.));
         let mut raw =
-            egui::RawInput { screen_rect: Some(screen), time: Some(time), ..Default::default() };
+            RawInput { screen_rect: Some(screen), time: Some(time), ..Default::default() };
         if let Some(info) = raw.viewports.get_mut(&egui::ViewportId::ROOT) {
             info.native_pixels_per_point = Some(scale);
         }
@@ -1058,10 +1621,36 @@ mod tests {
         assert!(editor.iter().any(|&[x, y, r, b, _]| x < 1200 && r > 1200 && y < 675 && b > 675));
         app.customizer = None;
         assert_eq!(fixed, mask_at(&ctx, &mut app, &state, 0.6, 1.25));
-        app.overlay_layout.widgets_only = false;
+        app.set_widget_blur(false);
         app.overlay_layout.persist(&mut state.settings);
         assert_eq!(OverlayLayout::from_settings(&state.settings), app.overlay_layout);
-        assert_eq!(mask_at(&ctx, &mut app, &state, 0.7, 1.25), [[0, 0, 2400, 1350, 0]]);
+        assert_eq!(mask_at(&ctx, &mut app, &state, 0.7, 1.25), fixed);
+        app.set_widget_blur(true);
+        assert_eq!(mask_at(&ctx, &mut app, &state, 0.8, 1.25), fixed);
+        app.overlay_layout.toolbar.dim = 15.;
+        let mut dimmed = fixed.clone();
+        dimmed.push([0, 0, 2400, 1350, 0]);
+        assert_eq!(mask_at(&ctx, &mut app, &state, 0.9, 1.25), dimmed);
+        app.set_widget_blur(false);
+        assert_eq!(mask_at(&ctx, &mut app, &state, 1., 1.25), dimmed);
+    }
+
+    #[test]
+    fn old_fullscreen_setting_disables_blur_without_enabling_dimmer() {
+        let mut cfg = Settings::default();
+        cfg.other.insert(
+            "overlayLayout".into(),
+            serde_json::json!({
+                "widgetsOnly":false,"toolbar":{"dim":28,"opacity":84}
+            }),
+        );
+        let mut layout = OverlayLayout::from_settings(&cfg);
+        assert!(!layout.widgets_only);
+        assert_eq!(layout.toolbar.dim, 0.);
+        assert_eq!(layout.toolbar.opacity, 84.);
+        layout.toolbar.dim = 23.;
+        layout.persist(&mut cfg);
+        assert_eq!(OverlayLayout::from_settings(&cfg), layout);
     }
 
     #[test]
@@ -1077,6 +1666,102 @@ mod tests {
         assert_eq!(OverlayLayout::from_settings(&cfg), layout);
         let work = Rect::from_min_size(Pos2::ZERO, vec2(1060., 625.));
         assert_eq!(position(&layout.audio, 2, work, vec2(372., 234.), 330.), pos2(110., 95.));
+    }
+
+    #[test]
+    fn recent_widget_scrolls_large_lists_and_clicks_after_dragging_header() {
+        use egui::{
+            Event, Modifiers, MouseWheelSource, MouseWheelUnit, PointerButton, RawInput, TouchPhase,
+        };
+        for (size, scale) in [(vec2(800., 520.), 80.), (vec2(1920., 1080.), 130.)] {
+            let ctx = Context::default();
+            let mut app = VoidUi::new();
+            let clips = (0..1_000)
+                .map(|i| void_core::ClipInfo {
+                    id: i.to_string(),
+                    path: format!("{i}.mp4").into(),
+                    name: format!("VOID_Clip_{i}.mp4"),
+                    date: "2026-04-04T10:10:23+03:00".into(),
+                    game: "deadlock.exe".into(),
+                    duration: 45.,
+                    size: 1_000,
+                    marks: vec![10.],
+                })
+                .collect::<Vec<_>>();
+            let mut state = UiState { overlay: true, clips: clips.into(), ..Default::default() };
+            state.settings.other.insert("overlayLayout".into(),serde_json::json!({
+                "animate":false,"clips":{"scale":scale},"audio":{"hidden":true},"quality":{"hidden":true},"capture":{"hidden":true}
+            }));
+            let screen = Rect::from_min_size(Pos2::ZERO, size);
+            let mut frame = |events| {
+                let mut commands = Vec::new();
+                ctx.run_ui(
+                    RawInput { screen_rect: Some(screen), events, ..Default::default() },
+                    |ui| {
+                        commands = app.render(ui, &state);
+                    },
+                )
+                .drop_without_applying_deltas();
+                assert!(
+                    commands.iter().filter(|cmd| matches!(cmd, UiCommand::Thumbnail(_))).count()
+                        <= 8
+                );
+                commands
+            };
+            for _ in 0..4 {
+                frame(vec![]);
+            }
+            let initial = frame(vec![]);
+            assert!(
+                initial
+                    .iter()
+                    .any(|cmd| matches!(cmd,UiCommand::Thumbnail(p) if p.ends_with("0.mp4")))
+            );
+            let position = |p| {
+                ctx.memory(|m| {
+                    let layer = LayerId::new(Order::Middle, Id::unique(("void-widget", 3_usize)));
+                    m.to_global.get(&layer).copied().unwrap_or_default() * p
+                })
+            };
+            let press = |pos, pressed| Event::PointerButton {
+                pos,
+                pressed,
+                button: PointerButton::Primary,
+                modifiers: Modifiers::NONE,
+            };
+            let header = position(pos2(100., 24.));
+            let moved = header + vec2(-45., 17.);
+            frame(vec![Event::PointerMoved(header)]);
+            frame(vec![press(header, true)]);
+            frame(vec![Event::PointerMoved(moved)]);
+            frame(vec![press(moved, false)]);
+            frame(vec![]);
+            assert!(position(pos2(100., 24.)).distance(header) > 20.);
+            let row = position(pos2(130., 134.));
+            frame(vec![Event::PointerMoved(row)]);
+            for _ in 0..40 {
+                frame(vec![Event::MouseWheel {
+                    unit: MouseWheelUnit::Point,
+                    delta: vec2(0., -5.),
+                    phase: TouchPhase::Move,
+                    source: MouseWheelSource::Trackpad,
+                    modifiers: Modifiers::NONE,
+                }]);
+            }
+            for _ in 0..20 {
+                frame(vec![]);
+            }
+            let scrolled = frame(vec![]);
+            assert!(
+                scrolled
+                    .iter()
+                    .any(|cmd| matches!(cmd,UiCommand::Thumbnail(p) if p.ends_with("5.mp4"))),
+                "{scrolled:?}"
+            );
+            frame(vec![press(row, true)]);
+            let result = frame(vec![press(row, false)]);
+            assert!(result.iter().any(|cmd|matches!(cmd,UiCommand::Player(crate::PlayerCommand::Open{path,at_secs})if *at_secs==0. && !path.ends_with("1.mp4"))),"{result:?}");
+        }
     }
 
     #[test]

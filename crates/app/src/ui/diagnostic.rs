@@ -16,10 +16,21 @@ pub(super) struct Check {
     since: Instant,
     saved: Arc<AtomicUsize>,
     requested: bool,
+    blur_step: u8,
+    editor_bounds: Vec<[i32; 5]>,
+    editor_panes: usize,
 }
 impl Check {
     pub(super) fn new() -> Self {
-        Self { stage: 0, since: Instant::now(), saved: Arc::default(), requested: false }
+        Self {
+            stage: 0,
+            since: Instant::now(),
+            saved: Arc::default(),
+            requested: false,
+            blur_step: 0,
+            editor_bounds: vec![],
+            editor_panes: 0,
+        }
     }
     fn next(&mut self) {
         self.stage += 1;
@@ -52,8 +63,8 @@ impl Check {
             Tab::Home,
         ];
         match self.stage {
-            0..=6 | 8 | 10 | 12 | 14 => {
-                let overlay = matches!(self.stage, 8 | 12 | 14);
+            0..=6 | 8 | 10 | 12 | 14 | 17..=22 => {
+                let overlay = matches!(self.stage, 8 | 12 | 14 | 17..=22);
                 if overlay
                     && (win::find_overlay().is_none()
                         || elapsed < Duration::from_millis(450)
@@ -68,9 +79,27 @@ impl Check {
                 }
                 if !self.requested {
                     let id = self.stage;
-                    if overlay {
-                        let Ok((rects, changes)) =
-                            app.overlay_view.lock().map(|v| (v.regions.clone(), v.changes))
+                    if id >= 17 {
+                        let valid = app.overlay_view.lock().is_ok_and(|v| {
+                            v.active
+                                && v.ui.tab == pages[id - 17]
+                                && !v.regions.is_empty()
+                                && win::desktop::test_overlay_regions(
+                                    app.overlay_window,
+                                    &v.regions,
+                                )
+                        });
+                        if !valid || !app.overlay {
+                            log("UI FAIL · overlay settings region");
+                            let _ = app.handle_command(ctx, UiCommand::Quit, win::now());
+                            return;
+                        }
+                        log(&format!("UI settings · {:?}", pages[id - 17]));
+                    } else if overlay {
+                        let Ok((rects, changes, panes)) = app
+                            .overlay_view
+                            .lock()
+                            .map(|v| (v.regions.clone(), v.changes, v.panes.clone()))
                         else {
                             return;
                         };
@@ -81,13 +110,28 @@ impl Check {
                         ));
                         log(&format!("UI overlay {id} · {changes} region changes · {rects:?}"));
                         if !valid
-                            || (count != 0 && count != rects.len())
+                            || (count != 0 && count != panes.len())
+                            || panes.len() + usize::from(id != 8) != rects.len()
+                            || (id != 8
+                                && rects
+                                    .iter()
+                                    .max_by_key(|r| r[2] - r[0])
+                                    .is_some_and(|r| panes.contains(r)))
                             || rects.len() < expected
                             || !win::desktop::test_overlay_regions(app.overlay_window, &rects)
                         {
                             log("UI FAIL · unexpected window region or stale widget background");
                             let _ = app.handle_command(ctx, UiCommand::Quit, win::now());
                             return;
+                        }
+                        #[cfg(windows)]
+                        if id == 8 && std::env::var("VOID_TEST_FILTER").as_deref() == Ok("1") {
+                            let ids = app.filter_windows.clone();
+                            let count = ids.len();
+                            if let Ok(task)=std::thread::Builder::new().name("filter-check".into()).spawn(move||{
+                                let result=win::video::probe_exclusions(&ids);
+                                log(&format!("WGC test · windows={count} (borderless,confirmed)={result:?}"));
+                            }) {drop(task);}
                         }
                         let pixels = win::desktop::test_overlay_background();
                         if pixels != Some([0; 4]) {
@@ -98,6 +142,9 @@ impl Check {
                             return;
                         }
                         log(&format!("UI overlay {id} · HWND background clear"));
+                        if id == 12 {
+                            log("TRANSPARENT TOOLBAR PASS · no native backdrop at 35%");
+                        }
                     }
                     let saved = Arc::clone(&self.saved);
                     let cmd =
@@ -133,6 +180,51 @@ impl Check {
                     }
                     if self.stage == 5 {
                         app.settings.theme = "glass".into();
+                    }
+                    if (17..22).contains(&self.stage) {
+                        if let Ok(mut v) = app.overlay_view.lock() {
+                            v.ui.open_overlay_page(pages[self.stage - 16]);
+                        }
+                        self.next();
+                        return;
+                    }
+                    if self.stage == 14 {
+                        let Ok(mut view) = app.overlay_view.lock() else { return };
+                        let (count, valid) = win::desktop::test_glass();
+                        if self.blur_step == 0 {
+                            self.editor_bounds.clone_from(&view.regions);
+                            self.editor_panes = count;
+                        }
+                        let enabled = self.blur_step != 1;
+                        let expected = if enabled { self.editor_panes } else { 0 };
+                        if view.ui.widget_blur() != enabled
+                            || count != expected
+                            || !valid
+                            || view.regions != self.editor_bounds
+                            || view.regions.iter().any(|r| r[4] == 0)
+                            || !win::desktop::test_overlay_regions(
+                                app.overlay_window,
+                                &view.regions,
+                            )
+                            || win::desktop::test_overlay_background() != Some([0; 4])
+                        {
+                            drop(view);
+                            log("UI FAIL · blur toggle changed the mask or left a stale backdrop");
+                            let _ = app.handle_command(ctx, UiCommand::Quit, win::now());
+                            return;
+                        }
+                        log(&format!(
+                            "UI widget blur={enabled} native panes={count} · same editor mask"
+                        ));
+                        if self.blur_step < 2 {
+                            view.ui.set_widget_blur(!enabled);
+                            drop(view);
+                            ctx.request_repaint_of(overlay_id());
+                            self.blur_step += 1;
+                            self.since = Instant::now();
+                            return;
+                        }
+                        log("BLUR SWITCH PASS");
                     }
                     if self.stage == 6 || overlay {
                         app.set_visible(ctx, false, false);
@@ -174,8 +266,21 @@ impl Check {
                     self.next();
                 }
             }
+            16 => {
+                if !app.visible || app.overlay || !win::test_notice() {
+                    log("UI FAIL · panel or notice");
+                    let _ = app.handle_command(ctx, UiCommand::Quit, win::now());
+                    return;
+                }
+                app.set_visible(ctx, true, true);
+                if let Ok(mut v) = app.overlay_view.lock() {
+                    v.ui.open_overlay_page(pages[0]);
+                }
+                self.next();
+            }
             _ => {
-                if app.visible && !app.overlay && win::test_notice() {
+                if !app.visible && !app.overlay && win::find_overlay().is_none() {
+                    log("OVERLAY SETTINGS PASS · 6 pages");
                     PASSED.store(true, Ordering::Release);
                     log(
                         "UI PASS · 6 pages, glass, 3 overlay backgrounds, editor, 2 tray returns, notice",

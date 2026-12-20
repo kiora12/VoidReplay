@@ -4,9 +4,12 @@
 // Notes: Compiles on Windows via windows 0.62 and provides safe no-op stubs on non-Windows hosts so workspace checks run on macOS/Linux.
 
 pub mod audio;
+pub mod autostart;
 pub mod capture;
 pub mod desktop;
 pub mod error;
+pub mod folder;
+pub mod foreground;
 pub mod playback;
 pub mod video;
 

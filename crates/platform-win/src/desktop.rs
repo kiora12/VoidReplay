@@ -98,7 +98,7 @@ mod imp {
     use crate::error::PlatformError;
 
     const HOST_CLASS: PCWSTR = w!("VoidReplayHostV1");
-    const HOST_TITLE: PCWSTR = w!("VoidReplay.Instance.0.1.11");
+    const HOST_TITLE: PCWSTR = w!("VoidReplay.Instance.0.1.12");
     const TRAY_CALLBACK_MSG: u32 = WM_APP + 10;
     const ACTIVATE_EXISTING_MSG: u32 = WM_APP + 11;
     const WAKE_MSG: u32 = WM_APP + 12;
@@ -202,6 +202,7 @@ mod imp {
         next_monitor: Option<HMONITOR>,
         notice_until: Option<Instant>,
         toast: Option<HWND>,
+        toast_shared: bool,
         notice: String,
         actions: VecDeque<(i32, i64)>,
         wanted: [u32; 5],
@@ -242,12 +243,14 @@ mod imp {
     }
 
     fn game_active(st: &DesktopState) -> bool {
-        // SAFETY: queries the current foreground HWND, without dereferencing it.
+        // A monitor has no foreground HWND. Global shortcuts remain active
+        // through focus transitions where GetForegroundWindow returns NULL.
+        if st.active_global {
+            return true;
+        }
+        // SAFETY: this only queries the current foreground window.
         let fg = unsafe { GetForegroundWindow() };
-        !fg.0.is_null()
-            && (st.selected == fg
-                || st.active_global
-                || (fg == st.panel && st.panel != st.main_panel))
+        !fg.0.is_null() && (st.selected == fg || (fg == st.panel && st.panel != st.main_panel))
     }
 
     const fn key_enabled(st: &DesktopState, idx: usize, game: bool) -> bool {
@@ -261,46 +264,72 @@ mod imp {
             }
     }
 
+    fn register(host: HWND, id: i32, key: u32) -> bool {
+        let mods = HOT_KEY_MODIFIERS((key >> 16) | MOD_NOREPEAT.0);
+        // SAFETY: this is the current UI thread's message-only host.
+        unsafe { RegisterHotKey(Some(host), id, mods, key & 0xffff) }.is_ok()
+    }
+    fn unregister(host: HWND, id: i32) {
+        // SAFETY: remove only our registration for this host and ID.
+        let _ = unsafe { UnregisterHotKey(Some(host), id) };
+    }
     fn sync_bindings(st: &mut DesktopState) {
         if st.diagnostic {
             return;
         }
         let game = game_active(st);
-        for idx in 0..5_usize {
-            let wanted = st.wanted.get(idx).copied().unwrap_or(0);
-            let current = st.registered.get(idx).copied().unwrap_or(0);
-            let target = if key_enabled(st, idx, game) { wanted } else { 0 };
-            if current == target {
-                continue;
+        // Release changed assignments before installing any of them (including
+        // a swap). Leave every unaffected registration intact.
+        for (i, key) in st.wanted.into_iter().enumerate() {
+            let enabled = key_enabled(st, i, game);
+            let Some(current) = st.registered.get_mut(i) else { continue };
+            if *current != 0 && (!enabled || *current != key) {
+                unregister(st.host, HOTKEY_BASE_ID + i32::try_from(i).unwrap_or_default());
+                *current = 0;
             }
-            let id = HOTKEY_BASE_ID + i32::try_from(idx).unwrap_or(0);
-            if current != 0 {
-                // SAFETY: unregisters our own previously registered hotkey.
-                let _ = unsafe { UnregisterHotKey(Some(st.host), id) };
-            }
-            if let Some(slot) = st.registered.get_mut(idx) {
-                *slot = 0;
-            }
-            if target != 0 {
-                let mods = HOT_KEY_MODIFIERS((target >> 16) | MOD_NOREPEAT.0);
-                // SAFETY: registers a hotkey owned by `st.host`.
-                let ok =
-                    unsafe { RegisterHotKey(Some(st.host), id, mods, target & 0xFFFF) }.is_ok();
-                if ok {
-                    if let Some(slot) = st.registered.get_mut(idx) {
-                        *slot = target;
-                    }
-                    st.blocked &= !(1_u32 << idx);
-                } else {
-                    if (st.blocked & (1_u32 << idx)) == 0 {
-                        push_action(st, 10 + i32::try_from(idx).unwrap_or(0));
-                    }
-                    st.blocked |= 1_u32 << idx;
-                }
-            } else {
-                st.blocked &= !(1_u32 << idx);
+            if !enabled {
+                st.blocked &= !(1 << i);
             }
         }
+        for (i, key) in st.wanted.into_iter().enumerate() {
+            if key == 0 || !key_enabled(st, i, game) || st.registered.get(i) != Some(&0) {
+                continue;
+            }
+            let idx = i32::try_from(i).unwrap_or_default();
+            if register(st.host, HOTKEY_BASE_ID + idx, key) {
+                if let Some(slot) = st.registered.get_mut(i) {
+                    *slot = key;
+                }
+                st.blocked &= !(1 << i);
+            } else {
+                if st.blocked & (1 << i) == 0 {
+                    push_action(st, 10 + idx);
+                }
+                st.blocked |= 1 << i;
+            }
+        }
+    }
+
+    fn changed_keys(old: &[u32; 5], new: &[u32; 5]) -> u32 {
+        old.iter().zip(new).enumerate().fold(0, |mask, (i, (a, b))| mask | (u32::from(a != b) << i))
+    }
+
+    fn probe_keys(st: &DesktopState, next: &[u32; 5], changed: u32) -> u32 {
+        let mut fail = 0;
+        for (i, &key) in next.iter().enumerate() {
+            // An unchanged conflict elsewhere must not reject an unrelated
+            // edit. Keys already owned by this app can be moved without probing.
+            if changed & (1 << i) == 0 || st.registered.contains(&key) {
+                continue;
+            }
+            let probe_id = HOTKEY_BASE_ID + 5 + i32::try_from(i).unwrap_or_default();
+            if register(st.host, probe_id, key) {
+                unregister(st.host, probe_id);
+            } else {
+                fail |= 1 << i;
+            }
+        }
+        fail
     }
 
     unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -352,8 +381,10 @@ mod imp {
                 return Some(LRESULT(0));
             }
             if hwnd == st.host && !st.diagnostic && msg == WM_HOTKEY {
-                if let Some(idx) = wp.0.checked_sub(20).filter(|&i| i < 5) {
-                    if st.registered.get(idx).is_some_and(|&key| key != 0)
+                if let Some(idx) = wp.0.checked_sub(HOTKEY_BASE_ID as usize).filter(|&i| i < 5) {
+                    // Ignore a queued message for an old assignment after the ID is reused.
+                    let packed = (lp.0 as u32).rotate_left(16) & !(MOD_NOREPEAT.0 << 16);
+                    if st.registered.get(idx).is_some_and(|&key| key != 0 && key == packed)
                         && key_enabled(st, idx, game_active(st))
                         && st.actions.len() < 32
                     {
@@ -440,7 +471,7 @@ mod imp {
             dispatch(TRAY_CALLBACK_MSG, 1, WM_LBUTTONUP);
             dispatch(ACTIVATE_EXISTING_MSG, 0, 0); // coalesce duplicate show
             dispatch(WM_TIMER, HOST_TIMER_ID, 0);
-            dispatch(WM_HOTKEY, 24, 0); // only an in-process handler call
+            dispatch(WM_HOTKEY, 24, 1 << 16); // only an in-process handler call
             dispatch(WAKE_MSG, 0, 0);
             MENU_CHOICE.get()
         }
@@ -517,8 +548,8 @@ mod imp {
             let handle = overlay.handle();
             let initial = [[8, 8, 88, 108, 12], [208, 12, 290, 108, 20], [60, 4, 100, 36, 4]];
             let moved = [[110, 15, 190, 105, 12]];
-            assert!(!set_overlay_regions(main.handle(), &initial));
-            assert!(set_overlay_regions(handle, &[]));
+            assert!(!set_overlay_regions(main.handle(), &initial, &[]));
+            assert!(set_overlay_regions(handle, &[], &[]));
             assert!(test_overlay_regions(handle, &[]));
             let contains = |x, y| {
                 let region = diagnostic_region(overlay.0)
@@ -527,22 +558,22 @@ mod imp {
                     .ok_or_else(|| PlatformError::msg("Missing client offset"))?;
                 Ok::<_, PlatformError>(region_contains(*region, offset, x, y))
             };
-            assert!(set_overlay_regions(handle, &initial));
+            assert!(set_overlay_regions(handle, &initial, &[]));
             assert!(test_overlay_regions(handle, &initial));
             assert!(contains(45, 55)? && contains(250, 50)? && contains(96, 18)?);
             assert!(!contains(8, 8)? && !contains(150, 50)?);
             let before = gdi_count();
             for _ in 0..32 {
-                assert!(set_overlay_regions(handle, &moved));
+                assert!(set_overlay_regions(handle, &moved, &[]));
                 assert!(test_overlay_regions(handle, &moved));
                 assert!(contains(150, 50)? && !contains(45, 55)? && !contains(250, 50)?);
                 // A rejected second rectangle must free the partial union and
                 // leave the prior window-owned mask unchanged.
-                assert!(!set_overlay_regions(handle, &[initial[0], [3, 0, 3, 9, 2]]));
+                assert!(!set_overlay_regions(handle, &[initial[0], [3, 0, 3, 9, 2]], &[]));
                 assert!(test_overlay_regions(handle, &moved));
-                assert!(set_overlay_regions(handle, &[]));
+                assert!(set_overlay_regions(handle, &[], &[]));
                 assert!(!contains(150, 50)?);
-                assert!(set_overlay_regions(handle, &initial));
+                assert!(set_overlay_regions(handle, &initial, &[]));
             }
             let after = gdi_count();
             assert!(before > 0 && after > 0 && after <= before.saturating_add(2));
@@ -559,7 +590,8 @@ mod imp {
             let handle = overlay.handle();
             assert_eq!(find_overlay_hidden(), Some(handle));
             assert_eq!(find_overlay(), None);
-            assert_eq!(overlay_affinity(main.handle(), true), ERROR_INVALID_WINDOW_HANDLE.0);
+            assert_eq!(overlay_affinity(main.handle(), true), 0);
+            assert_eq!(overlay_affinity(main.handle(), false), 0);
             assert!(!position_overlay(main.handle(), WindowHandle(0), false));
             assert_eq!(overlay_affinity(handle, false), 0);
             set_root(handle);
@@ -591,6 +623,11 @@ mod imp {
                 .with(|cell| cell.borrow().as_ref().and_then(|st| st.toast))
                 .ok_or_else(|| PlatformError::msg("Missing diagnostic toast"))?;
             assert!(!visible(toast));
+            let expected = vec![WindowHandle(toast.0 as usize)];
+            assert_eq!(capture_windows(), expected);
+            assert!(share_notice(true));
+            assert_eq!(capture_windows(), expected);
+            assert!(share_notice(false));
             for _ in 0..4 {
                 // SAFETY: invalidate only this diagnostic host's own hidden popup.
                 let _ = unsafe {
@@ -615,8 +652,7 @@ mod imp {
             Ok(())
         }
 
-        #[test]
-        fn twenty_nested_tray_cycles() {
+        fn synthetic_desktop() {
             DESKTOP.with(|cell| {
                 *cell.borrow_mut() = Some(DesktopState {
                     host: HWND::default(),
@@ -626,6 +662,7 @@ mod imp {
                     next_monitor: None,
                     notice_until: None,
                     toast: None,
+                    toast_shared: false,
                     notice: String::new(),
                     actions: VecDeque::new(),
                     wanted: [0, 0, 0, 0, 1],
@@ -642,6 +679,44 @@ mod imp {
                     wake_ui: Some(wake),
                 })
             });
+        }
+
+        #[test]
+        fn monitor_mode_delivers_page_down_and_alt_v_and_ignores_stale_bindings() {
+            synthetic_desktop();
+            let old = ["PgDn", "F9", "Shift+F9", "F10", "Ctrl+Alt+V"].map(String::from);
+            let new = ["PgDn", "F9", "Shift+F9", "F10", "Alt+V"].map(String::from);
+            let old = void_core::validate_keys(&old).unwrap().map(HotkeyCode::raw);
+            let next = void_core::validate_keys(&new).unwrap().map(HotkeyCode::raw);
+            assert_eq!(changed_keys(&old, &next), 1 << 4);
+            DESKTOP.with(|cell| {
+                let mut guard = cell.borrow_mut();
+                let st = guard.as_mut().unwrap();
+                st.registered = next;
+                st.wanted = next;
+                st.active_global = true;
+                st.state = 1;
+                st.selected = HWND::default();
+            });
+            // Deliver to the actual handler, never inject system keyboard input.
+            dispatch(WM_HOTKEY, 20, 0x22 << 16);
+            dispatch(WM_HOTKEY, 24, (0x56 << 16) | 3);
+            dispatch(WM_HOTKEY, 24, (0x56 << 16) | 1);
+            assert_eq!(poll_action().map(|(i, _)| i), Some(0));
+            assert_eq!(poll_action().map(|(i, _)| i), Some(4));
+            assert!(poll_action().is_none());
+            DESKTOP.with(|cell| cell.borrow_mut().as_mut().unwrap().editing = true);
+            dispatch(WM_HOTKEY, 20, 0x22 << 16);
+            dispatch(WM_HOTKEY, 24, (0x56 << 16) | 1);
+            assert!(poll_action().is_none());
+            DESKTOP.with(|cell| {
+                cell.borrow_mut().take();
+            });
+        }
+
+        #[test]
+        fn twenty_nested_tray_cycles() {
+            synthetic_desktop();
             for n in 0..20 {
                 let expected = [Some(6), Some(4), None, Some(9)][n % 4];
                 MENU_CHOICE.set(expected);
@@ -1065,6 +1140,7 @@ mod imp {
                     next_monitor: None,
                     notice_until: None,
                     toast,
+                    toast_shared: false,
                     notice: String::new(),
                     actions: VecDeque::new(),
                     wanted: [0; 5],
@@ -1087,6 +1163,7 @@ mod imp {
 
     impl Drop for DesktopGuard {
         fn drop(&mut self) {
+            glass::protect_new(false);
             glass::hide();
             DESKTOP.with(|cell| {
                 let Some(mut st) = cell.borrow_mut().take() else {
@@ -1538,7 +1615,11 @@ mod imp {
     /// [left, top, right, bottom, radius] in physical client pixels.
     /// No entries means an empty region, never a rectangular full-screen window.
     #[must_use]
-    pub fn set_overlay_regions(handle: WindowHandle, rects: &[[i32; 5]]) -> bool {
+    pub fn set_overlay_regions(
+        handle: WindowHandle,
+        rects: &[[i32; 5]],
+        panes: &[[i32; 5]],
+    ) -> bool {
         if find_overlay_hidden() != Some(handle) {
             return false;
         }
@@ -1566,7 +1647,13 @@ mod imp {
         }
         *region = HRGN::default();
         if redraw {
-            glass::update(hwnd, rects);
+            // The optional full-monitor dimmer is painted by egui alone. Never
+            // create a monitor-sized DWM popup, even when acrylic falls back to grey.
+            if panes.iter().all(|r| r[4] > 0 && rects.contains(r)) {
+                glass::update(hwnd, panes);
+            } else {
+                glass::update(hwnd, &[]);
+            }
         }
         true
     }
@@ -1637,14 +1724,14 @@ mod imp {
         ok
     }
 
-    /// Set only the child viewport's sharing policy. Zero indicates success.
+    /// Set the main or overlay viewport's sharing policy. Zero indicates success.
     #[must_use]
     pub fn overlay_affinity(handle: WindowHandle, share: bool) -> u32 {
         let hwnd = HWND(handle.0 as *mut c_void);
         let allowed = DESKTOP.with(|cell| {
             let guard = cell.try_borrow().ok()?;
             let st = guard.as_ref()?;
-            Some(hwnd != st.main_panel && hwnd != st.host && st.toast != Some(hwnd))
+            Some(hwnd == st.main_panel || find_overlay_hidden() == Some(handle))
         });
         if allowed != Some(true) || !own_window(hwnd)
             // SAFETY: window display affinity is supported for top-level windows only.
@@ -1652,9 +1739,10 @@ mod imp {
         {
             return ERROR_INVALID_WINDOW_HANDLE.0;
         }
-        if !share {
-            glass::share(false);
-        }
+        apply_affinity(hwnd, share)
+    }
+
+    fn apply_affinity(hwnd: HWND, share: bool) -> u32 {
         let desired = if share { WDA_NONE } else { WDA_EXCLUDEFROMCAPTURE };
         // SAFETY: synchronizes the compositor before publishing a visible overlay.
         if share && visible(hwnd) && unsafe { DwmFlush() }.is_err() {
@@ -1668,7 +1756,8 @@ mod imp {
         }
         let mut actual = 0;
         // SAFETY: reads back the state where the compositor supports this query.
-        if unsafe { GetWindowDisplayAffinity(hwnd, &raw mut actual) }.is_ok() && actual != desired.0
+        if unsafe { GetWindowDisplayAffinity(hwnd, &raw mut actual) }.is_err()
+            || actual != desired.0
         {
             return ERROR_INVALID_DATA.0;
         }
@@ -1677,6 +1766,60 @@ mod imp {
             return ERROR_GEN_FAILURE.0;
         }
         0
+    }
+
+    pub fn protect_new_glass(protect: bool) {
+        glass::protect_new(protect);
+    }
+    /// All auxiliary windows, including the hidden toast, in deterministic order.
+    #[must_use]
+    pub fn capture_windows() -> Vec<WindowHandle> {
+        let toast = DESKTOP.with(|cell| cell.try_borrow().ok()?.as_ref()?.toast);
+        let mut handles = glass::windows()
+            .into_iter()
+            .chain(toast)
+            .map(|w| WindowHandle(w.0 as usize))
+            .collect::<Vec<_>>();
+        handles.sort_unstable_by_key(|h| h.0);
+        handles
+    }
+    /// Fail if Windows cannot apply the toast's capture policy before recording.
+    #[must_use]
+    pub fn share_notice(share: bool) -> bool {
+        let Some((toast, current)) = DESKTOP.with(|cell| {
+            let guard = cell.try_borrow().ok()?;
+            let st = guard.as_ref()?;
+            Some((st.toast, st.toast_shared))
+        }) else {
+            return false;
+        };
+        let Some(hwnd) = toast else {
+            return true;
+        };
+        if current == share {
+            let desired = if share { WDA_NONE } else { WDA_EXCLUDEFROMCAPTURE };
+            let mut actual = 0;
+            // SAFETY: this is our own native notification window. Check for
+            // a partial change after a previous readback or DwmFlush failure.
+            if unsafe { GetWindowDisplayAffinity(hwnd, &raw mut actual) }.is_ok()
+                && actual == desired.0
+            {
+                return true;
+            }
+        }
+        if apply_affinity(hwnd, share) != 0 {
+            return false;
+        }
+        DESKTOP.with(|cell| {
+            let Ok(mut guard) = cell.try_borrow_mut() else {
+                return false;
+            };
+            let Some(st) = guard.as_mut().filter(|s| s.toast == Some(hwnd)) else {
+                return false;
+            };
+            st.toast_shared = share;
+            true
+        })
     }
 
     pub fn share_glass(share: bool) {
@@ -2109,21 +2252,21 @@ mod imp {
     /// Exercise the actual notification window only on an isolated diagnostic host.
     #[must_use]
     pub fn test_notice() -> bool {
-        let Some(toast) = DESKTOP.with(|cell| {
+        let Some((toast, shared)) = DESKTOP.with(|cell| {
             let guard = cell.try_borrow().ok()?;
             let st = guard.as_ref()?;
-            st.diagnostic.then_some(st.toast?)
+            st.diagnostic.then_some((st.toast?, st.toast_shared))
         }) else {
             return false;
         };
         notice_target(WindowHandle(0), false);
         let expected = DESKTOP.with(|cell| cell.try_borrow().ok()?.as_ref()?.next_monitor);
-        let result = check_notice(toast, expected);
+        let result = check_notice(toast, expected, shared);
         hide_notice();
         result
     }
 
-    fn check_notice(toast: HWND, expected: Option<HMONITOR>) -> bool {
+    fn check_notice(toast: HWND, expected: Option<HMONITOR>, shared: bool) -> bool {
         if !show_notice("Сохраняю клип…") || expected != Some(monitor_of(toast)) {
             return false;
         }
@@ -2148,9 +2291,10 @@ mod imp {
                 return false;
             }
             let mut affinity = 0;
-            // SAFETY: capture exclusion is required even in diagnostic mode.
+            let desired = if shared { WDA_NONE } else { WDA_EXCLUDEFROMCAPTURE };
+            // SAFETY: verify the current policy on the live diagnostic toast.
             if unsafe { GetWindowDisplayAffinity(toast, &raw mut affinity) }.is_err()
-                || affinity != WDA_EXCLUDEFROMCAPTURE.0
+                || affinity != desired.0
             {
                 return false;
             }
@@ -2178,50 +2322,22 @@ mod imp {
             if st.diagnostic {
                 return 0;
             }
-            for idx in 0..5_usize {
-                if st.registered.get(idx).copied().unwrap_or(0) != 0 {
-                    // SAFETY: unregisters old binding before testing/applying new ones.
-                    let _ = unsafe {
-                        UnregisterHotKey(
-                            Some(st.host),
-                            HOTKEY_BASE_ID + i32::try_from(idx).unwrap_or(0),
-                        )
-                    };
-                    if let Some(slot) = st.registered.get_mut(idx) {
-                        *slot = 0;
-                    }
-                }
-            }
-            let mut fail = 0_u32;
+            let next = keys.map(HotkeyCode::raw);
+            let changed = changed_keys(&st.wanted, &next);
             if test {
-                for (idx, code) in keys.iter().enumerate() {
-                    let id = HOTKEY_BASE_ID + i32::try_from(idx).unwrap_or(0);
-                    let mods = HOT_KEY_MODIFIERS(code.modifiers() | MOD_NOREPEAT.0);
-                    // SAFETY: probes whether hotkey is available.
-                    if unsafe { RegisterHotKey(Some(st.host), id, mods, code.virtual_key()) }
-                        .is_ok()
-                    {
-                        // SAFETY: immediately releases the probe registration.
-                        let _ = unsafe { UnregisterHotKey(Some(st.host), id) };
-                    } else {
-                        fail |= 1_u32 << idx;
-                    }
-                }
+                return probe_keys(st, &next, changed);
             }
-            if test {
-                // Validation must restore the previously committed configuration.
-                sync_bindings(st);
-                return fail;
-            }
-            for (slot, code) in st.wanted.iter_mut().zip(keys.iter()) {
-                *slot = code.raw();
-            }
-            st.blocked = 0;
+            st.wanted = next;
+            st.blocked &= !changed;
+            // Do not display a delayed conflict under the new key's name.
+            st.actions.retain(|(index, _)| {
+                !(10..15).contains(index) || changed & (1 << (*index - 10)) == 0
+            });
             st.selected = HWND(game.0 as *mut c_void);
             st.active_global = global;
             st.editing = editing;
             sync_bindings(st);
-            fail | st.blocked
+            if changed == 0 { st.blocked } else { st.blocked & changed }
         })
     }
 
@@ -2424,10 +2540,21 @@ mod imp {
     }
     pub const fn set_root(_handle: WindowHandle) {}
     pub const fn share_glass(_share: bool) {}
+    pub const fn protect_new_glass(_protect: bool) {}
+    pub const fn capture_windows() -> Vec<WindowHandle> {
+        Vec::new()
+    }
+    pub const fn share_notice(_share: bool) -> bool {
+        false
+    }
     pub const fn test_glass() -> (usize, bool) {
         (0, true)
     }
-    pub const fn set_overlay_regions(_handle: WindowHandle, _rects: &[[i32; 5]]) -> bool {
+    pub const fn set_overlay_regions(
+        _handle: WindowHandle,
+        _rects: &[[i32; 5]],
+        _panes: &[[i32; 5]],
+    ) -> bool {
         false
     }
     pub const fn test_overlay_regions(_handle: WindowHandle, _rects: &[[i32; 5]]) -> bool {
@@ -2486,10 +2613,10 @@ mod imp {
 }
 
 pub use imp::{
-    DesktopGuard, SingleInstanceGuard, clear_overlay_background, find_overlay, find_overlay_hidden,
-    hide_notice, notice_target, overlay_affinity, position_overlay, restore_focus,
-    set_overlay_regions, set_root, share_glass, test_glass, test_notice, test_open,
-    test_overlay_background, test_overlay_regions,
+    DesktopGuard, SingleInstanceGuard, capture_windows, clear_overlay_background, find_overlay,
+    find_overlay_hidden, hide_notice, notice_target, overlay_affinity, position_overlay,
+    protect_new_glass, restore_focus, set_overlay_regions, set_root, share_glass, share_notice,
+    test_glass, test_notice, test_open, test_overlay_background, test_overlay_regions,
 };
 
 #[must_use]

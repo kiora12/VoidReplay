@@ -183,19 +183,19 @@ fn switch(ui: &mut Ui, c: Colors, r: Rect, title: &str, value: &mut bool) -> boo
 fn share_hint(ui: &mut Ui, c: Colors, state: &UiState, requested: bool) {
     let monitor = state.live.as_ref().is_some_and(|s| s.source.starts_with("m:"));
     let (text, color) = match (requested, state.sharing_active, monitor) {
-        (true, false, true) => {
-            ("При захвате монитора VOID сначала проверит, что оверлей исключён из видео.", c.accent)
-        }
-        (true, false, false) => (
-            "В Discord выберите весь экран. При записи окна игры оверлей не попадёт в клипы.",
-            c.sub,
+        (true, false, true) => (
+            "При записи экрана окна скрыты, пока Windows не подтвердит их исключение из клипов.",
+            c.accent,
         ),
+        (true, false, false) => {
+            ("Проверяем видимость окон VOID. В Discord выберите показ всего экрана.", c.sub)
+        }
         (true, true, _) => (
-            "Оверлей виден при показе всего экрана в Discord. В клипы VOID он не попадает.",
+            "Видны панель, оверлей, плеер и уведомления. В Discord выберите показ всего экрана.",
             if c.fg == INK { c.accent } else { LIVE },
         ),
         (false, true, _) => ("Изменение ещё не применено.", c.accent),
-        (false, false, _) => ("Оверлей скрыт на снимках экрана и в трансляциях.", c.sub),
+        (false, false, _) => ("Все окна VOID скрыты на снимках экрана и в трансляциях.", c.sub),
     };
     ui.add(egui::Label::new(RichText::new(text).size(13.).color(color)).wrap());
 }
@@ -275,10 +275,17 @@ pub fn render(ui: &mut Ui, state: &UiState, commands: &mut Vec<UiCommand>) {
             ui,
             c,
             share,
-            "Показывать оверлей на скриншотах и в Discord",
+            "Показывать весь VOID на скриншотах и в Discord",
             &mut cfg.share_overlay,
         );
         share_hint(ui, c, state, cfg.share_overlay);
+        divider(ui, c);
+        let startup = row(ui, 31.);
+        let mut autostart = state.autostart;
+        if switch(ui, c, startup, "Запускать VOID в трее при входе в Windows", &mut autostart)
+        {
+            commands.push(UiCommand::SetAutostart(autostart));
+        }
         divider(ui, c);
         let notice = row(ui, 35.);
         changed |= switch(ui, c, notice, "Уведомления поверх окон", &mut cfg.notifications);
@@ -325,12 +332,19 @@ pub fn render(ui: &mut Ui, state: &UiState, commands: &mut Vec<UiCommand>) {
     });
     let editor = row(ui, 38.);
     let button = Rect::from_min_size(editor.min, vec2(278., 38.));
-    if Action::new("Открыть оверлей", "widgets")
-        .key(cfg.keys.last().map_or("", String::as_str))
-        .kind(Kind::Tinted)
-        .draw(ui, button, c, "style-overlay")
-        .on_hover_text("В оверлее можно настроить каждый виджет")
-        .clicked()
+    if Action::new(
+        if state.overlay {
+            "Настроить виджеты"
+        } else {
+            "Открыть оверлей"
+        },
+        "widgets",
+    )
+    .key(cfg.keys.last().map_or("", String::as_str))
+    .kind(Kind::Tinted)
+    .draw(ui, button, c, "style-overlay")
+    .on_hover_text("В оверлее можно настроить каждый виджет")
+    .clicked()
     {
         commands.push(UiCommand::SetOverlay(true));
     }

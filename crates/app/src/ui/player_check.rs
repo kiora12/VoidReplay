@@ -84,7 +84,7 @@ impl Check {
     fn open(&mut self, app: &mut VoidApp, ctx: &egui::Context, overlay: bool) -> Result<()> {
         app.set_visible(ctx, true, overlay);
         ensure!(app.visible && app.overlay == overlay, "Окно плеера недоступно");
-        app.clips = vec![self.clip.clone()];
+        app.clips = vec![self.clip.clone()].into();
         let commands = if overlay {
             let mut view =
                 app.overlay_view.lock().map_err(|_| anyhow::anyhow!("Ошибка оверлея"))?;
@@ -224,6 +224,16 @@ impl Check {
                 app.set_visible(ctx, false, false);
                 self.enter(6, "WARMUP")?;
             } else {
+                app.clips = vec![self.clip.clone()].into();
+                app.ui.tab = Tab::Gallery;
+                self.enter(7, "THUMBNAIL")?;
+            }
+            return Ok(false);
+        }
+        if self.phase == 7 {
+            ensure!(t < 9., "В галерее не появилась миниатюра");
+            if app.thumbs.lock().is_ok_and(|thumbs| thumbs.ids.contains_key(&self.clip.path)) {
+                log("THUMBNAIL PASS · 224x126");
                 self.probe = Some(AudioProbe::start()?);
                 self.open(app, ctx, false)?;
             }

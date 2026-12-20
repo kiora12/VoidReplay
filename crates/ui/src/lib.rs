@@ -8,7 +8,7 @@ mod icons;
 pub mod theme;
 pub mod views;
 
-use std::path::PathBuf;
+use std::{collections::HashMap, path::PathBuf, sync::Arc};
 
 use egui::Context;
 use void_core::{CaptureCommand, ClipInfo, MicDevice, Settings, Source};
@@ -74,7 +74,8 @@ pub struct UiState {
     pub live: Option<Settings>,
     pub sources: Vec<Source>,
     pub mics: Vec<MicDevice>,
-    pub clips: Vec<ClipInfo>,
+    pub clips: Arc<Vec<ClipInfo>>,
+    pub thumbnails: Arc<HashMap<PathBuf, egui::TextureId>>,
     pub total_clips: usize,
     pub partials_count: usize,
     pub status: Status,
@@ -83,6 +84,7 @@ pub struct UiState {
     pub overlay: bool,
     pub exporting: bool,
     pub sharing_active: bool,
+    pub autostart: bool,
     pub playback: Option<Playback>,
 }
 
@@ -93,6 +95,9 @@ pub enum UiCommand {
     UpdateSettings(Box<Settings>),
     SetEditingHotkeys(bool),
     PickFolder,
+    Thumbnail(PathBuf),
+    AllowBorderless,
+    SetAutostart(bool),
     Capture(CaptureCommand),
     OpenFolder,
     PlayExternal(PathBuf),
@@ -115,6 +120,7 @@ pub struct VoidUi {
     pub(crate) confirm_exit: bool,
     pub(crate) overlay_layout: OverlayLayout,
     pub(crate) overlay_started: Option<f64>,
+    pub(crate) overlay_page: bool,
     last_theme: (String, String),
     pub(crate) customizer: Option<usize>,
 }
@@ -148,16 +154,24 @@ impl VoidUi {
             confirm_exit: false,
             overlay_layout: OverlayLayout::default(),
             overlay_started: None,
+            overlay_page: false,
             last_theme: (String::new(), String::new()),
             customizer: None,
         }
     }
 
     pub fn customize_toolbar(&mut self) {
+        self.overlay_page = false;
         self.customizer = Some(0);
+    }
+    pub fn open_overlay_page(&mut self, tab: Tab) {
+        self.tab = tab;
+        self.customizer = None;
+        self.overlay_page = true;
     }
     pub fn reset_transient(&mut self) {
         self.overlay_started = None;
+        self.overlay_page = false;
         self.customizer = None;
         self.monitor_dialog = None;
         self.hotkey_dialog = None;
@@ -438,45 +452,57 @@ fn render_central(
                 color,
             );
             ui.painter().circle_filled(t.left_center() - vec2(12., 0.), 3.5, color);
-            if state.live.as_ref().is_some_and(|prev| {
-                prev.source != s.source
-                    || prev.width != s.width
-                    || prev.fps != s.fps
-                    || prev.mbps != s.mbps
-                    || prev.fast_nvenc != s.fast_nvenc
-                    || prev.before != s.before
-                    || prev.mic != s.mic
-                    || prev.audio != s.audio
-                    || prev.chat != s.chat
-                    || prev.bitrates != s.bitrates
-                    || prev.volumes != s.volumes
-                    || prev.separate != s.separate
-                    || prev.dir != s.dir
-            }) {
-                ui.colored_label(
-                    c.accent,
-                    "Изменения захвата вступят в силу после остановки записи и повтора.",
-                );
-            }
-            egui::ScrollArea::vertical().id_salt(app.tab.title()).auto_shrink([false, false]).show(
-                ui,
-                |ui| {
-                    ui.spacing_mut().item_spacing.y = if small { 9. } else { 13. };
-                    match app.tab {
-                        Tab::Home => views::home::render(app, ui, state, c.accent, cmds),
-                        Tab::Gallery => views::gallery::render(app, ui, state, cmds),
-                        Tab::Quality => views::quality::render(ui, state, cmds),
-                        Tab::Audio => views::audio::render(ui, state, cmds),
-                        Tab::Hotkeys => views::hotkeys::render(app, ui, state, cmds),
-                        Tab::Style => views::style::render(ui, state, cmds),
-                    }
-                    if !state.message.is_empty() {
-                        ui.colored_label(c.accent, &state.message);
-                    }
-                    ui.add_space(16.);
-                },
-            );
+            render_page(app, ui, state, c, small, cmds);
         });
+}
+
+fn render_page(
+    app: &mut VoidUi,
+    ui: &mut egui::Ui,
+    state: &UiState,
+    c: theme::Colors,
+    small: bool,
+    cmds: &mut Vec<UiCommand>,
+) {
+    let s = &state.settings;
+    if state.live.as_ref().is_some_and(|prev| {
+        prev.source != s.source
+            || prev.width != s.width
+            || prev.fps != s.fps
+            || prev.mbps != s.mbps
+            || prev.fast_nvenc != s.fast_nvenc
+            || prev.before != s.before
+            || prev.mic != s.mic
+            || prev.audio != s.audio
+            || prev.chat != s.chat
+            || prev.bitrates != s.bitrates
+            || prev.volumes != s.volumes
+            || prev.separate != s.separate
+            || prev.dir != s.dir
+    }) {
+        ui.colored_label(
+            c.accent,
+            "Изменения захвата вступят в силу после остановки записи и повтора.",
+        );
+    }
+    egui::ScrollArea::vertical().id_salt(app.tab.title()).auto_shrink([false, false]).show(
+        ui,
+        |ui| {
+            ui.spacing_mut().item_spacing.y = if small { 9. } else { 13. };
+            match app.tab {
+                Tab::Home => views::home::render(app, ui, state, c.accent, cmds),
+                Tab::Gallery => views::gallery::render(app, ui, state, cmds),
+                Tab::Quality => views::quality::render(ui, state, cmds),
+                Tab::Audio => views::audio::render(ui, state, cmds),
+                Tab::Hotkeys => views::hotkeys::render(app, ui, state, cmds),
+                Tab::Style => views::style::render(ui, state, cmds),
+            }
+            if !state.message.is_empty() {
+                ui.colored_label(c.accent, &state.message);
+            }
+            ui.add_space(16.);
+        },
+    );
 }
 fn render_dialogs(
     ui_state: &mut VoidUi,
@@ -486,11 +512,10 @@ fn render_dialogs(
 ) {
     if let Some(monitor) = ui_state.monitor_dialog.clone() {
         let mut close = false;
-        egui::Window::new("Как записывать монитор?")
-            .collapsible(false)
-            .resizable(false)
-            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+        let dialog = egui::Modal::new(egui::Id::unique("capture-monitor"))
             .show(ctx, |ui| {
+                ui.set_width(440.);
+                ui.heading("Как записывать монитор?");
                 ui.label("Будут видны все окна на этом мониторе. Общий звук Windows включает игры, разговоры и уведомления.");
                 if !state.settings.mic.is_empty() {
                     ui.label("С общим звуком останется включён выбранный микрофон.");
@@ -519,7 +544,7 @@ fn render_dialogs(
                     }
                 });
             });
-        if close {
+        if close || dialog.should_close() {
             ui_state.monitor_dialog = None;
         }
     }
@@ -627,7 +652,9 @@ mod tests {
                 size: 87_500_000,
                 marks: vec![12.0, 29.5],
                 path: PathBuf::from("VOID_1.mp4"),
-            }],
+            }]
+            .into(),
+            thumbnails: Arc::default(),
             partials_count: 1,
             total_clips: 1,
             status: Status {
@@ -647,6 +674,7 @@ mod tests {
             overlay,
             exporting: false,
             sharing_active: false,
+            autostart: false,
             playback: None,
         }
     }

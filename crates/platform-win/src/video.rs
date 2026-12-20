@@ -77,7 +77,7 @@ mod imp {
             },
             UI::WindowsAndMessaging::{
                 GA_ROOT, GetAncestor, GetDesktopWindow, GetShellWindow, GetWindowThreadProcessId,
-                IsWindow, IsWindowVisible,
+                IsWindow,
             },
         },
         core::{BOOL, GUID, HRESULT, IInspectable_Vtbl, IUnknown, Interface, factory},
@@ -123,10 +123,13 @@ mod imp {
         const IID: GUID = GUID::from_u128(0x71616dc8_fea5_5741_a3d8_591acc39a9ee);
     }
 
-    fn exclude_overlay(session: &GraphicsCaptureSession, overlay: WindowHandle) -> Option<u64> {
+    fn exclude_overlay(session: &GraphicsCaptureSession, windows: &[WindowHandle]) -> Option<u64> {
         let display = session.cast::<DisplaySession>().ok()?;
-        let id = WindowId { Value: u64::try_from(overlay.0).ok()? };
-        let ids = IIterable::<WindowId>::from(vec![id]);
+        let wanted = windows
+            .iter()
+            .map(|w| u64::try_from(w.0).ok().map(|value| WindowId { Value: value }))
+            .collect::<Option<Vec<_>>>()?;
+        let ids = IIterable::<WindowId>::from(wanted.clone());
         let mut iteration = 0_u64;
         // SAFETY: `display` and `ids` own both COM references throughout the call.
         // The output is a writable UInt64, as declared by SetWindowExclusionList.
@@ -144,7 +147,12 @@ mod imp {
         // SAFETY: a successful GetWindowExclusionList transfers one owned
         // IVectorView<WindowId> reference. The wrapper releases it on all exits.
         let actual = unsafe { IVectorView::<WindowId>::from_raw(list) };
-        (actual.Size().ok()? == 1 && actual.GetAt(0).ok()? == id).then_some(iteration)
+        let count = actual.Size().ok()?;
+        if usize::try_from(count).ok()? != wanted.len() {
+            return None;
+        }
+        let confirmed = (0..count).map(|i| actual.GetAt(i).ok()).collect::<Option<Vec<_>>>()?;
+        wanted.iter().all(|id| confirmed.contains(id)).then_some(iteration)
     }
 
     fn frame_iteration(frame: &Direct3D11CaptureFrame) -> Option<u64> {
@@ -157,47 +165,40 @@ mod imp {
         Some(iteration)
     }
 
-    #[derive(Clone, Copy, Default, PartialEq, Eq)]
+    #[derive(Clone, Default, PartialEq, Eq)]
     struct FilterRequest {
         generation: i32,
-        overlay: WindowHandle,
+        windows: Arc<[WindowHandle]>,
     }
-
     impl FilterRequest {
-        fn replace(&mut self, overlay: WindowHandle) -> i32 {
-            // A recreated viewport can reuse an HWND. Never reuse the previous
-            // confirmation even if a cancellation occurs between openings.
+        fn replace(&mut self, windows: &[WindowHandle]) -> i32 {
             self.generation = self.generation.checked_add(1).unwrap_or(1);
-            self.overlay = overlay;
-            if overlay.0 == 0 { 0 } else { self.generation }
+            self.windows = windows.into();
+            if windows.is_empty() { 0 } else { self.generation }
         }
-
-        fn visible(self) -> bool {
-            let hwnd = HWND(self.overlay.0 as *mut c_void);
-            let mut pid = 0_u32;
-            // SAFETY: read-only HWND queries fail for a destroyed viewport.
-            // pid is valid writable storage for the duration of the call.
-            unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
-            pid == std::process::id()
-                // SAFETY: queries the root of the process-owned HWND.
-                && unsafe { GetAncestor(hwnd, GA_ROOT) } == hwnd
-                // SAFETY: queries visibility without dereferencing the HWND.
-                && unsafe { IsWindowVisible(hwnd) }.as_bool()
+        fn valid(&self) -> bool {
+            !self.windows.is_empty()
+                && self.windows.iter().all(|w| {
+                    let hwnd = HWND(w.0 as *mut c_void);
+                    let mut pid = 0_u32;
+                    // SAFETY: HWND ownership is queried without dereferencing it.
+                    unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+                    pid == std::process::id()
+                    // SAFETY: hidden windows (toast and the inactive viewport)
+                    // must be excluded before they can become visible.
+                    && unsafe { GetAncestor(hwnd, GA_ROOT) } == hwnd
+                })
         }
     }
 
-    static FILTER: Mutex<FilterRequest> =
-        Mutex::new(FilterRequest { generation: 0, overlay: WindowHandle(0) });
+    static FILTER: std::sync::LazyLock<Mutex<FilterRequest>> =
+        std::sync::LazyLock::new(|| Mutex::new(FilterRequest::default()));
 
-    pub(super) fn request_overlay_filter(overlay: WindowHandle) -> i32 {
-        // SAFETY: DwmFlush has no arguments. Only the UI thread waits for
-        // the compositor, never the WGC/NVENC worker.
-        let overlay = if overlay.0 != 0 && unsafe { DwmFlush() }.is_err() {
-            WindowHandle(0)
-        } else {
-            overlay
-        };
-        FILTER.lock().map_or(0, |mut state| state.replace(overlay))
+    pub(super) fn request_overlay_filter(windows: &[WindowHandle]) -> i32 {
+        // SAFETY: synchronize the compositor once when the list changes.
+        let windows =
+            if !windows.is_empty() && unsafe { DwmFlush() }.is_err() { &[] } else { windows };
+        FILTER.lock().map_or(0, |mut state| state.replace(windows))
     }
 
     #[derive(Default)]
@@ -215,17 +216,17 @@ mod imp {
         ) {
             // Take a snapshot without holding a lock across Windows calls,
             // message delivery or another frame. Retry contention next frame.
-            let Some(request) = FILTER.try_lock().ok().map(|guard| *guard) else {
+            let Some(request) = FILTER.try_lock().ok().map(|guard| guard.clone()) else {
                 return;
             };
             if request != self.current {
-                self.current = request;
+                self.current = request.clone();
                 self.pending = None;
-                if request.overlay.0 == 0 {
+                if request.windows.is_empty() {
                     return;
                 }
-                if request.visible() {
-                    self.pending = exclude_overlay(session, request.overlay);
+                if request.valid() {
+                    self.pending = exclude_overlay(session, &request.windows);
                 }
                 if self.pending.is_some() {
                     // This frame predates the SetWindowExclusionList call.
@@ -237,7 +238,7 @@ mod imp {
                         self.pending = Some(needed);
                         return;
                     }
-                    if request.visible() {
+                    if request.valid() {
                         // Never confirm a stale request if the overlay was
                         // hidden or recreated while WGC applied the filter.
                         if FILTER.try_lock().is_ok_and(|state| *state == request) {
@@ -249,7 +250,9 @@ mod imp {
             } else {
                 return;
             }
-            sink.emit_event(CaptureEvent::Log("WGC: действует общее скрытие оверлея".into()));
+            sink.emit_event(CaptureEvent::Log(
+                "WGC · окна VOID защищены от захвата до подтверждения фильтра".into(),
+            ));
         }
     }
 
@@ -260,15 +263,15 @@ mod imp {
         #[test]
         fn reopening_rejects_a_previous_confirmation_even_with_the_same_hwnd() {
             let mut request = FilterRequest::default();
-            let first = request.replace(WindowHandle(42));
+            let first = request.replace(&[WindowHandle(42)]);
             assert!(first > 0);
-            assert_eq!(request.replace(WindowHandle(0)), 0);
-            let second = request.replace(WindowHandle(42));
+            assert_eq!(request.replace(&[]), 0);
+            let second = request.replace(&[WindowHandle(42)]);
             assert!(second > 0);
             assert_ne!(first, second);
-            assert_ne!(request.replace(WindowHandle(73)), second);
+            assert_ne!(request.replace(&[WindowHandle(42), WindowHandle(73)]), second);
             request.generation = i32::MAX;
-            assert_eq!(request.replace(WindowHandle(42)), 1);
+            assert_eq!(request.replace(&[WindowHandle(42)]), 1);
         }
     }
 
@@ -334,7 +337,7 @@ mod imp {
     }
 
     impl Gpu {
-        fn init(dxgi: &IDXGIFactory1, sink: &WorkerSink) -> Result<Self, PlatformError> {
+        fn init(dxgi: &IDXGIFactory1, sink: Option<&WorkerSink>) -> Result<Self, PlatformError> {
             let mut chosen = None;
             let mut desc = windows::Win32::Graphics::Dxgi::DXGI_ADAPTER_DESC1::default();
             for idx in 0_u32.. {
@@ -378,7 +381,9 @@ mod imp {
                 lo & 0xFFFF,
                 version_info()
             );
-            sink.emit_event(CaptureEvent::Log(info));
+            if let Some(sink) = sink {
+                sink.emit_event(CaptureEvent::Log(info));
+            }
 
             let mut device = None;
             let mut context = None;
@@ -878,6 +883,51 @@ mod imp {
         }
     }
 
+    /// Optional diagnostic. Read only the frame configuration number. This
+    /// code never requests the pixel surface and has no encoder or audio path.
+    pub(super) fn probe_exclusions(windows: &[WindowHandle]) -> Option<(bool, bool)> {
+        let _apartment = WinRtApartment::init().ok()?;
+        if !(FilterRequest { generation: 1, windows: windows.into() }).valid() {
+            return None;
+        }
+        let panel = HWND(windows.first()?.0 as *mut c_void);
+        // SAFETY: the target belongs to this process and was validated above.
+        let display = unsafe {
+            MonitorFromWindow(panel, windows::Win32::Graphics::Gdi::MONITOR_DEFAULTTONEAREST)
+        };
+        let interop = factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>().ok()?;
+        // SAFETY: display is a borrowed HMONITOR on the same desktop.
+        let item: GraphicsCaptureItem = unsafe { interop.CreateForMonitor(display) }.ok()?;
+        let gpu = Gpu::init(&create_factory().ok()?, None).ok()?;
+        let dev = gpu.wgc_device().ok()?;
+        let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(
+            &dev,
+            DirectXPixelFormat::B8G8R8A8UIntNormalized,
+            2,
+            item.Size().ok()?,
+        )
+        .ok()?;
+        let session = pool.CreateCaptureSession(&item).ok()?;
+        let _guard = CaptureGuard { pool: Some(pool.clone()), session: Some(session.clone()) };
+        let _ = session.SetIsBorderRequired(false);
+        session.StartCapture().ok()?;
+        let borderless = matches!(session.IsBorderRequired(), Ok(false));
+        let Some(expected) = exclude_overlay(&session, windows) else {
+            return Some((borderless, false));
+        };
+        for _ in 0..100 {
+            if let Ok(frame) = pool.TryGetNextFrame() {
+                let applied = frame_iteration(&frame).is_some_and(|n| n >= expected);
+                let _ = frame.Close();
+                if applied {
+                    return Some((borderless, true));
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(6));
+        }
+        Some((borderless, false))
+    }
+
     #[allow(clippy::too_many_lines)]
     pub(super) fn run_video(
         sink: &WorkerSink,
@@ -973,7 +1023,7 @@ mod imp {
                 detail: e.to_string(),
             })?;
 
-        let gpu = Gpu::init(&dxgi, sink)?;
+        let gpu = Gpu::init(&dxgi, Some(sink))?;
         let addref_dev = gpu.device.clone().into_raw();
         // SAFETY: `into_raw()` transfers one live `AddRef` of `ID3D11Device*` to `NvencEncoder`.
         let mut encoder = unsafe {
@@ -1030,9 +1080,19 @@ mod imp {
             let _ = item.RemoveClosed(close_token);
             return Ok(());
         }
+        // This is a per-session preference. Windows retains control if
+        // borderless access isn't available or another capturer needs the border.
+        let requested = session.SetIsBorderRequired(false).is_ok();
         session
             .StartCapture()
             .map_err(|e| PlatformError::Win32 { action: "StartCapture", detail: e.to_string() })?;
+
+        let borderless = requested && matches!(session.IsBorderRequired(), Ok(false));
+        sink.emit_event(CaptureEvent::Log(if borderless {
+            "WGC · сеанс без системной рамки".into()
+        } else {
+            "WGC · Windows сохранила рамку захвата".into()
+        }));
 
         // SAFETY: reads monotonic tick count for device health checks.
         let started = unsafe { GetTickCount64() };
@@ -1131,11 +1191,11 @@ mod imp {
     }
 }
 
-/// Call after the protected overlay is visible, and once for each new monitor
+/// All owned top-level windows stay protected until WGC confirms the monitor
 /// session. Only a matching positive `CaptureEvent::OverlayFilter` authorizes
-/// relaxing display affinity for this viewport. A zero HWND cancels the request.
+/// relaxing display affinity for this group. An empty slice cancels the request.
 #[must_use]
-pub fn request_overlay_filter(overlay: WindowHandle) -> i32 {
+pub fn request_overlay_filter(overlay: &[WindowHandle]) -> i32 {
     #[cfg(windows)]
     {
         imp::request_overlay_filter(overlay)
@@ -1169,4 +1229,28 @@ pub(crate) fn run_video(
     settings: &Settings,
 ) -> Result<(), PlatformError> {
     imp::run_video(sink, source, settings)
+}
+
+/// Called by an explicit settings action. Do not block the UI thread on consent.
+#[cfg(windows)]
+pub fn request_borderless() -> Result<impl FnOnce() -> bool + Send, PlatformError> {
+    use windows::Graphics::Capture::{GraphicsCaptureAccess, GraphicsCaptureAccessKind};
+    use windows::Security::Authorization::AppCapabilityAccess::AppCapabilityAccessStatus;
+    let op = GraphicsCaptureAccess::RequestAccessAsync(GraphicsCaptureAccessKind::Borderless)
+        .map_err(|e| PlatformError::Win32 {
+            action: "Разрешение захвата без рамки",
+            detail: e.to_string(),
+        })?;
+    Ok(move || op.join().is_ok_and(|status| status == AppCapabilityAccessStatus::Allowed))
+}
+#[cfg(not(windows))]
+pub fn request_borderless() -> Result<fn() -> bool, PlatformError> {
+    Err(PlatformError::UnsupportedPlatform)
+}
+
+/// Diagnostic flag only. No surfaces are mapped or stored.
+#[cfg(windows)]
+#[must_use]
+pub fn probe_exclusions(windows: &[WindowHandle]) -> Option<(bool, bool)> {
+    imp::probe_exclusions(windows)
 }

@@ -150,6 +150,7 @@ impl HotkeyEditor {
                     let key = physical_key.unwrap_or(*key);
                     match key {
                         Key::Escape
+                        | Key::Enter
                         | Key::Tab
                         | Key::ShiftLeft
                         | Key::ShiftRight
@@ -254,11 +255,19 @@ pub fn render(ui_state: &mut VoidUi, ui: &mut Ui, state: &UiState, commands: &mu
                 vec2((ui.available_width() - ui.spacing().item_spacing.x - 42.).max(0.), 38.),
                 Sense::hover(),
             );
-            label(ui, info.min, Align2::LEFT_TOP, "Глобальные клавиши", 14., true, c.fg);
-            let note = if info.width() < 500. {
-                "Без них запись управляется только в окне выбранной игры."
+            let monitor = state.live.as_ref().unwrap_or(&cfg).source.starts_with("m:");
+            let title = if monitor {
+                "Глобальные клавиши для окна игры"
             } else {
-                "При выключенном режиме сочетания записи работают только в окне выбранной игры."
+                "Глобальные клавиши"
+            };
+            label(ui, info.min, Align2::LEFT_TOP, title, 14., true, c.fg);
+            let note = if monitor {
+                "Для монитора и оверлея всегда действуют во всех окнах."
+            } else if cfg.global {
+                "При выбранной игре клавиши записи действуют в любых окнах."
+            } else {
+                "Запись — в выбранной игре. Вызов оверлея работает везде."
             };
             clipped(
                 ui,
@@ -405,6 +414,11 @@ pub fn render_dialog(
     let c = colors(&state.settings.theme, &state.settings.accent);
     let mut cancel = false;
     let mut saved = None;
+    // Enter confirms a recorded combination, even if a modifier chip or
+    // the record button still has keyboard focus.
+    let confirm = !editor.listening
+        && !egui::Popup::is_any_open(ctx)
+        && ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, Key::Enter));
     editor.listen(ctx);
     let modal = Modal::new(egui::Id::unique("hotkey-editor"))
         .frame(Frame::window(&ctx.global_style()).inner_margin(24))
@@ -451,9 +465,11 @@ pub fn render_dialog(
             }
             ui.add_space(18.);
             ui.label(
-                egui::RichText::new("Или составьте сочетание из списка. Esc отменяет изменения.")
-                    .size(13.)
-                    .color(c.sub),
+                egui::RichText::new(
+                    "Выберите из списка или нажмите клавиши. Enter — сохранить, Esc — отменить.",
+                )
+                .size(13.)
+                .color(c.sub),
             );
             ui.add_space(14.);
             key_selector(&mut editor, ui, c);
@@ -471,7 +487,8 @@ pub fn render_dialog(
                 Rect::from_center_size(actions.right_center() - vec2(151., 0.), vec2(80., 38.));
             cancel |= Action::new("Отмена", "").draw(ui, back, c, "cancel-hotkey").clicked();
             let kind = if next.is_ok() { Kind::Primary } else { Kind::Disabled };
-            if Action::new("Назначить", "").kind(kind).draw(ui, save, c, "assign-hotkey").clicked()
+            if Action::new("Сохранить", "").kind(kind).draw(ui, save, c, "assign-hotkey").clicked()
+                || confirm
             {
                 saved = next.ok();
             }
@@ -506,6 +523,38 @@ mod tests {
         assert!(editor.validate(&cfg).unwrap_err().contains("оверлей"));
         let editor = HotkeyEditor::from_binding(4, "Ctrl+Shift+K");
         assert_eq!(editor.formatted(), "Ctrl+Shift+K");
+    }
+
+    #[test]
+    fn changing_overlay_to_alt_v_clears_ctrl_and_commits_on_enter() {
+        let ctx = Context::default();
+        let mut ui = VoidUi::new();
+        let state = UiState::default();
+        let mut commands = Vec::new();
+        ui.hotkey_dialog = Some(HotkeyEditor::from_binding(4, "Ctrl+Alt+V"));
+        let press = |key, physical_key, modifiers| egui::Event::Key {
+            key,
+            physical_key: Some(physical_key),
+            modifiers,
+            pressed: true,
+            repeat: false,
+        };
+        // Use the physical V even when another layout reports a different logical key.
+        for events in [
+            vec![],
+            vec![],
+            vec![press(Key::M, Key::V, egui::Modifiers::ALT)],
+            vec![press(Key::Enter, Key::Enter, egui::Modifiers::NONE)],
+        ] {
+            ctx.run_ui(egui::RawInput { events, ..Default::default() }, |_| {
+                render_dialog(&mut ui, &ctx, &state, &mut commands)
+            })
+            .drop_without_applying_deltas();
+        }
+        assert!(ui.hotkey_dialog.is_none());
+        assert!(
+            matches!(commands.as_slice(),[UiCommand::UpdateSettings(cfg),UiCommand::SetEditingHotkeys(false)] if cfg.keys.last().is_some_and(|s|s=="Alt+V"))
+        );
     }
 
     #[test]

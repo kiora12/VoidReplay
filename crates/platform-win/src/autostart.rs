@@ -1,0 +1,272 @@
+//! Opt-in per-user Startup shortcut. Queries are read-only, including after
+//! moving a portable install. Only an explicit set(true) retargets a stale link.
+
+use crate::PlatformError;
+
+#[cfg(windows)]
+pub fn get() -> Result<bool, PlatformError> {
+    imp::run(|| {
+        let startup = imp::folder()?;
+        let exe = std::env::current_exe().map_err(imp::error)?;
+        imp::enabled(&startup, &exe)
+    })
+}
+#[cfg(windows)]
+pub fn set(enabled: bool) -> Result<(), PlatformError> {
+    imp::run(move || {
+        let startup = imp::folder()?;
+        let exe = std::env::current_exe().map_err(imp::error)?;
+        imp::configure(&startup, &exe, enabled)
+    })
+}
+
+#[cfg(not(windows))]
+pub const fn get() -> Result<bool, PlatformError> {
+    Err(PlatformError::UnsupportedPlatform)
+}
+#[cfg(not(windows))]
+pub const fn set(_: bool) -> Result<(), PlatformError> {
+    Err(PlatformError::UnsupportedPlatform)
+}
+
+#[cfg(windows)]
+mod imp {
+    use super::PlatformError;
+    use std::{
+        ffi::OsString,
+        fs, io,
+        os::windows::{ffi::OsStringExt, fs::MetadataExt},
+        path::{Path, PathBuf},
+    };
+    use windows::{
+        Win32::{
+            Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT,
+            System::Com::{
+                CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
+                CoTaskMemFree, CoUninitialize, IPersistFile, STGM_READ,
+            },
+            UI::Shell::{
+                FOLDERID_Startup, IShellLinkW, KF_FLAG_DONT_VERIFY, SHGetKnownFolderPath, ShellLink,
+            },
+        },
+        core::{HSTRING, Interface, PCWSTR, w},
+    };
+    const NAME: &str = "VoidReplay - Tray.lnk";
+    const MARKER: &str = "VOID//REPLAY · Запуск в трее";
+    type Result<T> = std::result::Result<T, PlatformError>;
+    pub(super) fn error(err: impl std::fmt::Display) -> PlatformError {
+        PlatformError::msg(format!("Автозагрузка VOID · {err}"))
+    }
+
+    struct Apartment;
+    impl Drop for Apartment {
+        fn drop(&mut self) {
+            // SAFETY: this local guard balances successful initialization on this STA.
+            unsafe {
+                CoUninitialize();
+            }
+        }
+    }
+    // A private STA avoids altering the caller's existing WinRT apartment.
+    pub(super) fn run<T: Send + 'static>(
+        work: impl FnOnce() -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        std::thread::Builder::new()
+            .name("void-shortcut".into())
+            .spawn(move || {
+                // SAFETY: this thread is new and has no conflicting COM mode.
+                unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.ok().map_err(error)?;
+                let _guard = Apartment;
+                work()
+            })
+            .map_err(error)?
+            .join()
+            .map_err(|_| error("Не удалось обработать ярлык"))?
+    }
+
+    pub(super) fn folder() -> Result<PathBuf> {
+        let id = FOLDERID_Startup;
+        // SAFETY: resolve only the current user's Startup folder without creating it.
+        let ptr = unsafe { SHGetKnownFolderPath(&raw const id, KF_FLAG_DONT_VERIFY, None) }
+            .map_err(error)?;
+        if ptr.is_null() {
+            return Err(error("Папка автозагрузки не найдена"));
+        }
+        // SAFETY: the successful call returned a NUL-terminated UTF-16 allocation.
+        let path = unsafe { OsString::from_wide(ptr.as_wide()) };
+        // SAFETY: path owns its copy. Release the shell's allocation exactly once.
+        unsafe {
+            CoTaskMemFree(Some(ptr.0.cast()));
+        }
+        let dir = PathBuf::from(path);
+        if !dir.is_absolute() {
+            return Err(error("Неизвестный путь автозагрузки"));
+        }
+        Ok(dir)
+    }
+
+    fn link() -> Result<IShellLinkW> {
+        let clsid = ShellLink;
+        // SAFETY: the STA is initialized and the shell owns this COM class.
+        unsafe { CoCreateInstance(&raw const clsid, None, CLSCTX_INPROC_SERVER) }.map_err(error)
+    }
+
+    fn foreign() -> PlatformError {
+        error(format!("Имя «{NAME}» занято чужим ярлыком. Файл сохранён без изменений."))
+    }
+
+    fn text(buf: &[u16]) -> Result<OsString> {
+        let count = buf.iter().position(|&n| n == 0).ok_or_else(foreign)?;
+        Ok(OsString::from_wide(buf.get(..count).ok_or_else(foreign)?))
+    }
+
+    fn target(path: &Path) -> Result<Option<PathBuf>> {
+        let meta = match fs::symlink_metadata(path) {
+            Ok(m) => m,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(error(e)),
+        };
+        if !meta.is_file() || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
+            return Err(foreign());
+        }
+        let shell = link()?;
+        let storage: IPersistFile = shell.cast().map_err(error)?;
+        let name = HSTRING::from(path);
+        // SAFETY: read only the link with a stable NUL-terminated path. Never resolve or launch it.
+        unsafe { storage.Load(PCWSTR(name.as_ptr()), STGM_READ) }.map_err(|_| foreign())?;
+        let mut description = [0_u16; 256];
+        let mut args = [0_u16; 256];
+        let mut exe = vec![0_u16; 32768];
+        // SAFETY: the bindings pass the capacities of live writable UTF-16 buffers.
+        unsafe { shell.GetDescription(&mut description) }.map_err(error)?;
+        // SAFETY: same ownership and length contract for the argument buffer.
+        unsafe { shell.GetArguments(&mut args) }.map_err(error)?;
+        if text(&description)? != MARKER || text(&args)? != "--tray" {
+            return Err(foreign());
+        }
+        // SAFETY: the optional file metadata output is null. The path buffer is writable.
+        unsafe { shell.GetPath(&mut exe, std::ptr::null_mut(), 0) }.map_err(error)?;
+        let destination = PathBuf::from(text(&exe)?);
+        if !destination.is_absolute() {
+            return Err(foreign());
+        }
+        Ok(Some(destination))
+    }
+
+    pub(super) fn enabled(dir: &Path, exe: &Path) -> Result<bool> {
+        Ok(target(&dir.join(NAME))?.is_some_and(|p| same_path(&p, exe)))
+    }
+    fn same_path(a: &Path, b: &Path) -> bool {
+        a.as_os_str().eq_ignore_ascii_case(b.as_os_str())
+    }
+
+    fn save(path: &Path, exe: &Path) -> Result<()> {
+        let shell = link()?;
+        let storage: IPersistFile = shell.cast().map_err(error)?;
+        let working = HSTRING::from(exe.parent().ok_or_else(|| error("Нет каталога приложения"))?);
+        let executable = HSTRING::from(exe);
+        let marker = HSTRING::from(MARKER);
+        let filename = HSTRING::from(path);
+        // SAFETY: each setter synchronously copies a live NUL-terminated value.
+        unsafe { shell.SetPath(PCWSTR(executable.as_ptr())) }.map_err(error)?;
+        // SAFETY: the literal has static storage and a trailing NUL.
+        unsafe { shell.SetArguments(w!("--tray")) }.map_err(error)?;
+        // SAFETY: the parent directory string remains alive throughout the call.
+        unsafe { shell.SetWorkingDirectory(PCWSTR(working.as_ptr())) }.map_err(error)?;
+        // SAFETY: the marker is a live NUL-terminated buffer.
+        unsafe { shell.SetDescription(PCWSTR(marker.as_ptr())) }.map_err(error)?;
+        // SAFETY: write only our temporary path, with no overwrite of other shortcuts.
+        unsafe { storage.Save(PCWSTR(filename.as_ptr()), true) }.map_err(error)
+    }
+
+    pub(super) fn configure(dir: &Path, exe: &Path, enable: bool) -> Result<()> {
+        let path = dir.join(NAME);
+        let old = target(&path)?;
+        if let Some(previous) = &old {
+            // A moved copy may change directory, but never claim an unrelated target.
+            let recognised = previous.file_name().is_some_and(|n| {
+                n.eq_ignore_ascii_case("VoidReplay.exe")
+                    || n.eq_ignore_ascii_case("void-replay.exe")
+            });
+            if !same_path(previous, exe) && !recognised {
+                return Err(foreign());
+            }
+        }
+        if !enable {
+            if old.is_some() {
+                fs::remove_file(&path).map_err(error)?;
+            }
+            return Ok(());
+        }
+        if old.as_deref().is_some_and(|p| same_path(p, exe)) {
+            return Ok(());
+        }
+        fs::create_dir_all(dir).map_err(error)?;
+        // The temporary directory is private to this operation and on the same
+        // volume. A failed write never destroys the previous working shortcut.
+        let staging = dir.join(format!(".void-shortcut-{}", std::process::id()));
+        fs::create_dir(&staging).map_err(error)?;
+        let tmp = staging.join(NAME);
+        let result = (|| {
+            save(&tmp, exe)?;
+            if !enabled(&staging, exe)? {
+                return Err(error("Проверка ярлыка не пройдена"));
+            }
+            if old.is_none() {
+                return crate::desktop::move_file_no_replace(&tmp, &path);
+            }
+            if target(&path)? != old {
+                return Err(foreign());
+            }
+            fs::rename(&tmp, &path).map_err(error)
+        })();
+        let _ = fs::remove_file(&tmp);
+        let _ = fs::remove_dir(&staging);
+        result
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        #[test]
+        fn isolated_startup_link_is_opt_in_and_respects_other_files() -> Result<()> {
+            run(|| {
+                let base = std::env::temp_dir().join(format!(
+                    "void-startup-test-{}-{:?}",
+                    std::process::id(),
+                    std::thread::current().id()
+                ));
+                fs::create_dir(&base).map_err(error)?;
+                let dir = base.join("Автозагрузка");
+                let path = dir.join(NAME);
+                let old = base.join("старая версия").join("VoidReplay.exe");
+                let current = base.join("новая версия").join("VoidReplay.exe");
+                assert!(!enabled(&dir, &current)?);
+                assert!(!dir.exists());
+                configure(&dir, &old, true)?;
+                assert!(enabled(&dir, &old)?);
+                assert!(!enabled(&dir, &current)?);
+                assert!(enabled(&dir, &old)?);
+                configure(&dir, &current, true)?;
+                assert!(enabled(&dir, &current)?);
+                configure(&dir, &current, false)?;
+                configure(&dir, &current, false)?;
+                assert!(!path.exists());
+                let other = base.join("Unrelated.exe");
+                save(&path, &other)?;
+                assert!(configure(&dir, &current, true).is_err());
+                assert!(configure(&dir, &current, false).is_err());
+                assert!(enabled(&dir, &other)?);
+                fs::remove_file(&path).map_err(error)?;
+                fs::write(&path, b"foreign file").map_err(error)?;
+                assert!(configure(&dir, &current, true).is_err());
+                assert!(configure(&dir, &current, false).is_err());
+                assert_eq!(fs::read(&path).map_err(error)?, b"foreign file");
+                fs::remove_file(&path).map_err(error)?;
+                fs::remove_dir(&dir).map_err(error)?;
+                fs::remove_dir(&base).map_err(error)?;
+                Ok(())
+            })
+        }
+    }
+}

@@ -70,7 +70,10 @@ fn parse_token(token: &str) -> Result<u32, HotkeyError> {
     }
     if let Some(rest) = token.strip_prefix('F') {
         let number = rest.parse::<u32>().map_err(|_| HotkeyError::UnsupportedKey(token.into()))?;
-        if !(1..=24).contains(&number) || number == 12 {
+        if !(1..=24).contains(&number) {
+            return Err(HotkeyError::UnsupportedKey(token.into()));
+        }
+        if number == 12 {
             return Err(HotkeyError::ReservedF12);
         }
         return Ok(111 + number);
@@ -99,6 +102,7 @@ mod tests {
     #[test]
     fn parses_standard_and_modified_keys() {
         assert_eq!(parse_key("PgDn").unwrap().raw(), 0x22);
+        assert_eq!(parse_key("Alt+V").unwrap().raw(), 0x1_0056);
         assert_eq!(parse_key("Shift+PgDn").unwrap().raw(), 0x4_0022);
         assert_eq!(parse_key("Ctrl+Alt+V").unwrap().raw(), 0x3_0056);
         assert_eq!(parse_key("F9").unwrap().raw(), 120);

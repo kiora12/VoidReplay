@@ -17,12 +17,14 @@ use windows::Win32::Graphics::Dwm::{
 };
 use windows::Win32::UI::{Shell::SetWindowSubclass, WindowsAndMessaging::WM_NCDESTROY};
 thread_local! {
+    static PROTECT_NEW: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static SHARED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static PANES: RefCell<Vec<Pane>> = const { RefCell::new(Vec::new()) };
 }
 
 struct Pane {
     hwnd: HWND,
+    shared: bool,
     bounds: Option<[i32; 5]>,
 }
 impl Drop for Pane {
@@ -78,12 +80,13 @@ impl Pane {
             )
         }
         .ok()?;
-        let pane = Self { hwnd, bounds: None };
+        let shared = SHARED.with(std::cell::Cell::get) && !PROTECT_NEW.with(std::cell::Cell::get);
+        let pane = Self { hwnd, bounds: None, shared };
         // SAFETY: independent procedure with static lifetime, no callback state.
         if !unsafe { SetWindowSubclass(hwnd, Some(pane_proc), 1, 0) }.as_bool() {
             return None;
         }
-        if !pane.affinity(SHARED.with(std::cell::Cell::get)) {
+        if !pane.affinity(shared) {
             return None;
         }
         let mask = empty_region()?;
@@ -117,7 +120,13 @@ impl Pane {
     fn affinity(&self, share: bool) -> bool {
         let desired = if share { WDA_NONE } else { WDA_EXCLUDEFROMCAPTURE };
         // SAFETY: owned, top-level popup on our UI thread.
-        unsafe { SetWindowDisplayAffinity(self.hwnd, desired) }.is_ok()
+        if unsafe { SetWindowDisplayAffinity(self.hwnd, desired) }.is_err() {
+            return false;
+        }
+        let mut actual = 0;
+        // SAFETY: this live popup belongs to us and we provide a writable output.
+        unsafe { GetWindowDisplayAffinity(self.hwnd, &raw mut actual) }.is_ok()
+            && actual == desired.0
     }
 
     fn position(&mut self, overlay: HWND, origin: POINT, rect: [i32; 5]) -> bool {
@@ -195,17 +204,29 @@ pub(super) fn update(overlay: HWND, rects: &[[i32; 5]]) {
         }
     });
 }
-// Only the egui viewport participates in the WGC filter for monitor capture.
-// During a monitor session the backdrops always stay excluded.
+// New popups start excluded until the matching monitor filter is confirmed.
+pub(super) fn protect_new(protect: bool) {
+    PROTECT_NEW.with(|f| f.set(protect));
+}
+pub(super) fn windows() -> Vec<HWND> {
+    PANES.with(|c| c.borrow().iter().map(|p| p.hwnd).collect())
+}
+
 pub(super) fn share(share: bool) {
     SHARED.with(|flag| {
-        if flag.get() == share {
-            return;
-        }
         PANES.with(|cell| {
             if let Ok(mut panes) = cell.try_borrow_mut() {
                 flag.set(share);
-                if !panes.iter().all(|p| p.affinity(share)) {
+                if !panes.iter_mut().all(|p| {
+                    if p.shared == share {
+                        return true;
+                    }
+                    if !p.affinity(share) {
+                        return false;
+                    }
+                    p.shared = share;
+                    true
+                }) {
                     panes.clear();
                 }
             }
@@ -216,9 +237,8 @@ pub(super) fn share(share: bool) {
 pub(super) fn status() -> (usize, bool) {
     PANES.with(|cell| {
         let panes = cell.borrow();
-        let share = SHARED.with(std::cell::Cell::get);
-        let expected = if share { WDA_NONE } else { WDA_EXCLUDEFROMCAPTURE };
         let valid = panes.iter().all(|p| {
+            let expected = if p.shared { WDA_NONE } else { WDA_EXCLUDEFROMCAPTURE };
             let mut actual = 0;
             // SAFETY: each popup still belongs to this thread.
             visible(p.hwnd)

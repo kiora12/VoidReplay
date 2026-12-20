@@ -24,20 +24,21 @@ pub(crate) struct ClipPlayer {
     trim_end: f64,
     dragging: bool,
     pending_seek: Option<Instant>,
+    restart_sent: bool,
 }
 
 impl ClipPlayer {
     fn open(clip: &ClipInfo) -> Self {
         let trim_end = clip.duration.max(0.);
-        let position = clip.marks.first().map_or(0., |t| (t - 3.).max(0.).min(trim_end));
         Self {
             clip: clip.clone(),
-            position,
+            position: 0.,
             trim_open: false,
             trim_start: 0.,
             trim_end,
             dragging: false,
             pending_seek: None,
+            restart_sent: false,
         }
     }
 
@@ -47,6 +48,9 @@ impl ClipPlayer {
     }
 
     fn update(&mut self, playback: &Playback) {
+        if !playback.ended {
+            self.restart_sent = false;
+        }
         if playback.duration.is_finite() && playback.duration > 0. {
             if (self.trim_end - self.clip.duration).abs() < f64::EPSILON {
                 self.trim_end = playback.duration;
@@ -79,10 +83,7 @@ impl ClipPlayer {
 
 pub(crate) fn open_clip(ui_state: &mut VoidUi, clip: &ClipInfo, commands: &mut Vec<UiCommand>) {
     let player = ClipPlayer::open(clip);
-    commands.push(UiCommand::Player(PlayerCommand::Open {
-        path: clip.path.clone(),
-        at_secs: player.seek_time(),
-    }));
+    commands.push(UiCommand::Player(PlayerCommand::Open { path: clip.path.clone(), at_secs: 0. }));
     ui_state.player_dialog = Some(player);
 }
 
@@ -108,11 +109,8 @@ fn readable_date(value: &str) -> (String, String) {
     (format!("{} {month} {} г.", date.day(), date.year()), date.format("%H:%M").to_string())
 }
 
-fn clip_title(clip: &ClipInfo) -> String {
-    if clip.game.is_empty() || clip.game == "VOID" {
-        return clip.name.clone();
-    }
-    let category = if clip.name.contains("_Session_") {
+fn category(clip: &ClipInfo) -> &'static str {
+    if clip.name.contains("_Session_") {
         "Запись"
     } else if clip.name.contains("_Clip_") {
         "Клип"
@@ -122,13 +120,64 @@ fn clip_title(clip: &ClipInfo) -> String {
         "Восстановлено"
     } else {
         "Видео"
-    };
-    let game = clip
-        .game
-        .strip_suffix(".exe")
-        .or_else(|| clip.game.strip_suffix(".EXE"))
-        .unwrap_or(&clip.game);
-    format!("{game} · {category}")
+    }
+}
+
+pub(super) fn game_name(clip: &ClipInfo) -> &str {
+    let game = clip.game.trim();
+    if game.is_empty() || game == "VOID" {
+        return if clip.name.starts_with("VOID_") {
+            category(clip)
+        } else {
+            clip.name.strip_suffix(".mp4").unwrap_or(&clip.name)
+        };
+    }
+    let short = game
+        .rsplit_once('.')
+        .filter(|(_, ext)| ext.eq_ignore_ascii_case("exe"))
+        .and_then(|(name, _)| name.rsplit(['/', '\\']).next())
+        .unwrap_or(game);
+    if short.eq_ignore_ascii_case("deadlock") { "Deadlock" } else { short }
+}
+
+fn clip_title(clip: &ClipInfo) -> String {
+    let game = game_name(clip);
+    if clip.game.trim().is_empty() || clip.game.trim() == "VOID" {
+        game.into()
+    } else {
+        format!("{game} · {}", category(clip))
+    }
+}
+
+pub(super) fn compact_date(clip: &ClipInfo) -> String {
+    DateTime::parse_from_rfc3339(&clip.date)
+        .map_or_else(|_| "Без даты".into(), |date| date.format("%d.%m.%Y  ·  %H:%M").to_string())
+}
+
+/// Shared by the library and widget. A missing image never blocks the UI.
+pub(super) fn thumbnail(
+    ui: &Ui,
+    r: Rect,
+    texture: Option<egui::TextureId>,
+    c: Colors,
+    active: bool,
+) {
+    if let Some(texture) = texture {
+        egui::Image::new((texture, r.size())).corner_radius(9).paint_at(ui, r);
+    } else {
+        glass(ui, r, c.accent.gamma_multiply(0.18), c.accent.gamma_multiply(0.04), 9);
+    }
+    ui.painter().rect_stroke(
+        r,
+        9,
+        Stroke::new(1., if active { c.accent } else { c.line }),
+        StrokeKind::Inside,
+    );
+    if active || texture.is_none() {
+        let radius = r.height() * 0.27;
+        ui.painter().circle_filled(r.center(), radius, Color32::from_black_alpha(148));
+        icon(ui.painter(), r.center(), "play", radius * 1.25, Color32::WHITE);
+    }
 }
 
 fn controls(
@@ -139,7 +188,8 @@ fn controls(
     commands: &mut Vec<UiCommand>,
 ) {
     let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), 38.), Sense::hover());
-    let folder = Rect::from_center_size(bar.right_center() - vec2(78., 0.), vec2(156., 38.));
+    let pick = Rect::from_center_size(bar.right_center() - vec2(71., 0.), vec2(142., 38.));
+    let folder = Rect::from_center_size(pick.left_center() - vec2(28., 0.), vec2(38., 38.));
     let refresh = Rect::from_center_size(folder.left_center() - vec2(28., 0.), vec2(38., 38.));
     let search = Rect::from_min_max(bar.min, refresh.left_bottom() - vec2(9., 0.));
     let fill = if state.settings.theme == "glass" { c.field.gamma_multiply(0.46) } else { c.field };
@@ -164,9 +214,32 @@ fn controls(
     {
         commands.push(UiCommand::Refresh);
     }
-    if Action::new("Открыть папку", "folder").draw(ui, folder, c, "open-library").clicked()
+    if Action::new("", "external")
+        .draw(ui, folder, c, "open-library")
+        .on_hover_text("Открыть папку в проводнике")
+        .clicked()
     {
         commands.push(UiCommand::OpenFolder);
+    }
+    let note = "Новая папка будет использоваться со следующего сеанса.";
+    if Action::new("Сменить папку", "folder")
+        .kind(Kind::Tinted)
+        .draw(ui, pick, c, "pick-library")
+        .on_hover_text(if state.status.active {
+            note
+        } else {
+            "Выбрать папку для клипов и записей"
+        })
+        .clicked()
+    {
+        commands.push(UiCommand::PickFolder);
+    }
+    ui.add_space(6.);
+    let (path, response) = ui.allocate_exact_size(vec2(ui.available_width(), 20.), Sense::hover());
+    clipped(ui, path, &state.settings.dir, 12.5, false, c.sub);
+    response.on_hover_text(&state.settings.dir);
+    if state.status.active {
+        ui.label(egui::RichText::new(note).size(12.5).color(c.sub));
     }
     if state.partials_count > 0 && !state.status.active {
         ui.add_space(13.);
@@ -232,12 +305,20 @@ fn empty(
 fn clip_row(
     ui: &mut Ui,
     ui_state: &mut VoidUi,
+    state: &UiState,
     clip: &ClipInfo,
     time: &str,
     c: Colors,
     commands: &mut Vec<UiCommand>,
 ) {
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 80.), Sense::hover());
+    let texture = state.thumbnails.get(&clip.path).copied();
+    if texture.is_none()
+        && ui_state.player_dialog.is_none()
+        && ui.is_rect_visible(r.expand2(vec2(0., 180.)))
+    {
+        commands.push(UiCommand::Thumbnail(clip.path.clone()));
+    }
     if !ui.is_rect_visible(r) {
         return;
     }
@@ -253,8 +334,7 @@ fn clip_row(
         );
     }
     let thumb = Rect::from_center_size(r.left_center() + vec2(64., 0.), vec2(96., 54.));
-    glass(ui, thumb, c.accent.gamma_multiply(0.18), c.accent.gamma_multiply(0.1), 10);
-    icon(ui.painter(), thumb.center(), "play", 19., c.accent);
+    thumbnail(ui, thumb, texture, c, response.hovered() || response.has_focus());
     let title = clip_title(clip);
     let mut details = format_bytes(clip.size);
     if !time.is_empty() {
@@ -294,27 +374,49 @@ pub fn render(ui_state: &mut VoidUi, ui: &mut Ui, state: &UiState, commands: &mu
     ui.spacing_mut().item_spacing.y = 0.;
     controls(ui, ui_state, state, c, commands);
     let query = ui_state.search.trim().to_lowercase();
-    let mut previous_day = String::new();
-    for clip in &state.clips {
-        let (day, time) = readable_date(&clip.date);
-        if !query.is_empty()
-            && ![clip.name.as_str(), &clip.game, &clip.date, &day, &time, &clip_title(clip)]
+    // The page already owns a vertical ScrollArea. Reserve space for skipped
+    // rows there, without parsing their dates, allocating widgets or decoding.
+    let mut previous_day = None;
+    let mut skip = 0.;
+    let top = ui.clip_rect().top() - 180.;
+    let bottom = ui.clip_rect().bottom() + 180.;
+    for clip in state.clips.iter() {
+        if !query.is_empty() {
+            let (day, time) = readable_date(&clip.date);
+            if ![clip.name.as_str(), &clip.game, &clip.date, &day, &time, &clip_title(clip)]
                 .iter()
                 .any(|s| s.to_lowercase().contains(&query))
-        {
+            {
+                continue;
+            }
+        }
+        let day_key = clip.date.get(..10).unwrap_or_default();
+        let new_day = previous_day != Some(day_key);
+        previous_day = Some(day_key);
+        let row_height = if new_day { 132. } else { 90. };
+        let y = ui.next_widget_position().y + skip;
+        if y + row_height < top || y > bottom {
+            skip += row_height;
             continue;
         }
-        if previous_day != day {
+        if skip > 0. {
+            ui.add_space(skip);
+            skip = 0.;
+        }
+        let (day, time) = readable_date(&clip.date);
+        if new_day {
             ui.add_space(21.);
             let (heading, _) =
                 ui.allocate_exact_size(vec2(ui.available_width(), 21.), Sense::hover());
             label(ui, heading.left_center(), Align2::LEFT_CENTER, &day, 15., true, c.sub);
-            previous_day = day;
         }
         ui.add_space(10.);
-        clip_row(ui, ui_state, clip, &time, c, commands);
+        clip_row(ui, ui_state, state, clip, &time, c, commands);
     }
-    if previous_day.is_empty() {
+    if skip > 0. {
+        ui.add_space(skip);
+    }
+    if previous_day.is_none() {
         empty(ui, ui_state, c, !query.is_empty(), state.overlay, commands);
     }
     ui.add_space(12.);
@@ -731,6 +833,7 @@ pub fn render_player(
         return;
     };
     let playback = state.playback.as_ref().filter(|p| p.path == player.clip.path);
+    let first_command = commands.len();
     if let Some(p) = playback {
         player.update(p);
     }
@@ -848,6 +951,19 @@ pub fn render_player(
     if close || modal.should_close() {
         commands.push(UiCommand::Player(PlayerCommand::Close));
     } else {
+        // The native player rewinds on resume after MediaEnded. A snapshot can span
+        // several egui passes until the worker acknowledges that one command.
+        if playback.is_some_and(|p| p.ended && p.error.is_none())
+            && !player.restart_sent
+            && !player.dragging
+        {
+            player.restart_sent = true;
+            if commands.iter().skip(first_command).all(|cmd| {
+                !matches!(cmd, UiCommand::Player(PlayerCommand::Pause(_) | PlayerCommand::Seek(_)))
+            }) {
+                commands.push(UiCommand::Player(PlayerCommand::Pause(false)));
+            }
+        }
         ui_state.player_dialog = Some(player);
     }
 }
@@ -872,18 +988,19 @@ mod tests {
     #[test]
     fn cards_show_local_dates_and_clip_type() {
         let clip = sample();
-        assert_eq!(clip_title(&clip), "deadlock · Клип");
+        assert_eq!(clip_title(&clip), "Deadlock · Клип");
+        assert_eq!(compact_date(&clip), "04.04.2026  ·  10:10");
         assert_eq!(readable_date(&clip.date), ("4 апреля 2026 г.".into(), "10:10".into()));
         assert_eq!(readable_date("invalid").0, "Без даты");
     }
 
     #[test]
-    fn player_starts_before_the_mark_and_discards_stale_snapshots() {
+    fn player_starts_at_zero_even_with_marks_and_discards_stale_snapshots() {
         let mut state = VoidUi::new();
         let clip = sample();
         let commands = state.open_player(&clip);
         assert!(
-            matches!(commands.as_slice(),[UiCommand::Player(PlayerCommand::Open{at_secs,..})] if (*at_secs-2.).abs()<f64::EPSILON)
+            matches!(commands.as_slice(),[UiCommand::Player(PlayerCommand::Open{at_secs,..})] if at_secs.abs()<f64::EPSILON)
         );
         let ctx = Context::default();
         let snapshot = UiState {
@@ -895,7 +1012,7 @@ mod tests {
         })
         .drop_without_applying_deltas();
         let mut player = state.player_dialog.unwrap();
-        assert!((player.position - 2.).abs() < f64::EPSILON);
+        assert!(player.position.abs() < f64::EPSILON);
         player.position = 8.;
         assert!(player.seek_time() < 8.);
         assert!(player.valid_range());
@@ -921,13 +1038,84 @@ mod tests {
     }
 
     #[test]
-    fn finished_clip_restarts_and_does_not_resume_by_itself() {
+    fn play_button_can_also_restart_a_finished_clip() {
         let p = Playback { ended: true, ..snapshot() };
         let mut commands = Vec::new();
         toggle_playback(&p, &mut commands);
         assert!(
             matches!(commands.as_slice(),[UiCommand::Player(PlayerCommand::Seek(t)),UiCommand::Player(PlayerCommand::Pause(false))]if t.abs()<f64::EPSILON)
         );
+    }
+
+    #[test]
+    fn end_restarts_once_per_edge_and_pause_stays_paused() {
+        let ctx = Context::default();
+        let mut app = VoidUi::new();
+        let _ = app.open_player(&sample());
+        let mut draw = |ended, paused| {
+            let mut commands = Vec::new();
+            let state = UiState {
+                playback: Some(Playback { ended, paused, ..snapshot() }),
+                ..UiState::default()
+            };
+            ctx.run_ui(Default::default(), |_| {
+                render_player(&mut app, &ctx, &state, &mut commands)
+            })
+            .drop_without_applying_deltas();
+            commands
+        };
+        for _ in 0..2 {
+            assert!(draw(false, true).is_empty());
+            assert!(draw(false, false).is_empty());
+            assert!(matches!(
+                draw(true, true).as_slice(),
+                [UiCommand::Player(PlayerCommand::Pause(false))]
+            ));
+            assert!(draw(true, true).is_empty());
+        }
+    }
+
+    #[test]
+    fn gallery_preloads_only_nearby_missing_images_and_allows_folder_changes() {
+        use egui::{Event, Modifiers, PointerButton, RawInput};
+        let ctx = Context::default();
+        let mut app = VoidUi::new();
+        let clips = (0..500)
+            .map(|i| ClipInfo { path: format!("{i}.mp4").into(), ..sample() })
+            .collect::<Vec<_>>();
+        let mut state = UiState { clips: clips.into(), ..Default::default() };
+        state.status.active = true;
+        std::sync::Arc::make_mut(&mut state.thumbnails)
+            .insert("0.mp4".into(), egui::TextureId::User(350));
+        let mut frame = |events| {
+            let mut commands = Vec::new();
+            let raw = RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0., 0.), vec2(560., 520.))),
+                events,
+                ..Default::default()
+            };
+            ctx.run_ui(raw, |ui| {
+                render(&mut app, ui, &state, &mut commands);
+            })
+            .drop_without_applying_deltas();
+            commands
+        };
+        let out = frame(vec![]);
+        assert!((1..=8).contains(&out.len()), "{out:?}");
+        assert!(
+            out.iter().all(|cmd| matches!(cmd,UiCommand::Thumbnail(p) if !p.ends_with("0.mp4")))
+        );
+        let pos = pos2(492., 19.);
+        let click = |pressed| Event::PointerButton {
+            pos,
+            pressed,
+            button: PointerButton::Primary,
+            modifiers: Modifiers::NONE,
+        };
+        frame(vec![Event::PointerMoved(pos)]);
+        frame(vec![click(true)]);
+        let result = frame(vec![click(false)]);
+        assert!(result.iter().any(|cmd| matches!(cmd, UiCommand::PickFolder)));
     }
 
     #[test]
@@ -995,7 +1183,7 @@ mod tests {
                 app.tab = Tab::Gallery;
                 let _ = app.open_player(&clip);
                 let state = UiState {
-                    clips: vec![clip],
+                    clips: vec![clip].into(),
                     playback: Some(snapshot()),
                     overlay,
                     ..UiState::default()
@@ -1123,7 +1311,7 @@ mod tests {
         let mut ui_state = VoidUi::new();
         ui_state.tab = Tab::Gallery;
         let state = UiState {
-            clips: vec![sample()],
+            clips: vec![sample()].into(),
             playback: Some(snapshot()),
             partials_count: 1,
             ..UiState::default()
@@ -1141,7 +1329,13 @@ mod tests {
             })
             .drop_without_applying_deltas();
         }
-        assert!(commands.is_empty());
+        assert!(
+            !commands.is_empty()
+                && commands
+                    .iter()
+                    .all(|cmd| matches!(cmd,UiCommand::Thumbnail(path) if path==&sample().path))
+        );
+        commands.clear();
         open_clip(&mut ui_state, &sample(), &mut commands);
         ui_state.player_dialog.as_mut().unwrap().trim_open = true;
         for _ in 0..3 {
@@ -1158,7 +1352,14 @@ mod tests {
         for width in [560., 690.] {
             for gallery in [true, false] {
                 let mut ui_state = VoidUi::new();
-                let state = UiState { clips: vec![sample()], ..UiState::default() };
+                let state = UiState {
+                    clips: vec![sample()].into(),
+                    thumbnails: std::sync::Arc::new(std::collections::HashMap::from([(
+                        sample().path,
+                        egui::TextureId::User(501),
+                    )])),
+                    ..UiState::default()
+                };
                 let mut commands = Vec::new();
                 let ctx = Context::default();
                 crate::theme::apply_theme(&ctx, "glass", "violet");

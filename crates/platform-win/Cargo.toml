@@ -38,6 +38,8 @@ missing_panics_doc = "allow"
 module_name_repetitions = "allow"
 
 [dependencies]
+raw-window-handle = { workspace = true }
+rfd = { workspace = true }
 crossbeam-channel = { workspace = true }
 thiserror = { workspace = true }
 void-core = { workspace = true }
@@ -50,6 +52,7 @@ windows = { workspace = true, features = [
     "Win32_UI_HiDpi",
     "Foundation",
     "Graphics_Capture",
+    "Security_Authorization_AppCapabilityAccess",
     "Graphics_DirectX",
     "Graphics_DirectX_Direct3D11",
     "Media_Core",

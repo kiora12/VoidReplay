@@ -329,6 +329,31 @@ pub fn render(ui: &mut Ui, state: &UiState, commands: &mut Vec<UiCommand>) {
         "Если в буфере меньше времени, сохранится доступный фрагмент. Для следующего клипа нужно до 3 секунд нового видео.",
     );
     ui.add_space(8.);
+    title(ui, "Рамка захвата");
+    card(ui, c, |ui| {
+        row(
+            ui,
+            128.,
+            |ui| {
+                ui.label("Захват без жёлтой рамки");
+                hint(
+                    ui,
+                    c,
+                    "VOID запрашивает режим без рамки для каждого сеанса. Если Windows требует разрешение, предоставьте его и перезапустите захват.",
+                );
+            },
+            |ui| {
+                let (rect, _) = ui.allocate_exact_size(vec2(128., 36.), egui::Sense::hover());
+                if crate::design::Action::new("Разрешить", "video")
+                    .draw(ui, rect, c, "border-permission")
+                    .clicked()
+                {
+                    commands.push(UiCommand::AllowBorderless);
+                }
+            },
+        );
+    });
+    ui.add_space(8.);
     title(ui, "Папка записей");
     card(ui, c, |ui| {
         row(
@@ -353,6 +378,15 @@ pub fn render(ui: &mut Ui, state: &UiState, commands: &mut Vec<UiCommand>) {
             },
         );
     });
+    hint(
+        ui,
+        c,
+        if state.status.active {
+            "Новая папка применяется со следующего сеанса. Текущий захват продолжит запись в прежнюю папку."
+        } else {
+            "VOID создаёт отдельную папку для каждой игры. Ранее записанные файлы остаются на своих местах."
+        },
+    );
     if changed {
         commands.push(UiCommand::UpdateSettings(Box::new(cfg)));
     }

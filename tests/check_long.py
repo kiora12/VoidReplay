@@ -36,6 +36,6 @@ def verify(file, before, bin_dir):
 
 
 if __name__ == "__main__":
-    clips = sorted(Path(sys.argv[1]).glob("*_Clip_*.mp4"))
+    clips = sorted(Path(sys.argv[1]).rglob("*_Clip_*.mp4"))
     assert len(clips) == 2
     print(json.dumps([verify(f, n, Path(sys.argv[2])) for f, n in zip(clips, (30, 30))], indent=2))

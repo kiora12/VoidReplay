@@ -12,7 +12,7 @@ use std::{
 
 use crate::error::StorageError;
 
-const MAX_STDOUT_BYTES: u64 = 16 * 1024 * 1024;
+pub(super) const MAX_STDOUT_BYTES: u64 = 16 * 1024 * 1024;
 
 pub fn run_command(cmd: &mut Command, timeout: Duration) -> Result<Vec<u8>, StorageError> {
     let mut child = cmd.stdout(Stdio::piped()).spawn()?;
