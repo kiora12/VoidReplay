@@ -22,15 +22,29 @@
     window.ipc?.postMessage(JSON.stringify({cmd, ...fields}));
   }
   let state, prefs, current = 'home', lastMessage = '', lastMessageId, toastTimer;
-  function toast(message) {
+  function toast(message,undo) {
     if (!message) return;
     clearTimeout(toastTimer);
-    const target = document.querySelector('dialog[open]') || document.body;
-    if ($('toast').parentNode !== target) target.append($('toast'));
-    put($('toast'), message);
-    $('toast').hidden = false;
-    toastTimer = setTimeout(() => { $('toast').hidden = true; }, 5200);
+    const target = all('dialog[open]').at(-1) || document.body;
+    const bar = $('toast');
+    if (bar.parentNode !== target) target.append(bar);
+    const glyph = /сохран[её]н|готов/i.test(message) ? 'check' :
+      /запись|записыв/i.test(message) ? 'record' : 'widgets';
+    bar.replaceChildren(icon(glyph),el('span','',message));
+    if (undo) {
+      const button = el('button','','Отменить');
+      button.onclick = () => { undo(); bar.hidden = true; };
+      bar.append(button);
+    }
+    bar.hidden = false;
+    toastTimer = setTimeout(() => { bar.hidden = true; }, 4600);
   }
+  for (const dialog of all('dialog')) dialog.addEventListener('close',() => {
+    if ($('toast').parentNode === dialog) {
+      $('toast').hidden = true;
+      document.body.append($('toast'));
+    }
+  });
   function seconds(time, hours = false) {
     const n = Math.max(0, Math.floor(Number(time) || 0));
     const pad = x => String(x).padStart(2, '0');
@@ -43,6 +57,17 @@
     return mb < 1024 ? mb.toFixed(1) + ' МБ' : (mb / 1024).toFixed(2) + ' ГБ';
   }
   const glyphs = {
+    camera:'M3 8a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zM17 10l5-3v10l-5-3',
+    film:'M5 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zM10 9l5 3-5 3z',
+    activity:'M2 12h5l3-8 4 16 3-8h5',
+    pin:'M14 3l7 7-2 1-2 1-3 6-8-8 6-3zM10 14l-7 7',
+    external:'M10 5H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5M14 3h7v7M21 3L10 14',
+    memory:'M3 7h18v10H3zM7 4v3m5-3v3m5-3v3M7 17v3m5-3v3m5-3v3M7 11v2m5-2v2m5-2v2',
+    disk:'M3 14l3-9h12l3 9v5H3zM3 14h18m-4 2.5h.2',
+    mix:'M5 3v10m0 4v4M12 3v4m0 4v10M19 3v8m0 4v6M3 15a2 2 0 1 0 4 0 2 2 0 1 0-4 0M10 9a2 2 0 1 0 4 0 2 2 0 1 0-4 0M17 13a2 2 0 1 0 4 0 2 2 0 1 0-4 0',
+    layers:'M3 8l9-5 9 5-9 5zM3 12l9 5 9-5M3 16l9 5 9-5',
+    drop:'M12 2c1 4 7 8 7 12a7 7 0 1 1-14 0c0-4 6-8 7-12zM9 14a3 3 0 0 0 3 3',
+    check:'M5 12l5 5L20 7',
     widgets:'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',
     settings:'M9 4l1-2h4l1 2 2 1 2.5.1 2 3.5L20 11v2l1.5 2.4-2 3.5L17 19l-2 1-1 2h-4l-1-2-2-1-2.5-.1-2-3.5L4 13v-2L2.5 8.6l2-3.5L7 5zM8.5 12a3.5 3.5 0 1 0 7 0 3.5 3.5 0 1 0-7 0',
     grip:'M6 9h.2M12 9h.2M18 9h.2M6 15h.2M12 15h.2M18 15h.2',
@@ -139,12 +164,12 @@
 
   const defaultOrder = ['replay','clip','long','record','pause','mark'];
   const actionNames = {
-    replay:'Включить повтор', clip:'Сохранить момент', long:'Длинный повтор',
+    replay:'Включить повтор', clip:'Сохранить клип', long:'Сохранить длинный клип',
     record:'Начать или завершить запись', pause:'Пауза и продолжение', mark:'Добавить метку', panel:'Открыть или скрыть оверлей'
   };
   const keyActions = ['clip','long','record','pause','mark','panel'];
   const buttonFor = name => document.querySelector('button[data-cmd="' + name + '"]');
-  const modeFields = ['source','audio','mic','chat','separate','volumes','bitrates','width','height','fps','mbps','before','long','after','dir'];
+  const modeFields = ['source','audio','mic','chat','separate','volumes','bitrates','width','height','fps','mbps','before','long','dir'];
   const isMonitor = id => id?.startsWith('m:') || state.sources?.some(x => x.id === id && x.monitor);
   function save(changes) {
     if (!prefs) return;
@@ -153,7 +178,7 @@
     render(true);
   }
   const recommended = {
-    width:1920,height:1080,fps:60,mbps:20,fastNvenc:false,bitrates:[320,128,192],before:30,long:90,after:5
+    width:1920,height:1080,fps:60,mbps:20,fastNvenc:false,bitrates:[320,128,192],before:30,long:90
   };
   const speedButtons = all('[data-fps]');
   function videoMode(fps) {
@@ -255,7 +280,7 @@
   function paintSlider(input) {
     const ratio = (input.valueAsNumber - Number(input.min)) / (Number(input.max) - Number(input.min));
     input.style.setProperty('--value', (100 * ratio) + '%');
-    const unit = input.id === 'mbps' ? ' Мбит/с' : input.id.startsWith('volume') ? '%' : ' с';
+    const unit = input.id === 'mbps' ? ' Мбит/с' : (input.id.startsWith('volume') || input.id.startsWith('edit-')) ? '%' : ' с';
     const text = input.value + unit;
     put(input.nextElementSibling, text);
     input.setAttribute('aria-valuetext',text);
@@ -295,6 +320,10 @@
     }
     src.forEach(item => windows.push([item.id,item.name,item.monitor || item.id.startsWith('m:') ? 'Мониторы' : 'Окна']));
     options($('source'), windows, prefs.source);
+    const runningSource = state.active && state.runningSettings?.source;
+    if (runningSource && !windows.some(([id]) => id === runningSource))
+      windows.push([runningSource,'Текущий источник']);
+    options($('overlay-source'),windows,runningSource || prefs.source);
     const micList = [['','Выключен'], ...mics.map(item => [item.id,item.name])];
     if (prefs.mic && !mics.some(item => item.id === prefs.mic)) micList.push([prefs.mic,'Устройство недоступно']);
     options($('mic'),micList,prefs.mic);
@@ -664,7 +693,8 @@
       empty.append(el('span','',query ? 'Измените поисковый запрос.' : 'Здесь появятся сохранённые моменты и видео.'));
       const back = el('button','',query ? 'Очистить поиск' : 'Перейти к захвату');
       back.onclick = () => {
-        if (!query) navigate('home');
+        if (!query && overlayOpen) { sheet.close(); if (widgetFor('capture').hidden) saveWidget('capture',{hidden:false}); }
+        else if (!query) navigate('home');
         else { $('search').value = ''; library(); $('search').focus(); }
       };
       empty.append(back);
@@ -739,7 +769,7 @@
       action.disabled = !replay || buffered === 0;
       action.classList.toggle('accent',name === 'clip' && replay);
       action.title = !replay ? 'Сначала включите мгновенный повтор' :
-        n + ' с до события и ' + running.after + ' с после';
+        'Сохранить последние ' + n + ' с';
     }
     const pause = buttonFor('pause'), mark = buttonFor('mark');
     pause.hidden = mark.hidden = !recording;
@@ -760,67 +790,175 @@
     put($('drops'),'Пропущено кадров — '+(state.drops || 0));
     put($('last-message'),lastMessage);
   }
-  // The host chooses full-screen vs normal window bounds. Coordinates are
-  // fractions of each widget's available travel area so DPI changes are safe.
-  const overlay = $('overlay');
-  const widgets = ['capture','audio','clips'];
-  const widgetFor = id => $('widget-'+id);
+  // Overlay settings are part of the recorder configuration. Coordinates are
+  // fractions of the available travel area so that changes in DPI are safe.
+  const overlay = $('overlay'), toolbar = $('overlay-toolbar');
+  const widgets = ['capture','audio','clips','quality'];
+  const widgetFor = id => id === 'toolbar' ? toolbar : $('widget-'+id);
   const toggleFor = id => document.querySelector('[data-widget-toggle="'+id+'"]');
   const overlayAction = cmd => document.querySelector('[data-overlay-cmd="'+cmd+'"]');
-  let overlayOpen = false, drag = null, layoutKey = '', clipKey = '', panelTarget = null;
+  const pinFor = id => document.querySelector('[data-pin="'+id+'"]');
+  const sheet = $('overlay-sheet'), editor = $('widget-editor');
+  let overlayOpen = false, drag = null, layoutKey = '', clipKey = '', sheetPage = '';
   const clamp = (x,lo,hi) => Math.min(hi,Math.max(lo,x));
+  const bound = (x,fallback,lo,hi) => Number.isFinite(x) ? clamp(x,lo,hi) : fallback;
+  const tones = {global:['Как в приложении',''],...accents,rose:['Розовый','#ffa7c3'],ice:['Серебристый','#e2edf9']};
   const layoutOf = id => prefs?.overlayLayout?.[id] || {};
-  function widgetBounds(id) {
-    const widget = widgetFor(id), bar = $('overlay-toolbar');
-    const pad = innerHeight < 630 ? 8 : 14;
-    const top = bar.offsetTop + bar.offsetHeight + pad;
+  function styleOf(id) {
+    const saved = layoutOf(id);
     return {
-      left:pad, top,
-      travelX:Math.max(0,innerWidth - widget.offsetWidth - 2*pad),
-      travelY:Math.max(0,innerHeight - top - widget.offsetHeight - pad)
+      material:saved.material === 'matte' ? 'matte' : 'glass',
+      tone:Object.hasOwn(tones,saved.tone) ? saved.tone : 'global',
+      opacity:bound(saved.opacity,id === 'toolbar' ? 85 : 79,35,100),
+      scale:bound(saved.scale,100,70,140),
+      dim:bound(saved.dim,28,0,75),
+      position:saved.position === 'bottom' ? 'bottom' : 'top',
+      locked:saved.locked === true,
+      hidden:saved.hidden === true
+    };
+  }
+  function saveWidget(id,fields) {
+    save({overlayLayout:{...prefs.overlayLayout,[id]:{...layoutOf(id),...fields}}});
+  }
+  function skin(id,style) {
+    const node = widgetFor(id);
+    node.dataset.material = style.material;
+    node.style.setProperty('--surface-alpha',style.opacity / 100);
+    node.style.setProperty('--accent',tones[style.tone][1] || (accents[prefs.accent] || accents.violet)[1]);
+    node.dataset.zoom = String(style.scale / 100);
+    if (id === 'toolbar') {
+      document.body.dataset.dock = toolbar.dataset.position = style.position;
+      overlay.style.setProperty('--dim',style.dim / 100);
+    } else {
+      node.hidden = style.hidden;
+      toggleFor(id).setAttribute('aria-pressed',String(!node.hidden));
+      const pin = pinFor(id);
+      pin.setAttribute('aria-pressed',String(style.locked));
+      label(pin,style.locked ? 'Разрешить перемещение' : 'Закрепить положение');
+      const grip = node.querySelector('[data-drag]');
+      grip.disabled = style.locked;
+      grip.title = style.locked ? 'Положение закреплено' : 'Перетащите или двигайте стрелками';
+    }
+  }
+  function zone() {
+    const pad = innerHeight < 630 ? 8 : 14;
+    const rect = toolbar.getBoundingClientRect(), below = toolbar.dataset.position === 'bottom';
+    const top = below ? pad : Math.ceil(rect.bottom)+pad;
+    const bottom = below ? Math.floor(rect.top)-pad : innerHeight-pad;
+    return {pad,top,room:Math.max(1,bottom-top)};
+  }
+  function widgetBounds(id,area=zone()) {
+    const r = widgetFor(id).getBoundingClientRect();
+    return {
+      left:area.pad, top:area.top,
+      travelX:Math.max(0,innerWidth - Math.ceil(r.width) - 2*area.pad),
+      travelY:Math.max(0,area.room - Math.ceil(r.height))
     };
   }
   function putWidget(widget,x,y) {
     widget.style.left = Math.round(x)+'px';
     widget.style.top = Math.round(y)+'px';
   }
+  const placed = id => Number.isFinite(layoutOf(id).x) && Number.isFinite(layoutOf(id).y);
   function arrangeOverlay() {
-    if (!overlayOpen || drag) return;
-    const gap = innerHeight < 630 ? 9 : 18;
-    const capture = widgetFor('capture'), audio = widgetFor('audio');
-    const leftHeight = capture.offsetHeight + audio.offsetHeight + (!capture.hidden && !audio.hidden ? gap : 0);
-    const bounds = widgetBounds('capture');
-    const room = innerHeight - bounds.top - bounds.left;
-    const offsetY = Math.min(innerHeight*.065,Math.max(0,(room-leftHeight)*.35));
+    if (!overlayOpen || drag || !innerWidth || !innerHeight) return;
+    const gap = innerHeight < 630 ? 10 : 18;
+    const available = Math.max(1,innerWidth - 16);
+    const barScale = Math.min(Number(toolbar.dataset.zoom)||1,available/Math.max(1,toolbar.offsetWidth));
+    toolbar.style.setProperty('--zoom',barScale);
+    const area = zone();
+    // Reserve the slot of a moved widget. Dropping it must not shift the
+    // neighbouring card into its place or change the scale under the pointer.
+    const columns = [['capture','audio'],['clips','quality']]
+      .map(ids => ids.filter(id => !widgetFor(id).hidden));
+    const sizes = new Map();
     for (const id of widgets) {
-      const widget = widgetFor(id);
-      if (widget.hidden) continue;
-      const b = widgetBounds(id), saved = layoutOf(id);
-      const edge = clamp(innerWidth*.025-b.left,0,45);
-      let x = id === 'clips' ? b.travelX-edge : edge;
-      let y = offsetY;
-      if (id === 'audio' && !capture.hidden) y += capture.offsetHeight+gap;
-      if (Number.isFinite(saved.x)) x = saved.x*b.travelX;
-      if (Number.isFinite(saved.y)) y = saved.y*b.travelY;
-      putWidget(widget,b.left+clamp(x,0,b.travelX),b.top+clamp(y,0,b.travelY));
+      const w = widgetFor(id);
+      if (w.hidden) continue;
+      const scale = Number(w.dataset.zoom)||1;
+      sizes.set(id,{width:w.offsetWidth*scale,height:w.offsetHeight*scale,scale});
     }
+    const measures = columns.map(ids => ({
+      width:Math.max(0,...ids.map(id => sizes.get(id).width)),
+      height:ids.reduce((sum,id) => sum + sizes.get(id).height,0),
+      verticalGap:ids.length > 1 ? gap : 0
+    }));
+    const total = measures[0].width+measures[1].width;
+    const fitWidth = Math.max(1,innerWidth-2*area.pad-gap)/Math.max(1,total);
+    const edge = clamp(Math.min(innerWidth*.03-area.pad,(innerWidth-total-2*area.pad-gap)/2),0,54);
+    for (const [i,ids] of columns.entries()) {
+      const m = measures[i];
+      const factor = Math.min(1,fitWidth,Math.max(1,area.room-m.verticalGap-2)/Math.max(1,m.height));
+      for (const id of ids) widgetFor(id).style.setProperty('--zoom',sizes.get(id).scale*factor);
+    }
+    const cards = [];
+    for (const [i,ids] of columns.entries()) {
+      const heights = ids.map(id => Math.ceil(widgetFor(id).getBoundingClientRect().height));
+      const remaining = area.room - heights.reduce((s,n) => s+n,0) - measures[i].verticalGap;
+      let y = Math.max(0,Math.min(innerHeight*.04,remaining*.28));
+      for (const [j,id] of ids.entries()) {
+        const b = widgetBounds(id,area), saved = layoutOf(id);
+        const x = i === 1 ? b.travelX-edge : edge;
+        const left = placed(id) ? clamp(saved.x,0,1)*b.travelX : clamp(x,0,b.travelX);
+        const top = placed(id) ? clamp(saved.y,0,1)*b.travelY : clamp(y,0,b.travelY);
+        cards.push({id, b, x:Math.round(left), y:Math.round(top), h:heights[j],
+          w:Math.ceil(widgetFor(id).getBoundingClientRect().width),
+          fallbackX:Math.round(clamp(x,0,b.travelX)),fallbackY:Math.round(clamp(y,0,b.travelY)),
+          priority:saved.locked ? 2 : placed(id) ? 1 : 0});
+        y += heights[j]+gap;
+      }
+    }
+    // A previous monitor or a different zoom can map saved positions onto
+    // each other. Only adjust the displayed layout, never the saved anchors.
+    const used = [];
+    let fallback = false;
+    for (const card of cards.sort((a,b) => b.priority-a.priority)) {
+      const free = (x,y) => used.every(r => x+card.w<=r.x || r.x+r.w<=x ||
+                                            y+card.h<=r.y || r.y+r.h<=y);
+      if (!free(card.x,card.y)) {
+        const xs = [card.x,0,card.b.travelX], ys = [card.y,0,card.b.travelY];
+        for (const r of used) {
+          xs.push(r.x-card.w-gap,r.x+r.w+gap);
+          ys.push(r.y-card.h-gap,r.y+r.h+gap);
+        }
+        let best;
+        for (const x of xs) for (const y of ys) {
+          if (x<0 || y<0 || x>card.b.travelX || y>card.b.travelY || !free(x,y)) continue;
+          const cost = (x-card.x)**2 + (y-card.y)**2;
+          if (!best || cost<best.cost) best={x,y,cost};
+        }
+        if (!best) { fallback=true; break; }
+        card.x=best.x;
+        card.y=best.y;
+      }
+      used.push(card);
+    }
+    for (const c of cards) putWidget(widgetFor(c.id),
+      c.b.left+(fallback?c.fallbackX:c.x),c.b.top+(fallback?c.fallbackY:c.y));
   }
   window.addEventListener('resize',arrangeOverlay);
-  function saveWidget(id,fields) {
-    save({overlayLayout:{...prefs.overlayLayout,[id]:{...layoutOf(id),...fields}}});
-  }
   function moveWidget(id,x,y,b,commit) {
     const left = clamp(x-b.left,0,b.travelX), top = clamp(y-b.top,0,b.travelY);
     putWidget(widgetFor(id),b.left+left,b.top+top);
     if (commit) saveWidget(id,{x:left/(b.travelX || 1),y:top/(b.travelY || 1)});
   }
+  function lockWidget(id,locked) {
+    const w = widgetFor(id);
+    if (!locked || w.hidden || placed(id)) return saveWidget(id,{locked});
+    const b = widgetBounds(id);
+    saveWidget(id,{locked,
+      x:clamp((w.offsetLeft-b.left)/(b.travelX||1),0,1),
+      y:clamp((w.offsetTop-b.top)/(b.travelY||1),0,1)
+    });
+  }
   for (const grip of all('[data-drag]')) {
     const id = grip.dataset.drag, widget = widgetFor(id);
     grip.onpointerdown = event => {
-      if (event.button !== 0 || drag) return;
+      if (event.button !== 0 || drag || grip.disabled) return;
       grip.focus({preventScroll:true});
       grip.setPointerCapture(event.pointerId);
-      drag = {id,pointer:event.pointerId,dx:event.clientX-widget.offsetLeft,dy:event.clientY-widget.offsetTop,b:widgetBounds(id)};
+      drag = {id,pointer:event.pointerId,startX:event.clientX,startY:event.clientY,
+        dx:event.clientX-widget.offsetLeft,dy:event.clientY-widget.offsetTop,b:widgetBounds(id)};
       widget.classList.add('dragging');
     };
     grip.onpointermove = event => {
@@ -832,13 +970,14 @@
       const last = drag;
       drag = null;
       widget.classList.remove('dragging');
-      if (event.type === 'pointerup') moveWidget(id,event.clientX-last.dx,event.clientY-last.dy,last.b,true);
+      if (event.type === 'pointerup' && Math.hypot(event.clientX-last.startX,event.clientY-last.startY) >= 2)
+        moveWidget(id,event.clientX-last.dx,event.clientY-last.dy,last.b,true);
       else arrangeOverlay();
     }
     grip.onpointerup = grip.onlostpointercapture = grip.onpointercancel = finishMove;
     grip.onkeydown = event => {
       const delta = {ArrowUp:[0,-1],ArrowDown:[0,1],ArrowLeft:[-1,0],ArrowRight:[1,0]}[event.key];
-      if (!delta || drag) return;
+      if (!delta || drag || grip.disabled) return;
       event.preventDefault();
       const step = event.shiftKey ? 40 : 10;
       moveWidget(id,widget.offsetLeft+delta[0]*step,widget.offsetTop+delta[1]*step,widgetBounds(id),true);
@@ -846,44 +985,140 @@
   }
   for (const id of widgets) {
     toggleFor(id).onclick = () => saveWidget(id,{hidden:!widgetFor(id).hidden});
+    pinFor(id).onclick = () => lockWidget(id,!styleOf(id).locked);
     document.querySelector('[data-dismiss="'+id+'"]').onclick = () => {
       toggleFor(id).focus();
       saveWidget(id,{hidden:true});
     };
   }
   $('open-overlay').onclick = () => send('overlay');
-  $('overlay-reset').onclick = () => save({overlayLayout:{}});
   $('overlay-close').onclick = () => send('hide');
+  $('overlay-settings').onclick = () => send('show-panel');
   let onBackdrop = false;
   overlay.onpointerdown = event => { onBackdrop = event.target === overlay && event.button === 0; };
   overlay.onclick = event => {
     if ((onBackdrop || event.detail === 0) && event.target === overlay) send('hide');
     onBackdrop = false;
   };
-  function panel(id,clipId = null) {
-    panelTarget = {id,clipId};
-    navigate(id);
-    send('show-panel');
-  }
-  for (const button of all('[data-panel]')) button.onclick = () => panel(button.dataset.panel);
   for (const button of all('[data-overlay-cmd]')) button.onclick = () => {
     if (!state.active && !state.sources.some(s => s.id === prefs.source)) {
-      panel('home');
+      const selector = $('overlay-source');
+      selector.focus();
+      try { selector.showPicker(); }
+      catch { toast('Сначала выберите окно игры или монитор.'); }
       return;
     }
     send(button.dataset.overlayCmd);
   };
+
+  // Each slider previews locally. Only a committed change writes the configuration.
+  const targetId = () => $('edit-target').value;
+  const editFields = ['opacity','scale','dim'];
+  function syncEditor() {
+    const id = targetId(), style = styleOf(id), bar = id === 'toolbar';
+    $('widget-options').hidden = bar;
+    $('dim-options').hidden = $('bar-options').hidden = !bar;
+    $('edit-visible').checked = !style.hidden;
+    $('edit-locked').checked = style.locked;
+    $('edit-position').value = style.position;
+    for (const key of editFields) setValue($('edit-'+key),style[key]);
+    for (const btn of all('button[data-material]'))
+      btn.setAttribute('aria-pressed',String(btn.dataset.material === style.material));
+    for (const btn of all('[data-tone]'))
+      btn.setAttribute('aria-pressed',String(btn.dataset.tone === style.tone));
+    put($('overlay-reset-one'),bar ? 'Сбросить панель' : 'Сбросить виджет');
+    put($('edit-hint'),style.hidden && !bar ? 'Включите «Показывать», чтобы видеть изменения.' :
+      'Изменения сохраняются автоматически. Масштаб подстраивается под размер экрана.');
+  }
+  function editWidget(id) {
+    $('edit-target').value = id;
+    syncEditor();
+    editor.showModal();
+  }
+  $('overlay-style').onclick = () => editWidget('toolbar');
+  for (const button of all('[data-edit-widget]')) button.onclick = () => editWidget(button.dataset.editWidget);
+  $('edit-target').onchange = syncEditor;
+  $('edit-position').onchange = e => saveWidget(targetId(),{position:e.target.value});
+  $('edit-visible').onchange = e => saveWidget(targetId(),{hidden:!e.target.checked});
+  $('edit-locked').onchange = e => lockWidget(targetId(),e.target.checked);
+  for (const button of all('button[data-material]')) button.onclick = () => saveWidget(targetId(),{material:button.dataset.material});
+  for (const [id,[name,color]] of Object.entries(tones)) {
+    const button = el('button');
+    label(button,name);
+    button.dataset.tone = id;
+    if (color) button.style.setProperty('--swatch',color);
+    else button.append(icon('palette'));
+    button.onclick = () => saveWidget(targetId(),{tone:id});
+    $('edit-swatches').append(button);
+  }
+  for (const key of editFields) {
+    const slider = $('edit-'+key);
+    sliderEvents(slider);
+    slider.oninput = () => {
+      const id = targetId();
+      skin(id,{...styleOf(id),[key]:slider.valueAsNumber});
+      if (key === 'scale') arrangeOverlay();
+    };
+    slider.onchange = () => saveWidget(targetId(),{[key]:slider.valueAsNumber});
+  }
+  $('overlay-reset-one').onclick = () => save({overlayLayout:{...prefs.overlayLayout,[targetId()]:{}}});
+  $('overlay-reset').onclick = () => {
+    const original = prefs.overlayLayout || {};
+    save({overlayLayout:{}});
+    toast('Оформление и расположение восстановлены.', () => save({overlayLayout:original}));
+  };
+
+  // The overlay WebView owns its own copy of these pages. Reuse the controls
+  // and handlers so no widget action has to bring up the main window.
+  function openSheet(id) {
+    if (sheet.open) return;
+    sheetPage = id;
+    const page = $(id);
+    page.hidden = false;
+    $('sheet-content').append(page);
+    put($('sheet-title'),{quality:'Видео и повтор',gallery:'Галерея',audio:'Микшер и устройства'}[id]);
+    sheet.showModal();
+    sheet.scrollTop = 0;
+    send('refresh');
+    render(true);
+  }
+  sheet.onclose = () => {
+    if (sheetPage) {
+      $(sheetPage).hidden = true;
+      document.querySelector('main .content').append($(sheetPage));
+      sheetPage = '';
+    }
+  };
+  for (const button of all('[data-sheet]')) button.onclick = () => openSheet(button.dataset.sheet);
+  for (const dialog of [sheet,editor]) dialog.addEventListener('click', event => {
+    if (event.target !== dialog) return;
+    const box = dialog.getBoundingClientRect();
+    if (event.clientX < box.left || event.clientX > box.right || event.clientY < box.top || event.clientY > box.bottom)
+      dialog.close();
+  });
   channels.forEach(([,name,glyph],i) => {
-    const channel = el('div'), row = el('div','overlay-channel');
-    const desc = el('span'), gain = el('small'), level = el('div','level');
+    const channel = el('div','audio-strip'), row = el('div','overlay-channel');
+    const desc = el('label'), gain = el('output'), level = el('div','level');
+    const volume = el('input');
     row.id = 'overlay-channel-'+i;
+    volume.id = 'volume-overlay-'+i;
+    volume.type = 'range'; volume.min = '0'; volume.max = '150';
+    volume.setAttribute('aria-label', name + ', громкость общего микса');
+    sliderEvents(volume);
+    volume.onchange = () => {
+      const volumes = prefs.volumes.slice();
+      volumes[i] = volume.valueAsNumber;
+      save({volumes});
+    };
+    desc.htmlFor = volume.id;
+    gain.setAttribute('for',volume.id);
     level.id = 'overlay-peak-'+i;
     level.setAttribute('role','meter');
     level.setAttribute('aria-label',name+', уровень сигнала');
     level.setAttribute('aria-valuemin','0');
     level.setAttribute('aria-valuemax','100');
     level.append(el('span'));
-    row.append(icon(glyph),desc,gain);
+    row.append(icon(glyph),desc,volume,gain);
     channel.append(row,level);
     $('overlay-levels').append(channel);
   });
@@ -894,33 +1129,61 @@
       s.audio === 'game' && s.chat && (state.sources.find(src => src.pid === s.chat)?.name || 'Голосовой чат')
     ];
     names.forEach((name,i) => {
-      const row = $('overlay-channel-'+i), level = $('overlay-peak-'+i);
-      const text = name || ['Звук игры','Микрофон','Голосовой чат'][i];
+      const row = $('overlay-channel-'+i), level = $('overlay-peak-'+i), slider = $('volume-overlay-'+i);
+      const text = ['Звук игры','Микрофон','Чат'][i];
       row.classList.toggle('off',!name);
-      put(row.querySelector('span'),text);
-      row.title = text;
-      put(row.lastChild,name ? s.volumes[i]+'%' : 'Выкл.');
+      put(row.querySelector('label'),i === 0 && name ? name : text);
+      row.title = (name || text) + (!name ? ' · Выключен' : state.active ? ' · Измените настройки в микшере перед следующим захватом' : '');
+      slider.disabled = !name || state.active;
+      if (slider.dataset.sliding !== 'yes' && slider.value !== String(s.volumes[i])) slider.value = s.volumes[i];
+      if (slider.dataset.sliding !== 'yes') {
+        slider.style.setProperty('--value',(name ? slider.valueAsNumber / 1.5 : 0)+'%');
+        put(row.lastChild,name ? s.volumes[i]+'%' : 'Выкл.');
+      }
       const percent = name && state.active ? clamp(Math.round(state.peaks?.[i] || 0),0,100) : 0;
-      level.setAttribute('aria-valuenow',String(percent));
-      level.firstChild.style.clipPath = 'inset(0 '+(100-percent)+'% 0 0)';
+      const active = !!name && !!state.active;
+      row.classList.toggle('metered',active);
+      slider.hidden = active || !name;
+      level.hidden = !active;
+      if (active && level.getAttribute('aria-valuenow') !== String(percent)) {
+        level.setAttribute('aria-valuenow',String(percent));
+        level.firstChild.style.clipPath = 'inset(0 '+(100-percent)+'% 0 0)';
+      }
     });
   }
   function overlayClips() {
     const clips = (state.clips || []).slice(0,3);
-    const signature = JSON.stringify(clips);
+    const signature = JSON.stringify([clips,prefs.keys[0],clips.map(clip => previews.has(clip.id))]);
+    put($('total-clips'),state.clips?.length || '');
     if (signature === clipKey) return;
     clipKey = signature;
     const list = $('overlay-clips');
     list.replaceChildren();
-    if (!clips.length) list.append(el('p','','Здесь появятся сохранённые моменты и записи.'));
+    if (!clips.length) {
+      const empty = el('div','clips-empty');
+      empty.append(icon('film'),el('strong','','Клипов пока нет'));
+      const tip = el('p');
+      tip.append('Включите повтор и нажмите ',el('kbd','',prefs.keys[0]));
+      empty.append(tip);
+      list.append(empty);
+    }
     for (const clip of clips) {
       const button = el('button','overlay-clip'), details = el('span','details');
       const game = typeof clip.game === 'string' && clip.game ? clip.game.replace(/\.exe$/i,'') : clip.name;
       const info = [dateText(clip.date,readableDay),dateText(clip.date,readableTime)].filter(Boolean);
       details.append(el('span','',game),el('span','hint',info.join(' · ')));
-      button.append(icon('play'), details, el('time','',clip.duration > 0 ? seconds(clip.duration) : '—'));
+      const thumb = el('span','clip-thumb');
+      if (previews.has(clip.id)) {
+        const image = el('canvas');
+        image.width = 192; image.height = 108;
+        image.setAttribute('aria-hidden','true');
+        image.getContext('2d')?.drawImage(previews.get(clip.id),0,0);
+        thumb.append(image);
+      }
+      thumb.append(icon('play'));
+      button.append(thumb, details, el('time','',clip.duration > 0 ? seconds(clip.duration) : '—'));
       button.title = clip.name;
-      button.onclick = () => panel('gallery',clip.id);
+      button.onclick = () => openClip(clip);
       list.append(button);
     }
     arrangeOverlay();
@@ -929,10 +1192,15 @@
     const {recording,replay,paused,elapsed} = state;
     const src = state.sources.find(x => x.id === s.source);
     const source = $('overlay-source'), status = $('overlay-record-status');
-    const name = src?.name || (s.source ? 'Источник недоступен' : 'Выбрать окно игры');
-    put(source.querySelector('span'),name);
-    source.title = name + ' · Выбор источника';
-    draw(source.firstElementChild,src?.monitor ? 'screen' : 'window');
+    source.title = state.active ? 'Для смены источника остановите захват.' : src?.name || 'Выберите окно игры или монитор';
+    source.disabled = !!state.active;
+    if (source.value !== s.source) source.value = s.source;
+    draw($('overlay-source-icon'),src?.monitor ? 'screen' : 'window');
+    const monitor = isMonitor(s.source);
+    if ($('overlay-monitor').hidden === !!monitor) {
+      $('overlay-monitor').hidden = !monitor;
+      arrangeOverlay();
+    }
     put($('overlay-elapsed'),seconds(recording ? elapsed : 0,true));
     put(status,recording ? (paused ? 'Пауза' : 'Идёт запись') : 'Запись видео');
     status.dataset.state = recording ? (paused ? 'pause' : 'record') : 'idle';
@@ -945,11 +1213,14 @@
     draw(pause.firstElementChild,paused ? 'play' : 'pause');
     const toggle = overlayAction('replay');
     toggle.setAttribute('aria-pressed',String(!!replay));
-    toggle.title = replay ? 'Выключить повтор' : 'Включить повтор';
-    put($('overlay-buffer'),replay ? seconds(state.seconds)+' / '+seconds(Math.max(s.long,s.before)) : 'Выключен');
+    label(toggle,replay ? 'Выключить повтор' : 'Включить повтор');
+    const history = Math.max(s.long,s.before,1);
+    put($('overlay-buffer'),replay ? seconds(state.seconds)+' / '+seconds(history) : 'Выключен');
+    $('buffer-fill').style.width = (replay ? clamp(state.seconds/history*100,0,100) : 0)+'%';
     for (const [i,cmd] of keyActions.slice(0,5).entries()) {
       const button = overlayAction(cmd), key = prefs.keys[i];
-      const text = cmd === 'pause' && paused ? 'Продолжить' : actionNames[cmd];
+      const text = cmd === 'pause' && paused ? 'Продолжить' : i<2 ?
+        'Сохранить последние '+(cmd==='clip' ? s.before : s.long)+' с' : actionNames[cmd];
       label(button,text+' · '+key);
       const shortcut = button.querySelector('kbd');
       if (shortcut) {
@@ -959,22 +1230,47 @@
       if (i < 2) button.disabled = !replay || !state.seconds;
     }
   }
+  function overlayQuality(s) {
+    put($('overlay-quality'),s.height+'p'+s.fps);
+    put($('overlay-rate'),s.mbps);
+    put($('overlay-codec'),s.fastNvenc ? 'P2' : 'P4');
+    put($('overlay-memory'),state.memory ? size(state.memory) : '0 МБ');
+    put($('overlay-drops'),state.active ? state.drops || '0' : '—');
+    $('overlay-drops').classList.toggle('warning',!!state.active && !!state.drops);
+    put($('overlay-disk'),Number.isFinite(state.freeBytes) && state.freeBytes >= 0 ? gb(state.freeBytes)+' ГБ' : '—');
+  }
   function drawOverlay() {
     const s = state.active && state.runningSettings ? state.runningSettings : prefs;
     put($('overlay-clock'),readableTime.format(new Date()));
-    const signature = JSON.stringify([prefs.overlayLayout,prefs.theme,prefs.layout,prefs.keys]);
+    const signature = JSON.stringify([prefs.overlayLayout,prefs.theme,prefs.accent,prefs.layout,prefs.keys]);
     const changed = signature !== layoutKey;
     if (changed) {
       layoutKey = signature;
-      for (const id of widgets) {
-        widgetFor(id).hidden = layoutOf(id).hidden === true;
-        toggleFor(id).setAttribute('aria-pressed',String(!widgetFor(id).hidden));
-      }
+      for (const id of ['toolbar',...widgets]) skin(id,styleOf(id));
+      if (editor.open) syncEditor();
     }
     if (!widgetFor('capture').hidden) overlayCapture(s);
     if (!widgetFor('audio').hidden) overlayAudio(s);
     if (!widgetFor('clips').hidden) overlayClips();
+    if (!widgetFor('quality').hidden) overlayQuality(s);
     if (changed) arrangeOverlay();
+    if (sheet.open) {
+      const pending = state.active && state.runningSettings && sheetPage !== 'gallery';
+      $('sheet-pending').hidden = !pending;
+      if (pending) put($('sheet-pending'),sheetPage === 'audio' ?
+        'Изменения звука применятся при следующем запуске захвата. Записываемые сейчас дорожки останутся прежними.' :
+        'Изменения видео и повтора применятся при следующем запуске захвата.');
+      if (sheetPage === 'gallery') library();
+      if (sheetPage === 'quality') {
+        const estimated = bytesPerHour({...prefs,...recommended});
+        put($('preset-space'),'Около ' + gb(estimated) + ' ГБ/ч с выбранными дорожками');
+        space($('space-quality'),prefs,state.freeBytes);
+      }
+      if (sheetPage === 'audio') channels.forEach((_,i) => {
+        const value = state.active ? clamp(state.peaks?.[i] || 0,0,100) : 0;
+        $('peak'+i).firstChild.style.clipPath = 'inset(0 ' + (100-value) + '% 0 0)';
+      });
+    }
   }
   function setOverlay(open) {
     if (overlayOpen === open) return;
@@ -983,7 +1279,7 @@
     drag = null;
     onBackdrop = false;
     all('.widget.dragging').forEach(w => w.classList.remove('dragging'));
-    if (open) all('dialog[open]').forEach(dialog => dialog.close());
+    all('dialog[open]').forEach(dialog => dialog.close());
     document.documentElement.classList.toggle('overlay-active',open);
     document.body.classList.toggle('overlay-active',open);
     overlay.hidden = !open;
@@ -992,7 +1288,7 @@
   let fullKey = '';
   function render(force = false) {
     const {active,replay,recording,paused,runningSettings} = state;
-    const key = JSON.stringify([prefs,state.sources,state.mics]);
+    const key = JSON.stringify([prefs,state.sources,state.mics,active && runningSettings?.source]);
     if (force || key !== fullKey) {
       fullKey = key;
       devices();
@@ -1052,16 +1348,6 @@
       toast(next.message);
     }
     render();
-    if (!overlayOpen && panelTarget) {
-      const {id,clipId} = panelTarget;
-      panelTarget = null;
-      $(id === 'home' ? 'source' : 'heading').focus({preventScroll:true});
-      if (clipId) {
-        const clip = state.clips.find(x => x.id === clipId);
-        if (clip) openClip(clip);
-        else toast('Файл недоступен. Обновите галерею.');
-      }
-    }
   };
 })();
 

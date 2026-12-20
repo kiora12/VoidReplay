@@ -1,11 +1,13 @@
 use crate::{Packet, Track, US, log};
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use chrono::{DateTime, Local};
 use crossbeam_channel::{Receiver, Sender};
 use serde_json::{Value, json};
 use std::{
     ffi::{CString, c_char, c_void},
     fs,
+    io::Read,
+    os::windows::ffi::OsStrExt,
     os::windows::process::CommandExt,
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -34,8 +36,10 @@ impl Writer {
                 "Не удалось открыть файл. Проверьте папку и место на диске"
             );
             for t in tracks {
+                let size =
+                    i32::try_from(t.extra.len()).context("Слишком большой заголовок дорожки")?;
                 ensure!(
-                    vr_add(m.0, t.i, t.w, t.h, t.extra.as_ptr(), t.extra.len() as i32) >= 0,
+                    vr_add(m.0, t.i, t.w, t.h, t.extra.as_ptr(), size) >= 0,
                     "Ошибка настройки дорожки {}",
                     t.i
                 );
@@ -46,18 +50,9 @@ impl Writer {
     }
     fn put(&mut self, p: &Packet, t: i64) -> Result<()> {
         let bytes = &p.data.bytes;
+        let size = i32::try_from(bytes.len()).context("Пакет слишком велик для записи MP4")?;
         // SAFETY: Writer is thread local, owns the handle, and vr_write copies bytes synchronously.
-        let e = unsafe {
-            vr_write(
-                self.0,
-                p.i,
-                t,
-                p.d,
-                p.key as i32,
-                bytes.as_ptr(),
-                bytes.len() as i32,
-            )
-        };
+        let e = unsafe { vr_write(self.0, p.i, t, p.d, p.key as i32, bytes.as_ptr(), size) };
         ensure!(e >= 0, "Ошибка записи {e} · дорожка {} · {t} мкс", p.i);
         Ok(())
     }
@@ -114,23 +109,58 @@ fn tool(name: &str) -> Result<Command> {
     Ok(cmd)
 }
 fn run(cmd: &mut Command, timeout: u64) -> Result<Vec<u8>> {
+    // ffprobe JSON can exceed the pipe capacity. Drain it from the start
+    // while the caller remains available to enforce the process deadline.
+    const LIMIT: u64 = 2 * 1024 * 1024;
+    fn terminate(proc: &mut std::process::Child) {
+        let _ = proc.kill();
+        let _ = proc.wait();
+    }
     let mut proc = cmd.stdout(Stdio::piped()).spawn()?;
     let t = Instant::now();
-    loop {
-        if let Some(status) = proc.try_wait()? {
-            ensure!(
-                status.success(),
-                "Не удалось прочитать или обработать медиафайл"
-            );
-            return Ok(proc.wait_with_output()?.stdout);
+    let pipe = proc.stdout.take();
+    let reader =
+        thread::Builder::new()
+            .name("media-output".into())
+            .spawn(move || -> Result<Vec<u8>> {
+                let mut out = Vec::new();
+                pipe.context("Нет канала вывода медиаутилиты")?
+                    .take(LIMIT + 1)
+                    .read_to_end(&mut out)?;
+                ensure!(
+                    out.len() as u64 <= LIMIT,
+                    "Слишком большой ответ медиаутилиты"
+                );
+                Ok(out)
+            });
+    let reader = match reader {
+        Ok(handle) => handle,
+        Err(e) => {
+            terminate(&mut proc);
+            return Err(e.into());
         }
-        if t.elapsed().as_secs() > timeout {
-            let _ = proc.kill();
-            let _ = proc.wait();
-            bail!("Истекло время проверки файла")
+    };
+    let status: Result<_> = loop {
+        match proc.try_wait() {
+            Ok(Some(exit)) => break Ok(exit),
+            Err(e) => break Err(e.into()),
+            Ok(None) if t.elapsed() >= Duration::from_secs(timeout) => {
+                break Err(anyhow::anyhow!("Истекло время проверки файла"));
+            }
+            Ok(None) => thread::sleep(Duration::from_millis(25)),
         }
-        thread::sleep(Duration::from_millis(25));
+    };
+    if status.is_err() {
+        terminate(&mut proc);
     }
+    let out = reader
+        .join()
+        .map_err(|_| anyhow::anyhow!("Сбой чтения ответа медиаутилиты"))?;
+    ensure!(
+        status?.success(),
+        "Не удалось прочитать или обработать медиафайл"
+    );
+    out
 }
 fn check(path: &Path, streams: Option<usize>) -> Result<f64> {
     // Exports release their packets before reaching this point. Let only one
@@ -217,66 +247,76 @@ pub fn metadata(p: &Path) -> Value {
         Value::Null
     }
 }
-fn publish(path: &Path, marks: &[i64], game: &str, streams: Option<usize>) -> Result<String> {
-    let len = check(path, streams)?;
-    let p = path.with_file_name(
-        path.file_name()
-            .unwrap()
-            .to_string_lossy()
-            .replace(".partial.mp4", ".mp4"),
-    );
+fn move_new(src: &Path, dest: &Path) -> std::io::Result<()> {
     // MoveFileW never replaces an existing destination, including in an export race.
     unsafe extern "system" {
         fn MoveFileW(from: *const u16, to: *const u16) -> i32;
     }
+    let from: Vec<_> = src.as_os_str().encode_wide().chain([0]).collect();
+    let to: Vec<_> = dest.as_os_str().encode_wide().chain([0]).collect();
     // SAFETY: two owned NUL-terminated paths survive the call.
-    ensure!(
-        unsafe {
-            MoveFileW(
-                crate::native::wide(&path.to_string_lossy()).as_ptr(),
-                crate::native::wide(&p.to_string_lossy()).as_ptr(),
-            )
-        } != 0,
-        "Не удалось переименовать файл. Исходник сохранён"
-    );
+    if unsafe { MoveFileW(from.as_ptr(), to.as_ptr()) } == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+fn write_sidecar(video: &Path, meta: &Value) -> Result<()> {
+    struct Temp<'a>(Option<&'a Path>);
+    impl Drop for Temp<'_> {
+        fn drop(&mut self) {
+            if let Some(path) = self.0 {
+                let _ = fs::remove_file(path);
+            }
+        }
+    }
+    let temp = video.with_extension("json.tmp");
+    // Arm cleanup only after exclusive creation. A pre-existing file is never ours.
+    let file = fs::File::create_new(&temp)?;
+    let mut cleanup = Temp(Some(&temp));
+    {
+        // Close before cleanup, including on serialization/sync failure.
+        let mut file = file;
+        serde_json::to_writer_pretty(&mut file, meta)?;
+        file.sync_all()?;
+    }
+    move_new(&temp, &video.with_extension("json"))?;
+    cleanup.0 = None;
+    Ok(())
+}
+
+fn publish(
+    path: &Path,
+    marks: &[i64],
+    game: &str,
+    streams: Option<usize>,
+    saved: &str,
+) -> Result<String> {
+    let len = check(path, streams)?;
+    let name = path
+        .file_name()
+        .context("Нет имени файла")?
+        .to_string_lossy();
+    let stem = name
+        .strip_suffix(".partial.mp4")
+        .context("Ожидался временный MP4")?;
+    let filename = format!("{stem}.mp4");
+    let p = path.with_file_name(&filename);
+    move_new(path, &p).context("Не удалось переименовать файл. Исходник сохранён")?;
     let marks: Vec<f64> = marks
         .iter()
         .map(|t| (*t as f64 / US as f64).clamp(0.0, (len - 0.001).max(0.0)))
         .collect();
-    let meta = json!({"name":p.file_name().unwrap().to_string_lossy(),"duration":len,"marks":marks,"game":game,"date":Local::now().to_rfc3339()});
-    let temp = p.with_extension("json.tmp");
-    let side = (|| -> Result<()> {
-        use std::io::Write;
-        let mut f = fs::File::create_new(&temp)?;
-        f.write_all(&serde_json::to_vec_pretty(&meta)?)?;
-        f.sync_all()?;
-        drop(f);
-        // SAFETY: as for the MP4, refuse collisions with other metadata.
-        ensure!(
-            unsafe {
-                MoveFileW(
-                    crate::native::wide(&temp.to_string_lossy()).as_ptr(),
-                    crate::native::wide(&p.with_extension("json").to_string_lossy()).as_ptr(),
-                )
-            } != 0,
-            "JSON занят"
-        );
-        Ok(())
-    })();
-    log(&format!(
-        "OK {:.3}s {}",
-        len,
-        p.file_name().unwrap().to_string_lossy()
-    ));
-    Ok(format!(
-        "{} · {:.1} с",
-        if side.is_ok() {
-            "Видео сохранено"
-        } else {
-            "Видео сохранено без меток"
-        },
-        len
-    ))
+    let meta = json!({"name":filename,"duration":len,"marks":marks,"game":game,"date":Local::now().to_rfc3339()});
+    let info = if let Err(e) = write_sidecar(&p, &meta) {
+        log(&format!("Не удалось сохранить метки для {filename}: {e:#}"));
+        " без меток"
+    } else {
+        ""
+    };
+    log(&format!("OK {len:.3}s {filename}"));
+    let duration = format!("{len:.1}").replace('.', ",");
+    Ok(format!("{saved}{info} · {duration} с"))
 }
 pub struct Job {
     pub dir: PathBuf,
@@ -307,7 +347,13 @@ impl Job {
             w.put(&p, p.t - s)?;
         }
         w.close()?;
-        publish(&path, &marks, &self.game, Some(self.tracks.len()))
+        publish(
+            &path,
+            &marks,
+            &self.game,
+            Some(self.tracks.len()),
+            "Клип сохранён",
+        )
     }
     pub fn record(&self, rx: Receiver<Write>) -> Result<String> {
         const HEADROOM: u64 = 64 * 1024 * 1024;
@@ -326,7 +372,13 @@ impl Job {
                         && crate::native::free_space(&self.dir).is_some_and(|x| x < HEADROOM)
                     {
                         w.close()?;
-                        let ok = publish(&path, &marks, &self.game, Some(self.tracks.len()))?;
+                        let ok = publish(
+                            &path,
+                            &marks,
+                            &self.game,
+                            Some(self.tracks.len()),
+                            "Запись сохранена",
+                        )?;
                         return Ok(format!("Мало места · {ok}"));
                     }
                     w.put(&p, t)?
@@ -343,7 +395,13 @@ impl Job {
             finish,
             "Очередь записи переполнена. Частичный файл оставлен для восстановления"
         );
-        publish(&path, &marks, &self.game, Some(self.tracks.len()))
+        publish(
+            &path,
+            &marks,
+            &self.game,
+            Some(self.tracks.len()),
+            "Запись сохранена",
+        )
     }
 }
 pub enum Write {
@@ -356,7 +414,7 @@ pub type Results = Sender<Result<String>>;
 // A power cut can leave the final mdat ending inside a NAL unit. FFmpeg may
 // copy that damaged sample successfully. Expose only complete top-level boxes.
 fn readable_prefix(src: &Path) -> Result<Option<u64>> {
-    use std::io::{Read, Seek, SeekFrom};
+    use std::io::{Seek, SeekFrom};
     let mut f = fs::File::open(src)?;
     let n = f.metadata()?.len();
     let (mut pos, mut end, mut has_moof) = (0u64, 0u64, false);
@@ -467,7 +525,13 @@ pub fn remux(src: &Path, trim: Option<(f64, f64)>) -> Result<String> {
         .filter(|&t| t >= offset && trim.is_none_or(|(_, e)| t < e))
         .map(|t| ((t - offset) * US as f64).round() as i64)
         .collect();
-    publish(&dst, &marks, meta["game"].as_str().unwrap_or("VOID"), None)
+    publish(
+        &dst,
+        &marks,
+        meta["game"].as_str().unwrap_or("VOID"),
+        None,
+        "Видео сохранено",
+    )
 }
 pub fn gallery(dir: &Path) -> (Vec<Value>, Vec<PathBuf>, Vec<PathBuf>) {
     let mut paths = Vec::new();
@@ -506,6 +570,75 @@ pub fn gallery(dir: &Path) -> (Vec<Value>, Vec<PathBuf>, Vec<PathBuf>) {
 mod tests {
     use super::*;
     #[test]
+    fn mux_rejects_null_handles() {
+        use std::ptr::{null, null_mut};
+        // SAFETY: the C ABI explicitly rejects null handles and buffers without
+        // reading them. These calls do not transfer any valid handle or data.
+        unsafe {
+            assert!(vr_new(null(), 60, 0).is_null());
+            assert!(vr_add(null_mut(), 0, 1920, 1080, null(), 10) < 0);
+            assert!(vr_header(null_mut()) < 0);
+            assert!(vr_write(null_mut(), 0, 0, 16667, 1, null(), 4096) < 0);
+            assert!(vr_close(null_mut()) < 0);
+        }
+    }
+
+    #[test]
+    fn sidecar_rollback_preserves_prior_files() -> Result<()> {
+        let dir = std::env::temp_dir().join(format!(
+            "void-meta-{}-{}",
+            std::process::id(),
+            crate::native::now()
+        ));
+        fs::create_dir(&dir)?;
+        let video = dir.join("Клип с пробелами.mp4");
+        let side = video.with_extension("json");
+        let temp = video.with_extension("json.tmp");
+        write_sidecar(&video, &json!({"n":1}))?;
+        assert!(write_sidecar(&video, &json!({"n":2})).is_err());
+        assert_eq!(metadata(&video)["n"], 1);
+        assert!(!temp.exists());
+        fs::write(&temp, b"other")?;
+        assert!(write_sidecar(&video, &json!({"n":3})).is_err());
+        assert_eq!(fs::read(&temp)?, b"other");
+        fs::remove_file(temp)?;
+        fs::remove_file(side)?;
+        fs::remove_dir(dir)?;
+        Ok(())
+    }
+
+    #[test]
+    fn pipe_larger_than_windows_buffer() -> Result<()> {
+        use std::io::Write;
+        const MODE: &str = "VOID_TEST_CHILD_STDOUT";
+        const BYTES: usize = 256 * 1024;
+        // A second instance of this exact test acts as a standalone writer.
+        if let Ok(mode) = std::env::var(MODE) {
+            if mode == "slow" {
+                thread::sleep(Duration::from_secs(3));
+            } else {
+                std::io::stdout().write_all(&vec![b'@'; BYTES])?;
+            }
+            return Ok(());
+        }
+        let mut cmd = Command::new(std::env::current_exe()?);
+        cmd.creation_flags(0x0800_0000)
+            .args([
+                "--exact",
+                "storage::tests::pipe_larger_than_windows_buffer",
+                "--nocapture",
+            ])
+            .env(MODE, "write")
+            .stdin(Stdio::null())
+            .stderr(Stdio::null());
+        let bytes = run(&mut cmd, 10)?;
+        assert_eq!(bytes.iter().filter(|&&b| b == b'@').count(), BYTES);
+        let timeout = run(cmd.env(MODE, "slow"), 0).unwrap_err();
+        assert!(timeout.to_string().contains("Истекло время"));
+        Ok(())
+    }
+
+    #[test]
     fn reject_empty_recording() {
         assert!(check(Path::new("missing-test-nofile.mp4"), Some(2)).is_err());
     }
@@ -531,7 +664,7 @@ mod tests {
         assert_eq!(original, fs::read(&stem)?);
         let partial = dir.join("VOID_Original.partial.mp4");
         fs::copy(&copy, &partial)?;
-        assert!(publish(&partial, &[], "test", Some(3)).is_err());
+        assert!(publish(&partial, &[], "test", Some(3), "Видео сохранено").is_err());
         assert_eq!(original, fs::read(&stem)?);
         let damaged = dir.join("VOID_Damaged.partial.mp4");
         run(

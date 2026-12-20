@@ -7,6 +7,7 @@ use crossbeam_channel::{Receiver, Sender, bounded, select};
 use serde::Serialize;
 use std::{
     collections::VecDeque,
+    panic::{AssertUnwindSafe, catch_unwind},
     path::PathBuf,
     sync::{
         Arc,
@@ -22,10 +23,42 @@ const LIMIT: usize = 512 * 1024 * 1024;
 // Keep room for incoming packets between the 100 ms sweeps.
 const SWEEP_MARGIN: usize = 4_000_000;
 
-fn tail_reserve(mbps: i32, after: i64) -> usize {
-    // Two seconds for encoder lag, 2 Mbps for audio, 20% above nominal.
-    // A long tail at 80 Mbps legitimately needs more than half the budget.
-    (after as usize + 2) * (mbps as usize + 2) * 150_000
+fn encoder_reserve(mbps: i32) -> usize {
+    // Cover two seconds of in-flight packets and export overlap. This is a
+    // memory allowance only. The clip always ends at the original keystroke.
+    let rate = usize::try_from(mbps.clamp(5, 80)).unwrap_or(80);
+    2 * (rate + 2) * 150_000
+}
+
+const MAX_JOBS: usize = 4;
+const UPDATE_CAPACITY: usize = 64;
+
+struct JobGuard(Arc<AtomicUsize>);
+
+impl JobGuard {
+    fn new(jobs: Arc<AtomicUsize>) -> Self {
+        jobs.fetch_add(1, Ordering::AcqRel);
+        Self(jobs)
+    }
+}
+
+impl Drop for JobGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+fn publish_result(out: &Results, result: anyhow::Result<String>) {
+    if let Err(e) = out.send_timeout(result, Duration::from_secs(1)) {
+        match e.into_inner() {
+            Ok(text) => log(&text),
+            Err(error) => log(&format!("Ошибка сохранения · {error:#}")),
+        }
+    }
+}
+
+fn track_index(stream: i32) -> Option<usize> {
+    usize::try_from(stream).ok().filter(|&n| n < 5)
 }
 
 impl Budget {
@@ -78,7 +111,6 @@ pub struct Track {
 struct Request {
     s: i64,
     e: i64,
-    marks: Vec<i64>,
 }
 
 fn trim_history(
@@ -105,45 +137,33 @@ fn trim_history(
 }
 
 impl Request {
-    fn mark(
-        last: Option<&Request>,
-        ids: &VecDeque<i64>,
-        t: i64,
-        history: i64,
-        tail: i64,
-        long: bool,
-    ) -> Option<Self> {
-        let prev = last.filter(|r| t < r.e);
-        let mut end = prev.map_or(t + tail, |r| r.e.max(t + tail).min(r.s + 120 * US));
-        let base = ids
+    fn mark(ids: &VecDeque<i64>, t: i64, history: i64) -> Option<Self> {
+        if t < 0 || !(US..=90 * US).contains(&history) {
+            return None;
+        }
+        let start = ids
             .iter()
             .rev()
             .find(|&&k| k <= t - history)
             .copied()
             .or_else(|| ids.front().copied())?;
-        let mut start = match prev {
-            Some(r) if long => base.min(r.s),
-            Some(r) => r.s,
-            None => base,
-        };
-        if end > start + 120 * US {
-            start = ids
-                .iter()
-                .copied()
-                .find(|&k| k >= end - 120 * US && k <= t)
-                .or_else(|| ids.back().copied())?;
-            end = end.min(start + 120 * US);
-        }
-        if start > t || end < t || start >= end {
-            return None;
-        }
-        let mut marks = prev.map(|r| r.marks.clone()).unwrap_or_default();
-        marks.push(t);
-        Some(Self {
-            s: start,
-            e: end,
-            marks,
-        })
+        (start >= 0 && start < t && t - start <= 120 * US).then_some(Self { s: start, e: t })
+    }
+
+    fn packets(&self, ring: &VecDeque<Packet>, end: i64) -> Vec<Packet> {
+        let until = end.min(self.e);
+        ring.iter()
+            .filter(|p| p.t >= self.s && p.t < until)
+            // AAC is packetized in indivisible 1024-sample blocks. The MP4
+            // writer preserves that duration, so omit a block straddling
+            // the cut instead of exposing sound from after the hotkey.
+            .filter(|p| p.i == 0 || p.d <= until - p.t)
+            .cloned()
+            .map(|mut p| {
+                p.d = p.d.min(until - p.t);
+                p
+            })
+            .collect()
     }
 }
 #[derive(Default, Serialize, Clone)]
@@ -164,7 +184,7 @@ pub enum Update {
     Done,
 }
 pub struct Session {
-    pub tx: Sender<(String, i64)>,
+    tx: Option<Sender<(String, i64)>>,
     pub rx: Receiver<Update>,
     handle: Option<JoinHandle<()>>,
 }
@@ -177,24 +197,58 @@ impl Session {
         budget: Budget,
     ) -> Self {
         let (tx, cmd) = bounded(64);
-        let (send, rx) = crossbeam_channel::unbounded();
+        let (send, rx) = bounded(UPDATE_CAPACITY);
         let handle = thread::spawn(move || {
-            Controller::run(s, source, cmd, send.clone(), initial, out, budget);
-            let _ = send.send(Update::Done);
+            let result = catch_unwind(AssertUnwindSafe(|| {
+                Controller::run(s, source, cmd, send.clone(), initial, out, budget);
+            }));
+            if result.is_err() && send.len() < UPDATE_CAPACITY - 1 {
+                let _ = send.try_send(Update::Info(
+                    "Захват прерван из-за внутренней ошибки".into(),
+                ));
+            }
+            // The controller is the sole producer and always leaves the last
+            // slot free. Cleanup never needs a running UI to drain this queue.
+            let _ = send.try_send(Update::Done);
         });
         Self {
-            tx,
+            tx: Some(tx),
             rx,
             handle: Some(handle),
         }
     }
-    pub fn send(&self, c: &str, t: i64) {
-        let _ = self.tx.try_send((c.to_owned(), t));
+    pub fn send(&self, c: &str, t: i64) -> bool {
+        self.tx
+            .as_ref()
+            .is_some_and(|tx| tx.try_send((c.to_owned(), t)).is_ok())
     }
     pub fn stop(&mut self) {
-        let _ = self.tx.send(("stop".into(), now()));
+        // Dropping the sole command sender works even when the queue is full.
+        // Already accepted commands are dequeued before the disconnection.
+        self.tx = None;
         if let Some(h) = self.handle.take() {
             let _ = h.join();
+        }
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+#[derive(Default)]
+struct CaptureWorkers {
+    stop: Arc<AtomicBool>,
+    handles: Vec<JoinHandle<()>>,
+}
+
+impl Drop for CaptureWorkers {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        for handle in self.handles.drain(..) {
+            let _ = handle.join();
         }
     }
 }
@@ -225,7 +279,9 @@ impl Controller {
     fn note(&self, s: impl Into<String>) {
         let s = s.into();
         log(&s);
-        let _ = self.updates.send(Update::Info(s));
+        if self.updates.len() < UPDATE_CAPACITY - 1 {
+            let _ = self.updates.try_send(Update::Info(s));
+        }
     }
     fn job(&self) -> Job {
         Job {
@@ -247,20 +303,37 @@ impl Controller {
         };
         self.tracks.len() == expected
     }
-    fn start_writer(&mut self) {
+    fn start_writer(&mut self) -> bool {
         let (tx, rx) = bounded(768);
-        self.writer = Some(tx);
         let job = self.job();
         let out = self.out.clone();
-        thread::spawn(move || {
-            let _ = out.send(job.record(rx));
-        });
+        if let Err(e) = thread::Builder::new()
+            .name("VOID record".into())
+            .spawn(move || {
+                let result = catch_unwind(AssertUnwindSafe(|| job.record(rx)))
+                    .unwrap_or_else(|_| Err(anyhow::anyhow!("Ошибка потока записи")));
+                publish_result(&out, result);
+            })
+        {
+            self.close_writer();
+            self.note(format!("Не удалось запустить запись · {e}"));
+            return false;
+        }
+        self.writer = Some(tx);
+        true
     }
     fn close_writer(&mut self) {
         self.cut = None;
         self.pending_audio.clear();
         if let Some(tx) = self.writer.take() {
-            let _ = tx.send_timeout(Write::Finish, Duration::from_secs(2));
+            if tx
+                .send_timeout(Write::Finish, Duration::from_secs(2))
+                .is_ok()
+            {
+                self.note("Запись выключена");
+            } else {
+                self.note("Запись прервана. Проверьте незавершённые файлы");
+            }
         }
         self.running_from = None;
         self.status.recording = false;
@@ -274,12 +347,13 @@ impl Controller {
         {
             return;
         }
+        let starting = self.writer.is_none();
         if self.running_from.is_none() {
             if !p.idr() || !self.ready() {
                 return;
             }
-            if self.writer.is_none() {
-                self.start_writer()
+            if starting && !self.start_writer() {
+                return;
             }
             self.rec_start = p.t;
             self.running_from = Some(p.t - self.written);
@@ -298,10 +372,19 @@ impl Controller {
             self.note("Запись остановлена. Диск не успевает или файл недоступен");
             return;
         }
+        if starting {
+            self.note("Запись включена");
+        }
         self.written = self.written.max(t + p.d);
     }
     fn push(&mut self, p: Packet) {
-        self.last[p.i as usize] = p.t + p.d;
+        let Some(stream) = track_index(p.i) else {
+            return;
+        };
+        let Some(end) = p.t.checked_add(p.d) else {
+            return;
+        };
+        self.last[stream] = end;
         // Never allow a stalled video source to create a long audio-only tail.
         // Normally AAC already trails video. If a render stalls, retain bounded
         // references and release audio only up to the latest video sample.
@@ -336,7 +419,7 @@ impl Controller {
     }
     fn finish_cut(&mut self, now: i64) {
         if let Some((t, pause)) = self.cut {
-            if self.tracks.iter().any(|s| self.last[s.i as usize] < t) && now < t + US {
+            if !self.streams_ready(t) && now.saturating_sub(t) < US {
                 return;
             }
             self.cut = None;
@@ -350,6 +433,11 @@ impl Controller {
             }
         }
     }
+    fn streams_ready(&self, t: i64) -> bool {
+        self.tracks
+            .iter()
+            .all(|s| track_index(s.i).is_some_and(|i| self.last[i] >= t))
+    }
     fn sweep(&mut self) {
         let cutoff = if self.status.replay {
             self.last[0] - (self.cfg.before.max(self.cfg.long) + 1) * US
@@ -362,7 +450,7 @@ impl Controller {
             &self.requests,
             &self.budget,
             cutoff,
-            tail_reserve(self.cfg.mbps, self.cfg.after),
+            encoder_reserve(self.cfg.mbps),
         );
         if !self.status.replay && self.requests.is_empty() {
             self.ring.clear();
@@ -384,76 +472,60 @@ impl Controller {
             return;
         }
         let before = if long { self.cfg.long } else { self.cfg.before };
-        let tail = self.cfg.after;
-        let reserve = tail_reserve(self.cfg.mbps, tail);
+        let reserve = encoder_reserve(self.cfg.mbps);
         if self.budget.used() + reserve > LIMIT {
             // A burst can arrive between ticks. Reclaim unpinned GOPs before
             // selecting the start IDR, never after accepting a request.
             self.sweep();
         }
-        let last = self.requests.back();
-        let merge = last.is_some_and(|r| t < r.e);
-        if self.last[0] + 2 * US < t || !self.ready() {
+        if self.last[0].saturating_add(2 * US) < t || !self.ready() {
             self.note("Буфер ещё не готов или окно свёрнуто");
             return;
         }
-        let Some(r) = Request::mark(last, &self.ids, t, before * US, tail * US, long) else {
+        let Some(r) = Request::mark(&self.ids, t, before * US) else {
             self.note("Буфер ещё не готов");
             return;
         };
-        if self.budget.used() + reserve > LIMIT
-            || (!merge && self.jobs.load(Ordering::Acquire) + self.requests.len() >= 4)
-        {
+        if self.jobs.load(Ordering::Acquire) + self.requests.len() >= MAX_JOBS {
+            self.note("Сохраняются четыре клипа. Подождите завершения");
+            return;
+        }
+        if self.budget.used() + reserve > LIMIT {
             self.note("Недостаточно места в буфере для нового запроса");
             return;
         }
-        let short = if t - r.s + 100_000 < before * US {
-            format!(" · история {} с", (t - r.s) / US)
-        } else {
-            String::new()
-        };
-        let wait = (r.e - t + US - 1) / US;
-        if merge {
-            self.requests.pop_back();
-        }
+        // Never merge requests. Flush packets already in the encoders up to
+        // this keystroke (including WASAPI's 100 ms holdback), and no further.
         self.requests.push_back(r);
-        if wait == 0 {
-            self.note(format!("Сохраняю клип{short}"))
-        } else {
-            self.note(format!("Момент отмечен · ещё {wait} с{short}"))
-        }
+        self.export(false, now());
     }
     fn export(&mut self, force: bool, t: i64) {
-        let limit = self
-            .tracks
-            .iter()
-            .map(|x| self.last[x.i as usize])
-            .min()
-            .unwrap_or_default();
         while self
             .requests
             .front()
-            .is_some_and(|r| force || r.e <= limit || t > r.e + 3 * US)
+            .is_some_and(|r| force || self.streams_ready(r.e) || t.saturating_sub(r.e) > US)
         {
             let r = self.requests.pop_front().unwrap();
             let end = r.e.min(self.last[0]);
-            let mut list = self
-                .ring
-                .iter()
-                .filter(|p| p.t >= r.s && p.t < end && p.t + p.d <= r.s + 120 * US)
-                .cloned()
-                .collect::<Vec<_>>();
-            let marks = r.marks.into_iter().map(|t| t - r.s).collect();
+            let mut list = r.packets(&self.ring, end);
+            let marks = vec![end - r.s];
             let job = self.job();
             let out = self.out.clone();
-            let jobs = self.jobs.clone();
-            jobs.fetch_add(1, Ordering::AcqRel);
-            thread::spawn(move || {
-                list.sort_by_key(|p| (p.t, p.i));
-                let result = job.clip(list, r.s, marks);
-                jobs.fetch_sub(1, Ordering::AcqRel);
-                let _ = out.send(result);
-            });
+            let guard = JobGuard::new(self.jobs.clone());
+            if let Err(e) = thread::Builder::new()
+                .name("VOID clip".into())
+                .spawn(move || {
+                    let result = catch_unwind(AssertUnwindSafe(|| {
+                        list.sort_by_key(|p| (p.t, p.i));
+                        job.clip(list, r.s, marks)
+                    }))
+                    .unwrap_or_else(|_| Err(anyhow::anyhow!("Ошибка потока сохранения клипа")));
+                    drop(guard);
+                    publish_result(&out, result);
+                })
+            {
+                self.note(format!("Не удалось запустить сохранение клипа · {e}"));
+            }
         }
     }
     fn act(&mut self, c: &str, t: i64) -> bool {
@@ -476,19 +548,15 @@ impl Controller {
                     if self.writer.is_none() {
                         self.close_writer();
                         self.note("Запись отменена до первого ключевого кадра");
+                    } else if self.status.paused {
+                        self.close_writer()
                     } else {
-                        if self.status.paused {
-                            self.close_writer()
-                        } else {
-                            self.cut = Some((t, false));
-                        }
-                        self.note("Завершаю запись")
+                        self.cut = Some((t, false));
                     }
                 } else {
                     self.rec_start = t;
                     self.written = 0;
                     self.status.recording = true;
-                    self.note("Запись включена")
                 }
             }
             "pause" if self.status.recording => {
@@ -502,8 +570,11 @@ impl Controller {
             }
             "mark" if self.status.recording && !self.status.paused => {
                 if let Some(w) = &self.writer {
-                    let _ = w.try_send(Write::Mark(self.written));
-                    self.note("Метка добавлена")
+                    if w.try_send(Write::Mark(self.written)).is_ok() {
+                        self.note("Метка добавлена")
+                    } else {
+                        self.note("Не удалось поставить метку")
+                    }
                 }
             }
             "stop" => return true,
@@ -520,9 +591,10 @@ impl Controller {
         out: Results,
         budget: Budget,
     ) {
-        let stop = Arc::new(AtomicBool::new(false));
+        // Declare the worker guard before rx so a panic disconnects every
+        // worker's send path before Drop asks them to stop and joins them.
+        let mut workers = CaptureWorkers::default();
         let (tx, rx) = bounded(1024);
-        let mut threads = vec![];
         let mut c = Self {
             cfg: s.clone(),
             game: if source.exe.is_empty() {
@@ -556,34 +628,50 @@ impl Controller {
             if audio && s.audio == "off" {
                 continue;
             }
-            threads.push(native::spawn(
+            workers.handles.push(native::spawn(
                 source.clone(),
                 s.clone(),
                 audio,
                 tx.clone(),
-                stop.clone(),
+                workers.stop.clone(),
                 budget.clone(),
             ));
         }
         drop(tx);
-        let mut ends = threads.len();
         let mut stopping = false;
+        let mut draining = false;
+        let mut commands = cmd;
         let timer = crossbeam_channel::tick(Duration::from_millis(100));
-        while ends > 0 {
+        loop {
             select! {
-                recv(cmd)->a=>if !stopping{
-                    if let Ok((k,t))=a{stopping=c.act(&k,t)}else{stopping=true}
+                recv(commands)->a=>{
+                    stopping = match a {
+                        Ok((k,t)) => c.act(&k,t),
+                        Err(_) => true,
+                    };
                 },
                 recv(rx)->a=>match a{
-                    Ok(Msg::Track(tr))=>{c.tracks.push(tr);c.tracks.sort_by_key(|x|x.i);}
-                    Ok(Msg::Packet(p))=>c.push(p),
+                    Ok(Msg::Track(tr))=>{
+                        if track_index(tr.i).is_none() || c.tracks.iter().any(|s| s.i == tr.i) {
+                            c.note("Ошибка номера дорожки");
+                            stopping = true;
+                        } else {
+                            c.tracks.push(tr);
+                            c.tracks.sort_by_key(|x|x.i);
+                        }
+                    }
+                    Ok(Msg::Packet(p))=>{
+                        c.push(p);
+                        if !c.requests.is_empty() {
+                            c.export(false,now());
+                        }
+                    },
                     Ok(Msg::Event(k,v,text))=>match k{
                         -1|1=>{c.note(text);stopping=true;}
-                        2=>c.status.drops+=v,
+                        2=>c.status.drops=c.status.drops.saturating_add(v.max(0)),
                         3..=5=>c.status.peaks[k as usize-3]=v,
                         _=>log(&text)
                     },
-                    Ok(Msg::End)=>{ends-=1;stopping=true}
                     Err(_)=>break,
                 },
                 recv(timer)->_=>{
@@ -595,18 +683,20 @@ impl Controller {
                         c.note("Окно не отдаёт кадры. Захват остановлен");stopping=true;
                     }
                     if !c.status.recording&&!c.status.replay{stopping=true}
-                    let _=c.updates.send(Update::State(c.status.clone()));
+                    if c.updates.len() < 4 {
+                        let _ = c.updates.try_send(Update::State(c.status.clone()));
+                    }
                 }
             }
-            if stopping {
-                stop.store(true, Ordering::Release)
+            if !draining && (stopping || workers.stop.load(Ordering::Acquire)) {
+                workers.stop.store(true, Ordering::Release);
+                commands = crossbeam_channel::never();
+                draining = true;
             }
         }
         c.export(true, now());
         c.close_writer();
-        for t in threads {
-            let _ = t.join();
-        }
+        drop(workers);
     }
 }
 
@@ -616,51 +706,98 @@ mod tests {
     fn ids() -> VecDeque<i64> {
         (0..=100).map(|t| t * US).collect()
     }
-    fn mark(r: Option<&Request>, t: i64, history: i64) -> Request {
-        Request::mark(r, &ids(), t * US, history * US, 5 * US, history > 30).unwrap()
+    #[test]
+    fn repeat_keystrokes_are_independent() {
+        let ids = ids();
+        let first = Request::mark(&ids, 100 * US, 30 * US).unwrap();
+        let second = Request::mark(&ids, 101 * US, 30 * US).unwrap();
+        let long = Request::mark(&ids, 102 * US, 90 * US).unwrap();
+        assert_eq!((first.s, first.e), (70 * US, 100 * US));
+        assert_eq!((second.s, second.e), (71 * US, 101 * US));
+        assert_eq!((long.s, long.e), (12 * US, 102 * US));
+        assert_eq!(first.e, 100 * US);
     }
     #[test]
-    fn chain() {
-        let a = mark(None, 100, 30);
-        let b = mark(Some(&a), 103, 30);
-        let c = mark(Some(&b), 107, 30);
-        assert_eq!((c.s, c.e), (70 * US, 112 * US));
-        assert_eq!(c.marks.len(), 3);
-        assert_eq!(mark(Some(&a), 105, 30).s, 75 * US);
+    fn packet_cut_stops_at_the_hotkey() {
+        let budget = Budget::default();
+        let (ids, packets) = history(&budget);
+        let t = 2 * US + US / 2;
+        let r = Request::mark(&ids, t, US).unwrap();
+        let sent = r.packets(&packets, 5 * US);
+        assert_eq!(sent.len(), 2);
+        assert_eq!(sent[0].t, US);
+        assert_eq!(sent[1].t + sent[1].d, t);
+        assert_eq!(packets[2].d, US);
+        assert_eq!(r.packets(&packets, 2 * US).len(), 1);
+        let mut audio = packets[2].clone();
+        audio.i = 1;
+        let clipped = r.packets(&VecDeque::from([audio]), t);
+        assert!(clipped.is_empty());
     }
     #[test]
-    fn extended() {
-        let b = mark(Some(&mark(None, 100, 30)), 103, 90);
-        assert_eq!((b.s, b.e), (13 * US, 108 * US));
+    fn incomplete_history_and_invalid_times() {
+        let r = Request::mark(&VecDeque::from([88 * US]), 100 * US, 90 * US).unwrap();
+        assert_eq!(r.e - r.s, 12 * US);
+        assert!(Request::mark(&VecDeque::new(), US, 30 * US).is_none());
+        assert!(Request::mark(&ids(), 0, 30 * US).is_none());
+        assert!(Request::mark(&ids(), -1, 30 * US).is_none());
+        assert!(Request::mark(&ids(), US, i64::MAX).is_none());
     }
     #[test]
-    fn cap_and_zero() {
-        let a = Request {
-            s: 69400000,
-            e: 189 * US,
-            marks: vec![100 * US],
-        };
-        assert_eq!(mark(Some(&a), 188, 30).e, 189400000);
-        assert_eq!(
-            Request::mark(None, &ids(), 100 * US, 30 * US, 0, false)
-                .unwrap()
-                .e,
-            100 * US
-        );
-        assert!(Request::mark(None, &VecDeque::new(), US, 30 * US, 0, false).is_none());
+    fn invalid_track_indices_are_rejected() {
+        assert_eq!(track_index(-1), None);
+        assert_eq!(track_index(i32::MAX), None);
+        assert_eq!(track_index(4), Some(4));
+        assert_eq!(track_index(5), None);
     }
     #[test]
-    fn incomplete() {
-        let r = Request::mark(
-            None,
-            &VecDeque::from([88 * US]),
-            100 * US,
-            90 * US,
-            5 * US,
-            true,
-        )
-        .unwrap();
-        assert_eq!(r.e - r.s, 17 * US);
+    fn job_counter_survives_unwind() {
+        let jobs = Arc::new(AtomicUsize::new(0));
+        let result = catch_unwind(|| {
+            let _slot = JobGuard::new(jobs.clone());
+            assert_eq!(jobs.load(Ordering::Acquire), 1);
+            panic!("simulated export failure");
+        });
+        assert!(result.is_err());
+        assert_eq!(jobs.load(Ordering::Acquire), 0);
+    }
+    #[test]
+    fn session_drop_joins_with_both_channels_full() {
+        let (tx, cmd) = bounded(1);
+        let (send, rx) = bounded(1);
+        tx.try_send(("clip".to_owned(), 42)).unwrap();
+        assert!(send.try_send(Update::Done).is_ok());
+        let joined = Arc::new(AtomicBool::new(false));
+        let flag = joined.clone();
+        let handle = thread::spawn(move || {
+            assert_eq!(cmd.recv().unwrap().1, 42);
+            assert!(cmd.recv().is_err());
+            flag.store(true, Ordering::Release);
+        });
+        drop(Session {
+            tx: Some(tx),
+            rx,
+            handle: Some(handle),
+        });
+        assert!(joined.load(Ordering::Acquire));
+    }
+    #[test]
+    fn capture_guard_joins_workers_on_unwind() {
+        let finished = Arc::new(AtomicBool::new(false));
+        let flag = finished.clone();
+        let res = catch_unwind(move || {
+            let mut workers = CaptureWorkers::default();
+            let stop = workers.stop.clone();
+            workers.handles.push(thread::spawn(move || {
+                while !stop.load(Ordering::Acquire) {
+                    thread::yield_now();
+                }
+                flag.store(true, Ordering::Release);
+            }));
+            panic!("simulated controller failure");
+        });
+        assert!(res.is_err());
+        assert!(finished.load(Ordering::Acquire));
     }
     fn history(budget: &Budget) -> (VecDeque<i64>, VecDeque<Packet>) {
         let ids = VecDeque::from([0, US, 2 * US, 3 * US]);
@@ -678,8 +815,8 @@ mod tests {
     }
     #[test]
     fn sweep_and_admission_agree() {
-        for (rate, tail, expected) in [(25, 5, 28_350_000), (80, 30, 393_600_000)] {
-            let reserve = tail_reserve(rate, tail);
+        for (rate, expected) in [(25, 8_100_000), (80, 24_600_000), (-1, 2_100_000)] {
+            let reserve = encoder_reserve(rate);
             assert_eq!(reserve, expected);
             let budget = Budget::default();
             // Simulate other holders without allocating hundreds of MiB.
@@ -691,21 +828,21 @@ mod tests {
             assert_eq!(ids.front(), Some(&(2 * US)));
             assert_eq!(ring.len(), 2);
             assert_eq!(budget.used() + reserve + SWEEP_MARGIN, LIMIT);
-            let req = Request::mark(None, &ids, 3 * US, 30 * US, tail * US, false).unwrap();
+            let req = Request::mark(&ids, 3 * US, 30 * US).unwrap();
             assert_eq!(req.s, 2 * US);
-            assert_eq!(req.e, (3 + tail) * US);
+            assert_eq!(req.e, 3 * US);
         }
     }
     #[test]
     fn pending_clips_pin_the_earliest_idr() {
-        let reserve = tail_reserve(80, 30);
+        let reserve = encoder_reserve(80);
         let budget = Budget::default();
         budget.0.store(LIMIT - reserve, Ordering::Relaxed);
         let (mut ids, mut ring) = history(&budget);
         let exporting = ring[0].clone();
         let mut pending = VecDeque::from([
-            Request::mark(None, &ids, 2 * US, US, 0, false).unwrap(),
-            Request::mark(None, &ids, 3 * US, US, 0, false).unwrap(),
+            Request::mark(&ids, 2 * US, US).unwrap(),
+            Request::mark(&ids, 3 * US, US).unwrap(),
         ]);
         trim_history(&mut ids, &mut ring, &pending, &budget, i64::MAX, reserve);
         assert_eq!(ids.front(), Some(&US));

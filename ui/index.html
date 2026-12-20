@@ -100,7 +100,7 @@
           <div>
             <h2>1080p60 · RTX 2060 Super</h2>
             <span class="hint">NVENC P4 · 20 Мбит/с · AAC 320 / 128 / 192 кбит/с</span>
-            <span class="hint">Повтор 30 или 90 с до события и ещё 5 с после</span>
+            <span class="hint">Клипы за последние 30 или 90 секунд</span>
             <span class="hint" id="preset-space">Около 9,1 ГБ/ч с одной стереодорожкой</span>
           </div>
           <button class="accent" id="apply-profile">Применить профиль</button>
@@ -115,10 +115,10 @@
         </div>
         <h2>Мгновенный повтор</h2>
         <div class="card stack">
-          <div class="row"><label for="before">До события</label><div class="slider"><input type="range" min="1" max="90" id="before" data-pref="before"><output for="before"></output></div></div>
-          <div class="row"><label for="long">Длинный повтор</label><div class="slider"><input type="range" min="1" max="90" id="long" data-pref="long"><output for="long"></output></div></div>
-          <div class="row"><label for="after">После события</label><div class="slider"><input type="range" min="0" max="30" id="after" data-pref="after"><output for="after"></output></div></div>
+          <div class="row"><label for="before">Длительность клипа</label><div class="slider"><input type="range" min="1" max="90" id="before" data-pref="before"><output for="before"></output></div></div>
+          <div class="row"><label for="long">Длинный клип</label><div class="slider"><input type="range" min="1" max="90" id="long" data-pref="long"><output for="long"></output></div></div>
         </div>
+        <p class="hint">Одно нажатие сохраняет один клип. Если в буфере меньше времени, сохранится доступный фрагмент.</p>
         <h2>Папка записей</h2>
         <div class="card row"><div><span id="dir"></span><span class="hint" id="space-quality"></span></div><button data-cmd="folder"><i data-icon="folder"></i>Изменить</button></div>
       </section>
@@ -185,28 +185,39 @@
         VOID
       </div>
       <span class="divider"></span>
-      <button class="icon" data-widget-toggle="capture" aria-controls="widget-capture" title="Захват" aria-label="Захват"><i data-icon="record"></i></button>
+      <button class="icon" data-widget-toggle="capture" aria-controls="widget-capture" title="Захват" aria-label="Захват"><i data-icon="camera"></i></button>
       <button class="icon" data-widget-toggle="audio" aria-controls="widget-audio" title="Звук" aria-label="Звук"><i data-icon="wave"></i></button>
-      <button class="icon" data-widget-toggle="clips" aria-controls="widget-clips" title="Последние клипы" aria-label="Последние клипы"><i data-icon="gallery"></i></button>
+      <button class="icon" data-widget-toggle="clips" aria-controls="widget-clips" title="Клипы" aria-label="Клипы"><i data-icon="film"></i></button>
+      <button class="icon" data-widget-toggle="quality" aria-controls="widget-quality" title="Параметры" aria-label="Параметры"><i data-icon="activity"></i></button>
       <span class="divider"></span>
       <time id="overlay-clock" aria-label="Местное время"></time>
       <span class="divider"></span>
-      <button class="icon" id="overlay-reset" title="Восстановить раскладку" aria-label="Восстановить раскладку"><i data-icon="refresh"></i></button>
-      <button class="icon" id="overlay-settings" data-panel="quality" title="Настройки VOID" aria-label="Настройки VOID"><i data-icon="settings"></i></button>
+      <button class="icon" id="overlay-style" title="Настроить оверлей" aria-label="Настроить оверлей" aria-haspopup="dialog"><i data-icon="palette"></i></button>
+      <button class="icon" id="overlay-settings" title="Открыть панель VOID" aria-label="Открыть панель VOID"><i data-icon="external"></i></button>
       <button class="icon" id="overlay-close" title="Закрыть оверлей · Esc" aria-label="Закрыть оверлей"><i data-icon="close"></i></button>
     </div>
     <section id="widget-capture" class="floating-panel widget" aria-labelledby="widget-title-capture">
       <div class="widget-head">
-        <button data-drag="capture" aria-label="Переместить виджет захвата стрелками" title="Перетащите или двигайте стрелками">
-          <i data-icon="record"></i><span id="widget-title-capture">Захват</span><i data-icon="grip"></i>
+        <button data-drag="capture" aria-label="Переместить виджет «Захват» стрелками" title="Перетащите или двигайте стрелками">
+          <i data-icon="camera"></i><span id="widget-title-capture">Захват</span><i data-icon="grip"></i>
         </button>
-        <button class="icon" data-dismiss="capture" title="Скрыть захват" aria-label="Скрыть захват"><i data-icon="close"></i></button>
+        <button class="icon" data-edit-widget="capture" title="Настроить виджет" aria-label="Настроить виджет «Захват»" aria-haspopup="dialog"><i data-icon="tune"></i></button>
+        <button class="icon" data-pin="capture" aria-pressed="false" title="Закрепить положение" aria-label="Закрепить положение"><i data-icon="pin"></i></button>
+        <button class="icon" data-dismiss="capture" title="Скрыть виджет" aria-label="Скрыть виджет «Захват»"><i data-icon="close"></i></button>
       </div>
       <div class="widget-body">
-        <button id="overlay-source" data-panel="home"><i data-icon="window"></i><span></span><i data-icon="right"></i></button>
+        <div class="origin-row">
+          <div class="origin-picker">
+            <i id="overlay-source-icon" data-icon="window"></i>
+            <select id="overlay-source" data-pref="source" aria-label="Источник захвата"><option value="">Выберите окно игры</option></select>
+            <i data-icon="down"></i>
+          </div>
+          <button class="icon" data-cmd="refresh" title="Обновить список окон" aria-label="Обновить список окон"><i data-icon="refresh"></i></button>
+        </div>
+        <div id="overlay-monitor" class="widget-hint" hidden>В запись попадут все окна на мониторе.</div>
         <div class="widget-line">
           <span id="overlay-record-status"></span>
-          <span id="overlay-elapsed" class="timer"></span>
+          <time id="overlay-elapsed" class="timer"></time>
         </div>
         <div class="widget-actions">
           <button data-overlay-cmd="record"><i data-icon="record"></i><span></span><kbd></kbd></button>
@@ -214,40 +225,110 @@
           <button class="icon" data-overlay-cmd="mark"><i data-icon="flag"></i></button>
         </div>
         <div class="widget-line buffer-line">
-          <button id="overlay-replay" data-overlay-cmd="replay" aria-label="Мгновенный повтор" aria-pressed="false"><i data-icon="power"></i>Повтор</button>
+          <button id="overlay-replay" data-overlay-cmd="replay" aria-pressed="false"><i data-icon="replay"></i>Повтор<span class="mini-switch"></span></button>
           <span id="overlay-buffer"></span>
         </div>
-        <div class="widget-actions">
-          <button class="accent" data-overlay-cmd="clip"><span>Сохранить</span><kbd></kbd></button>
+        <div class="buffer-meter" aria-hidden="true"><div id="buffer-fill"></div></div>
+        <div class="widget-actions clip-actions">
+          <button class="accent" data-overlay-cmd="clip"><span>Клип</span><kbd></kbd></button>
           <button data-overlay-cmd="long"><span>Длинный</span><kbd></kbd></button>
         </div>
       </div>
     </section>
     <section id="widget-audio" class="floating-panel widget" aria-labelledby="widget-title-audio">
       <div class="widget-head">
-        <button data-drag="audio" aria-label="Переместить виджет звука стрелками" title="Перетащите или двигайте стрелками">
+        <button data-drag="audio" aria-label="Переместить виджет «Звук» стрелками" title="Перетащите или двигайте стрелками">
           <i data-icon="wave"></i><span id="widget-title-audio">Звук</span><i data-icon="grip"></i>
         </button>
-        <button class="icon" data-dismiss="audio" title="Скрыть звук" aria-label="Скрыть звук"><i data-icon="close"></i></button>
+        <button class="icon" data-edit-widget="audio" title="Настроить виджет" aria-label="Настроить виджет «Звук»" aria-haspopup="dialog"><i data-icon="tune"></i></button>
+        <button class="icon" data-pin="audio" aria-pressed="false" title="Закрепить положение" aria-label="Закрепить положение"><i data-icon="pin"></i></button>
+        <button class="icon" data-dismiss="audio" title="Скрыть виджет" aria-label="Скрыть виджет «Звук»"><i data-icon="close"></i></button>
       </div>
       <div class="widget-body">
         <div id="overlay-levels"></div>
-        <button class="widget-link" data-panel="audio">Открыть микшер<i data-icon="right"></i></button>
+        <button class="widget-link" data-sheet="audio"><i data-icon="mix"></i>Микшер и устройства<i data-icon="right"></i></button>
       </div>
     </section>
     <section id="widget-clips" class="floating-panel widget" aria-labelledby="widget-title-clips">
       <div class="widget-head">
-        <button data-drag="clips" aria-label="Переместить виджет клипов стрелками" title="Перетащите или двигайте стрелками">
-          <i data-icon="gallery"></i><span id="widget-title-clips">Последние клипы</span><i data-icon="grip"></i>
+        <button data-drag="clips" aria-label="Переместить виджет «Клипы» стрелками" title="Перетащите или двигайте стрелками">
+          <i data-icon="film"></i><span id="widget-title-clips">Клипы</span><i data-icon="grip"></i>
         </button>
-        <button class="icon" data-dismiss="clips" title="Скрыть клипы" aria-label="Скрыть клипы"><i data-icon="close"></i></button>
+        <button class="icon" data-edit-widget="clips" title="Настроить виджет" aria-label="Настроить виджет «Клипы»" aria-haspopup="dialog"><i data-icon="tune"></i></button>
+        <button class="icon" data-pin="clips" aria-pressed="false" title="Закрепить положение" aria-label="Закрепить положение"><i data-icon="pin"></i></button>
+        <button class="icon" data-dismiss="clips" title="Скрыть виджет" aria-label="Скрыть виджет «Клипы»"><i data-icon="close"></i></button>
       </div>
       <div class="widget-body">
         <div id="overlay-clips"></div>
-        <button class="widget-link" data-panel="gallery">Вся галерея<i data-icon="right"></i></button>
+        <button class="widget-link" data-sheet="gallery"><i data-icon="gallery"></i>Вся галерея<span id="total-clips"></span><i data-icon="right"></i></button>
+      </div>
+    </section>
+    <section id="widget-quality" class="floating-panel widget" aria-labelledby="widget-title-quality">
+      <div class="widget-head">
+        <button data-drag="quality" aria-label="Переместить виджет «Параметры» стрелками" title="Перетащите или двигайте стрелками">
+          <i data-icon="activity"></i><span id="widget-title-quality">Параметры</span><i data-icon="grip"></i>
+        </button>
+        <button class="icon" data-edit-widget="quality" title="Настроить виджет" aria-label="Настроить виджет «Параметры»" aria-haspopup="dialog"><i data-icon="tune"></i></button>
+        <button class="icon" data-pin="quality" aria-pressed="false" title="Закрепить положение" aria-label="Закрепить положение"><i data-icon="pin"></i></button>
+        <button class="icon" data-dismiss="quality" title="Скрыть виджет" aria-label="Скрыть виджет «Параметры»"><i data-icon="close"></i></button>
+      </div>
+      <div class="widget-body">
+        <div class="profile-strip">
+          <div><small>Профиль</small><strong id="overlay-quality"></strong></div>
+          <div><small>Мбит/с</small><strong id="overlay-rate"></strong></div>
+          <div><small>NVENC</small><strong id="overlay-codec"></strong></div>
+        </div>
+        <div class="stat-lines">
+          <div><i data-icon="memory"></i>Буфер повтора<span id="overlay-memory"></span></div>
+          <div><i data-icon="activity"></i>Пропущено кадров<span id="overlay-drops"></span></div>
+          <div><i data-icon="disk"></i>Свободно на диске<span id="overlay-disk"></span></div>
+        </div>
+        <button class="widget-link" data-sheet="quality"><i data-icon="tune"></i>Видео и повтор<i data-icon="right"></i></button>
       </div>
     </section>
   </div>
+  <dialog id="widget-editor" aria-labelledby="editor-heading" class="overlay-dialog">
+    <div class="dialog-title">
+      <h2 id="editor-heading"><i data-icon="palette"></i>Настроить оверлей</h2>
+      <button class="icon" data-close title="Готово" aria-label="Готово"><i data-icon="close"></i></button>
+    </div>
+    <select id="edit-target" aria-label="Настраиваемая панель">
+      <option value="toolbar">Панель оверлея</option>
+      <option value="capture">Захват</option>
+      <option value="audio">Звук</option>
+      <option value="clips">Клипы</option>
+      <option value="quality">Параметры</option>
+    </select>
+    <div id="widget-options" class="edit-row">
+      <label>Показывать<input type="checkbox" role="switch" id="edit-visible"></label>
+      <label title="Запретить случайное перемещение">Закрепить<input type="checkbox" role="switch" id="edit-locked"></label>
+    </div>
+    <div id="bar-options" class="edit-row"><label for="edit-position">Расположение</label>
+      <select id="edit-position"><option value="top">Сверху</option><option value="bottom">Снизу</option></select>
+    </div>
+    <div class="materials" role="group" aria-label="Материал">
+      <button data-material="glass"><i data-icon="drop"></i>Liquid Glass</button>
+      <button data-material="matte"><i data-icon="layers"></i>Матовый</button>
+    </div>
+    <div class="edit-row"><span id="tone-heading">Акцент</span><div id="edit-swatches" role="group" aria-labelledby="tone-heading"></div></div>
+    <div class="edit-range"><label for="edit-opacity">Непрозрачность</label><input id="edit-opacity" type="range" min="35" max="100" step="1"><output for="edit-opacity"></output></div>
+    <div class="edit-range"><label for="edit-scale">Масштаб</label><input id="edit-scale" type="range" min="70" max="140" step="5"><output for="edit-scale"></output></div>
+    <div class="edit-range" id="dim-options"><label for="edit-dim">Затемнение игры</label><input id="edit-dim" type="range" min="0" max="75"><output for="edit-dim"></output></div>
+    <div class="hint" id="edit-hint">Изменения сохраняются автоматически.</div>
+    <footer>
+      <button id="overlay-reset" title="Вернуть исходное оформление и расположение всех виджетов">Сбросить всё</button>
+      <button id="overlay-reset-one">Сбросить виджет</button>
+      <button data-close class="accent">Готово</button>
+    </footer>
+  </dialog>
+  <dialog id="overlay-sheet" class="overlay-dialog" aria-labelledby="sheet-title">
+    <div class="dialog-title">
+      <h2 id="sheet-title"></h2>
+      <button class="icon" data-close title="Закрыть" aria-label="Закрыть"><i data-icon="close"></i></button>
+    </div>
+    <div id="sheet-pending" class="notice" hidden></div>
+    <div id="sheet-content"></div>
+  </dialog>
   <div id="toast" role="status" hidden></div>
   <dialog id="monitor-choice" aria-labelledby="monitor-heading">
     <h2 id="monitor-heading">Как записывать монитор?</h2>

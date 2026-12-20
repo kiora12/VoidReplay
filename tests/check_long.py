@@ -21,7 +21,7 @@ def verify(file, before, bin_dir):
     assert metadata["game"] == "fixture.exe"
     mark, = metadata["marks"]
     assert before - 0.1 <= mark <= before + 1.5
-    assert 4.9 <= metadata["duration"] - mark <= 5.2
+    assert 0 <= metadata["duration"] - mark <= 0.1
     pts = [[], []]
     for packet in info["packets"]:
         times = pts[packet["stream_index"]]

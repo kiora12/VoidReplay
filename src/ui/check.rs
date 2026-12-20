@@ -83,7 +83,12 @@ impl Tray {
         }
     }
 
-    pub(super) fn step(&mut self, w: &Window, view: &WebView, app: &mut App) -> Result<bool> {
+    pub(super) fn step(&mut self, hosts: &Hosts, app: &mut App) -> Result<bool> {
+        let (w, view) = hosts.active(app.overlay);
+        ensure!(
+            !hosts.active(!app.overlay).0.is_visible(),
+            "Второе окно не скрылось"
+        );
         if self.phase == Phase::Done {
             return Ok(true);
         }
@@ -123,7 +128,7 @@ impl Tray {
                 if self.index == MINIMIZE {
                     w.set_minimized(true);
                 } else {
-                    app.hide(w, view);
+                    app.hide(hosts);
                 }
                 self.enter(Phase::Hidden);
             }
@@ -273,7 +278,12 @@ impl Overlay {
         self.requested = false;
     }
 
-    pub(super) fn step(&mut self, w: &Window, view: &WebView, app: &mut App) -> Result<bool> {
+    pub(super) fn step(&mut self, hosts: &Hosts, app: &mut App) -> Result<bool> {
+        let (w, view) = hosts.active(app.overlay);
+        ensure!(
+            !hosts.active(!app.overlay).0.is_visible(),
+            "Второе окно не скрылось"
+        );
         ensure!(
             self.since.elapsed() < Duration::from_secs(8),
             "Таймаут оверлея на шаге {}",
@@ -282,6 +292,14 @@ impl Overlay {
         if let Some(v) = self.reply.take() {
             ensure!(v["error"].is_null(), "Шаг {} — {}", self.step, v["error"]);
             if self.step == 8 {
+                // SAFETY: this is an isolated diagnostic native host on the UI
+                // thread with no tray registration or global hotkeys.
+                let notification = unsafe { vr_test_notice() };
+                ensure!(
+                    notification == 1,
+                    "Нативное уведомление не прошло проверку, код {notification}"
+                );
+                log("Native notice check: OK");
                 if self.live {
                     ensure!(
                         self.saved
@@ -297,8 +315,8 @@ impl Overlay {
                 }
                 return Ok(true);
             }
-            let x = v["x"].as_i64().context("Нет X")? as i32;
-            let y = v["y"].as_i64().context("Нет Y")? as i32;
+            let x = i32::try_from(v["x"].as_i64().context("Нет X")?)?;
+            let y = i32::try_from(v["y"].as_i64().context("Нет Y")?)?;
             let mut browser = 0;
             // SAFETY: clicks are restricted to this diagnostic WebView.
             let sent = unsafe {
@@ -333,7 +351,7 @@ impl Overlay {
                 if self.live {
                     // Simulate an unresponsive document. Only the UI may restart.
                     view.evaluate_script("window.update = undefined")?;
-                    app.show(w, view, false);
+                    app.show(hosts, false);
                 } else {
                     app.restart_panel(view)?;
                 }
@@ -341,8 +359,8 @@ impl Overlay {
                 return Ok(false);
             }
             4 => {
-                app.hide(w, view);
-                app.action(w, view, json!({"cmd":"toggle"}), win::now())?;
+                app.hide(hosts);
+                app.action(hosts, json!({"cmd":"toggle"}), win::now())?;
                 self.advance();
                 return Ok(false);
             }
@@ -383,10 +401,11 @@ const OVERLAY_PROBE: &str = r#"
   const report=fields=>window.ipc.postMessage(JSON.stringify({cmd:'overlay-point',step,...fields}));
   requestAnimationFrame(()=>requestAnimationFrame(()=>{
     const active=document.body.classList.contains('overlay-active');
+    if(document.documentElement.dataset.surface!==(active?'overlay':'panel')) return report({error:'Другой WebView'});
     if(active!==[1,2,5,6].includes(step)) return report({error:'Режим интерфейса'});
     if(active){
       const rects=[];
-      for (const id of ['overlay-toolbar','widget-capture','widget-audio','widget-clips']){
+      for (const id of ['overlay-toolbar','widget-capture','widget-audio','widget-clips','widget-quality']){
         const node=document.getElementById(id);
         if(!node || node.hidden!==(id==='widget-audio' && [2,5].includes(step))) return report({error:id});
         if(node.hidden)continue;
@@ -406,3 +425,45 @@ const OVERLAY_PROBE: &str = r#"
   }));
 })()
 "#;
+
+pub(super) struct Standalone {
+    since: Instant,
+    count: usize,
+    shown: bool,
+}
+impl Standalone {
+    pub(super) fn new() -> Self {
+        Self {
+            since: Instant::now(),
+            count: 0,
+            shown: false,
+        }
+    }
+    pub(super) fn step(&mut self, hosts: &Hosts, app: &mut App) -> Result<bool> {
+        ensure!(
+            !hosts.panel.window.is_visible(),
+            "Панель всплыла при открытии из трея"
+        );
+        ensure!(
+            self.since.elapsed() < Duration::from_secs(5),
+            "Нет ответа на вызов оверлея"
+        );
+        ensure!(
+            app.overlay == self.shown && hosts.overlay.window.is_visible() == self.shown,
+            "Не совпали состояние и видимость оверлея"
+        );
+        if app.probe.is_some() || self.since.elapsed() < Duration::from_millis(330) {
+            return Ok(false);
+        }
+        if self.count == 5 {
+            return Ok(true);
+        }
+        app.action(hosts, json!({"cmd":"toggle"}), win::now())?;
+        if self.shown {
+            self.count += 1;
+        }
+        self.shown = !self.shown;
+        self.since = Instant::now();
+        Ok(false)
+    }
+}

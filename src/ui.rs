@@ -148,9 +148,15 @@ fn config() -> PathBuf {
 }
 fn save(s: &Settings) -> Result<()> {
     fs::create_dir_all(data())?;
-    let tmp = config().with_extension("new");
-    fs::write(&tmp, serde_json::to_vec_pretty(s)?)?;
-    fs::rename(tmp, config())?;
+    let bytes = serde_json::to_vec_pretty(s)?;
+    let tmp = config().with_extension(format!("{}.{}.tmp", std::process::id(), win::now()));
+    let mut file = File::create_new(&tmp)?;
+    let written = file.write_all(&bytes);
+    drop(file);
+    if let Err(e) = written.and_then(|_| fs::rename(&tmp, config())) {
+        let _ = fs::remove_file(tmp);
+        return Err(e.into());
+    }
     Ok(())
 }
 // Tray messages, WebView IPC and WM_TIMER are owned by child HWNDs.
@@ -220,6 +226,88 @@ struct Catalog {
     partials: Vec<PathBuf>,
 }
 
+unsafe extern "C" {
+    fn vr_set_root(hwnd: usize);
+    fn vr_restore_focus();
+    fn vr_test_notice() -> i32;
+}
+
+// The native singleton mutex is acquired before creating Tao and the tray.
+// This guard also covers failed window construction and early startup returns.
+struct DesktopGuard;
+impl Drop for DesktopGuard {
+    fn drop(&mut self) {
+        // SAFETY: created and dropped on the event-loop thread, native teardown
+        // accepts incomplete initialization and clears the wake callback first.
+        unsafe { win::vr_desktop_end() }
+    }
+}
+
+struct Surface {
+    // Drop the child controller before the window that owns it.
+    view: WebView,
+    window: Window,
+}
+struct Hosts {
+    panel: Surface,
+    overlay: Surface,
+}
+impl Hosts {
+    fn active(&self, overlay: bool) -> (&Window, &WebView) {
+        let surface = if overlay { &self.overlay } else { &self.panel };
+        (&surface.window, &surface.view)
+    }
+}
+
+type Ipc = (bool, Value, i64);
+fn make_surface(
+    events: &EventLoop<()>,
+    context: &mut WebContext,
+    media: Library,
+    tx: Sender<Ipc>,
+    diagnostic: bool,
+    overlay: bool,
+) -> Result<Surface> {
+    let title = match (diagnostic, overlay) {
+        (true, true) => "VOID Overlay test",
+        (true, false) => "VOID UI test",
+        (false, true) => "VOID · Оверлей",
+        (false, false) => "VOID//REPLAY",
+    };
+    let mut builder = WindowBuilder::new()
+        .with_visible(false)
+        .with_no_redirection_bitmap(true)
+        .with_title(title)
+        .with_transparent(true)
+        .with_theme(Some(Theme::Dark));
+    builder = if overlay {
+        builder
+            .with_decorations(false)
+            .with_skip_taskbar(true)
+            .with_undecorated_shadow(false)
+            .with_resizable(false)
+    } else {
+        builder
+            .with_inner_size(LogicalSize::new(960, 690))
+            .with_min_inner_size(LogicalSize::new(800, 520))
+    };
+    let window = builder.build(events)?;
+    let view=WebViewBuilder::new_with_web_context(context)
+        .with_transparent(true).with_devtools(false)
+        .with_https_scheme(true)
+        .with_custom_protocol("clip".into(),move|_,req|serve(req,&media).unwrap_or_else(|_|Response::builder().status(404).body(Cow::Owned(Vec::new())).unwrap()))
+        .with_html(html(overlay))
+        .with_initialization_script("window.addEventListener('keydown',e=>{if(e.key==='Escape'&&!e.defaultPrevented&&!document.querySelector('dialog[open]')&&!document.fullscreenElement){window.ipc.postMessage(JSON.stringify({cmd:'hide'}))}})")
+        .with_navigation_handler(|s|s=="about:blank"||s.starts_with("data:text/html"))
+        .with_ipc_handler(move|req|{
+            if req.body().len()<32768 && let Ok(v)=serde_json::from_str::<Value>(req.body())
+                && tx.try_send((overlay,v,win::now())).is_ok(){wake();}
+        })
+        .build(&window)?;
+    view.set_visible(false)?;
+    Ok(Surface { view, window })
+}
+
 struct App {
     settings: Settings,
     live: Option<Settings>,
@@ -232,6 +320,8 @@ struct App {
     st: Status,
     message: String,
     message_id: u64,
+    messages: std::collections::VecDeque<String>,
+    last_notice: Option<Instant>,
     editing: bool,
     tx: Option<Sender<Result<String>>>,
     results: Receiver<Result<String>>,
@@ -240,7 +330,8 @@ struct App {
     auto_path: String,
     scan: Instant,
     paint: Instant,
-    exporting: bool,
+    trim_worker: std::sync::Weak<()>,
+    recovery_worker: std::sync::Weak<()>,
     overlay: bool,
     visible: bool,
     diagnostic: bool,
@@ -273,7 +364,7 @@ impl App {
             .remove("approvedAppPath")
             .and_then(|x| x.as_str().map(String::from))
             .unwrap_or_default();
-        let (tx, results) = crossbeam_channel::unbounded();
+        let (tx, results) = crossbeam_channel::bounded(64);
         let mut a = Self {
             settings,
             live: None,
@@ -286,6 +377,8 @@ impl App {
             st: Default::default(),
             message: String::new(),
             message_id: 0,
+            messages: Default::default(),
+            last_notice: None,
             editing: false,
             tx: Some(tx),
             results,
@@ -294,9 +387,10 @@ impl App {
             auto_path,
             scan: Instant::now() - Duration::from_secs(3),
             paint: Instant::now(),
-            exporting: false,
+            trim_worker: Default::default(),
+            recovery_worker: Default::default(),
             overlay: false,
-            visible: true,
+            visible: false,
             diagnostic: test_dir.is_some(),
             windows: Scan::new(|()| win::sources()),
             inputs: Scan::new(|()| win::mics()),
@@ -315,7 +409,7 @@ impl App {
             }),
             free: None,
             last_free: Instant::now(),
-            probe: Some((win::now(), Instant::now(), false)),
+            probe: None,
         };
         a.refresh();
         a
@@ -332,12 +426,37 @@ impl App {
         }
     }
     fn say(&mut self, text: impl Into<String>, w: &Window) {
-        self.message = text.into();
-        self.message_id += 1;
-        if !w.is_visible() || w.is_minimized() || !win::foreground() {
-            // SAFETY: native toast copies UTF-16 while on the window thread.
-            unsafe { win::vr_notice(win::wide(&self.message).as_ptr()) }
+        let line = text.into();
+        if self.diagnostic {
+            log(&format!("Notice: {line}"));
         }
+        if self.messages.len() >= 8 {
+            self.messages.pop_front();
+        }
+        self.messages.push_back(line);
+        self.flush_notice(w);
+    }
+    fn flush_notice(&mut self, w: &Window) -> bool {
+        if self
+            .last_notice
+            .is_some_and(|t| t.elapsed() < Duration::from_millis(2200))
+        {
+            return false;
+        }
+        let Some(line) = self.messages.pop_front() else {
+            return false;
+        };
+        self.last_notice = Some(Instant::now());
+        self.message_id = self.message_id.wrapping_add(1);
+        if !self.visible || !w.is_visible() || w.is_minimized() || !win::foreground() {
+            self.message.clear();
+            let text = win::wide(&line);
+            // SAFETY: the UTF-16 buffer lives through this synchronous copy.
+            unsafe { win::vr_notice(text.as_ptr()) }
+        } else {
+            self.message = line;
+        }
+        true
     }
     fn disk_space(&mut self) {
         self.last_free = Instant::now();
@@ -383,58 +502,71 @@ impl App {
             let _ = self.shortcuts(false);
         }
     }
-    fn hide(&mut self, w: &Window, view: &WebView) {
+    fn hide(&mut self, hosts: &Hosts) {
+        let (w, view) = hosts.active(self.overlay);
         self.reset_input(view);
+        if self.overlay {
+            // SAFETY: only restore the saved foreground on this UI thread.
+            unsafe { vr_restore_focus() }
+        }
+        let _ = view.set_visible(false);
+        w.set_visible(false);
         self.visible = false;
         self.probe = None;
-        let _ = view.set_visible(false);
-        if self.overlay {
-            w.set_fullscreen(None);
-            w.set_always_on_top(false);
-            self.overlay = false;
-        }
-        w.set_visible(false);
+        self.message.clear();
+        self.overlay = false;
+        // SAFETY: the panel lives at least as long as hosts, even in the tray.
+        unsafe { vr_set_root(hosts.panel.window.hwnd() as usize) }
     }
-    fn show(&mut self, w: &Window, view: &WebView, overlay: bool) {
+    fn show(&mut self, hosts: &Hosts, overlay: bool) {
+        let (w, view) = hosts.active(overlay);
+        let (other, other_view) = hosts.active(!overlay);
+        // Keep the game HWND for focus restoration before hiding the panel.
+        // SAFETY: both roots are our own top-level Tao windows and are alive.
+        unsafe { vr_set_root(w.hwnd() as usize) };
+        if other.is_visible() || self.overlay != overlay {
+            self.reset_input(other_view);
+            let _ = other_view.set_visible(false);
+            other.set_visible(false);
+            self.message.clear();
+        }
+        if overlay {
+            let target = &self.live.as_ref().unwrap_or(&self.settings).source;
+            let (hwnd, monitor) = self
+                .sources
+                .iter()
+                .find(|x| x.id == *target)
+                .map_or((0, 0), |s| (s.hwnd, i32::from(s.monitor)));
+            // SAFETY: the native function treats these as handle identifiers.
+            let id = unsafe { win::vr_monitor(hwnd, monitor) };
+            let monitor = w.available_monitors().find(|m| m.hmonitor() == id);
+            w.set_always_on_top(true);
+            w.set_fullscreen(Some(Fullscreen::Borderless(monitor)));
+        }
         if w.is_minimized() {
             w.set_minimized(false);
         }
-        if overlay != self.overlay {
-            self.reset_input(view);
-            let mode = if overlay {
-                let target = &self.live.as_ref().unwrap_or(&self.settings).source;
-                let (hwnd, monitor) = self
-                    .sources
-                    .iter()
-                    .find(|x| x.id == *target)
-                    .map_or((0, 0), |s| (s.hwnd, s.monitor as i32));
-                // SAFETY: handles are used as IDs, never dereferenced.
-                let id = unsafe { win::vr_monitor(hwnd, monitor) };
-                Some(Fullscreen::Borderless(
-                    w.available_monitors().find(|m| m.hmonitor() == id),
-                ))
-            } else {
-                None
-            };
-            w.set_always_on_top(overlay);
-            w.set_fullscreen(mode);
-            self.overlay = overlay;
-        }
-        w.set_visible(true);
+        self.overlay = overlay;
         self.visible = true;
+        self.probe = Some((win::now(), Instant::now(), false));
+        self.paint = Instant::now() - Duration::from_secs(2);
+        w.set_visible(true);
         let _ = view.set_visible(true);
-        // SAFETY: cancels capture on our own controls only, on their UI thread.
+        // SAFETY: release capture only for controls on this UI thread.
         unsafe {
             win::vr_activate();
         }
         if win::foreground() {
             let _ = view.focus();
         }
-        self.probe = Some((win::now(), Instant::now(), false));
-        self.paint = Instant::now() - Duration::from_secs(2);
         self.refresh();
     }
-    fn sync_visibility(&mut self, w: &Window, view: &WebView) {
+    fn sync_visibility(&mut self, hosts: &Hosts) {
+        let (w, view) = hosts.active(self.overlay);
+        if self.visible && w.is_minimized() && !self.diagnostic {
+            self.hide(hosts);
+            return;
+        }
         let visible = w.is_visible() && !w.is_minimized();
         if self.visible == visible {
             return;
@@ -452,7 +584,7 @@ impl App {
     fn restart_panel(&mut self, view: &WebView) -> Result<()> {
         self.editing = false;
         let _ = self.shortcuts(false);
-        view.load_html(&html())?;
+        view.load_html(&html(self.overlay))?;
         self.probe = Some((win::now(), Instant::now(), true));
         self.paint = Instant::now() - Duration::from_secs(2);
         Ok(())
@@ -469,7 +601,7 @@ impl App {
     }
     fn start(&mut self, cmd: &str, t: i64) -> Result<()> {
         if let Some(s) = self.session.as_ref() {
-            s.send(cmd, t);
+            ensure!(s.send(cmd, t), "Команда не отправлена. Повторите ещё раз");
             return Ok(());
         }
         ensure!(
@@ -525,7 +657,8 @@ impl App {
         }
         Ok(())
     }
-    fn action(&mut self, w: &Window, view: &WebView, v: Value, t: i64) -> Result<bool> {
+    fn action(&mut self, hosts: &Hosts, v: Value, t: i64) -> Result<bool> {
+        let (w, _) = hosts.active(self.overlay);
         let cmd = v["cmd"].as_str().unwrap_or("");
         match cmd {
             "refresh" => {
@@ -570,12 +703,21 @@ impl App {
                     .and_then(|list| list.iter().find(|f| v["id"] == id(f)).cloned())
                     .context("Файл не найден")?;
                 if cmd == "trim" {
+                    ensure!(
+                        self.trim_worker.upgrade().is_none(),
+                        "Дождитесь сохранения предыдущей копии"
+                    );
                     let a = v["start"].as_f64().context("Укажите начало")?;
                     let b = v["end"].as_f64().context("Укажите конец")?;
                     let tx = self.tx.as_ref().unwrap().clone();
-                    std::thread::spawn(move || {
-                        let _ = tx.send(files::remux(&file, Some((a, b))));
-                    });
+                    let slot = Arc::new(());
+                    self.trim_worker = Arc::downgrade(&slot);
+                    std::thread::Builder::new()
+                        .name("VOID trim".into())
+                        .spawn(move || {
+                            let _slot = slot;
+                            let _ = tx.send(files::remux(&file, Some((a, b))));
+                        })?;
                     self.say("Сохраняю копию", w);
                 } else {
                     let mut exe = Command::new("explorer.exe");
@@ -587,24 +729,31 @@ impl App {
             }
             "recover" => {
                 ensure!(!self.st.active, "Для восстановления остановите захват");
-                ensure!(!self.exporting, "Восстановление уже запущено");
-                self.exporting = true;
+                ensure!(
+                    self.recovery_worker.upgrade().is_none(),
+                    "Восстановление уже запущено"
+                );
+                let slot = Arc::new(());
+                self.recovery_worker = Arc::downgrade(&slot);
                 let list = self.partials.clone();
                 let tx = self.tx.as_ref().unwrap().clone();
-                std::thread::spawn(move || {
-                    for f in list {
-                        let _ = tx.send(files::remux(&f, None));
-                    }
-                    let _ = tx.send(Ok("Восстановление завершено".to_string()));
-                });
+                std::thread::Builder::new()
+                    .name("VOID recovery".into())
+                    .spawn(move || {
+                        let _slot = slot;
+                        for f in list {
+                            let _ = tx.send(files::remux(&f, None));
+                        }
+                        let _ = tx.send(Ok("Восстановление завершено".to_string()));
+                    })?;
             }
-            "toggle" if self.overlay && self.visible => self.hide(w, view),
-            "toggle" | "overlay" => self.show(w, view, true),
-            "show-panel" => self.show(w, view, false),
-            "hide" => self.hide(w, view),
+            "toggle" if self.overlay && self.visible => self.hide(hosts),
+            "toggle" | "overlay" => self.show(hosts, true),
+            "show-panel" => self.show(hosts, false),
+            "hide" => self.hide(hosts),
             "restart-panel" => {
-                self.show(w, view, false);
-                self.restart_panel(view)?;
+                self.show(hosts, false);
+                self.restart_panel(&hosts.panel.view)?;
             }
             "painted" => {
                 if self.probe.is_some_and(|(id, _, _)| v["id"] == id) {
@@ -616,9 +765,11 @@ impl App {
         }
         Ok(false)
     }
-    fn tick(&mut self, w: &Window, view: &WebView) -> bool {
-        self.sync_visibility(w, view);
+    fn tick(&mut self, hosts: &Hosts) -> bool {
+        self.sync_visibility(hosts);
+        let (w, view) = hosts.active(self.overlay);
         let mut dirty = self.poll_scans();
+        dirty |= self.flush_notice(w);
         if self.visible && self.last_free.elapsed() >= Duration::from_secs(8) {
             self.disk_space();
         }
@@ -630,14 +781,14 @@ impl App {
                 log("Панель не подтвердила отрисовку, перезапускаю интерфейс");
                 if let Err(e) = self.restart_panel(view) {
                     if self.overlay {
-                        self.hide(w, view);
+                        self.hide(hosts);
                     }
                     self.say(e.to_string(), w);
                 }
             } else {
                 log("Нет ответа WebView2 после перезапуска панели");
                 if self.overlay {
-                    self.hide(w, view);
+                    self.hide(hosts);
                 }
                 self.say(
                     "Панель не отвечает. В трее выберите «Перезапустить панель»",
@@ -647,12 +798,7 @@ impl App {
         }
         while let Ok(r) = self.results.try_recv() {
             match r {
-                Ok(text) => {
-                    if text == "Восстановление завершено" {
-                        self.exporting = false;
-                    }
-                    self.say(text, w)
-                }
+                Ok(text) => self.say(text, w),
                 Err(e) => {
                     log(&format!("Ошибка сохранения {e:#}"));
                     self.say(format!("Ошибка сохранения · {e}"), w)
@@ -733,6 +879,13 @@ impl App {
         loop {
             let mut t = 0;
             let index = unsafe { win::vr_poll(&mut t) };
+            if index == 16 {
+                if !self.overlay || !self.visible {
+                    self.show(hosts, true);
+                    dirty = true;
+                }
+                continue;
+            }
             if (10..16).contains(&index) {
                 self.say(
                     format!(
@@ -744,6 +897,9 @@ impl App {
                 dirty = true;
                 continue;
             }
+            let Ok(command_index) = usize::try_from(index) else {
+                break;
+            };
             let Some(cmd) = [
                 "clip",
                 "long",
@@ -756,16 +912,17 @@ impl App {
                 "replay",
                 "restart-panel",
             ]
-            .get(index as usize) else {
+            .get(command_index) else {
                 break;
             };
-            match self.action(w, view, json!({"cmd":cmd}), t) {
+            match self.action(hosts, json!({"cmd":cmd}), t) {
                 Ok(true) => return true,
                 Err(e) => self.say(e.to_string(), w),
                 _ => (),
             }
             dirty = true;
         }
+        let (w, view) = hosts.active(self.overlay);
         if (dirty
             || self.paint.elapsed()
                 >= Duration::from_millis(if self.st.active { 300 } else { 900 }))
@@ -813,12 +970,12 @@ impl App {
                 Err(e) => log(&format!("Ошибка завершения: {e:#}")),
             }
         }
-        // SAFETY: all native windows are destroyed once on the initializing thread.
-        unsafe { win::vr_desktop_end() }
     }
 }
-fn html() -> String {
+fn html(overlay: bool) -> String {
+    let kind = if overlay { "overlay" } else { "panel" };
     include_str!("../ui/index.html")
+        .replacen("<html ",&format!(r#"<html data-surface="{kind}" "#),1)
         .replace("<link rel=\"stylesheet\" href=\"style.css\">",&format!("<style>{}</style>",include_str!("../ui/style.css")))
         .replace("<script src=\"app.js\"></script>",&format!("<script>{}</script>",include_str!("../ui/app.js")))
         .replace("<head>",r#"<head><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; media-src https://clip.localhost; img-src data: blob:; font-src data:">"#)
@@ -829,7 +986,8 @@ pub fn launch() -> Result<()> {
     let tray_check = args.len() == 2 && args[0] == "--check-tray";
     let overlay_check = args.len() == 2 && args[0] == "--check-overlay";
     let live_check = args.len() == 3 && args[0] == "--check-live";
-    let diagnostic = check || tray_check || overlay_check || live_check;
+    let standalone = args.len() == 2 && args[0] == "--check-standalone";
+    let diagnostic = check || tray_check || overlay_check || live_check || standalone;
     let test_dir = if diagnostic {
         let path = PathBuf::from(&args[1]).canonicalize()?;
         ensure!(path.is_dir(), "Нужна отдельная папка теста");
@@ -840,45 +998,47 @@ pub fn launch() -> Result<()> {
     };
     // SAFETY: diagnostics use their own profile and register no icon or hotkeys.
     // Only --check-live can record, restricted to the test fixture below.
-    if !diagnostic && unsafe { win::vr_single() } == 0 {
+    let open_overlay = args.first().is_some_and(|s| s == "--overlay");
+    if !diagnostic && unsafe { win::vr_single(i32::from(open_overlay)) } == 0 {
         return Ok(());
     }
+    let mut desktop = Some(DesktopGuard);
     let events = EventLoop::new();
     PROXY.with(|slot| {
         let _ = slot.set(events.create_proxy());
     });
-    let window = WindowBuilder::new()
-        // A redirected top-level surface can be opaque white behind WebView2,
-        // hiding the game even though the document itself has an alpha channel.
-        .with_no_redirection_bitmap(true)
-        .with_title(if diagnostic {
-            "VOID UI test"
-        } else {
-            "VOID//REPLAY"
-        })
-        .with_transparent(true)
-        .with_theme(Some(Theme::Dark))
-        .with_inner_size(LogicalSize::new(960, 690))
-        .with_min_inner_size(LogicalSize::new(800, 520))
-        .build(&events)?;
     let dir = data().join("WebView");
     fs::create_dir_all(&dir)?;
     let mut context = WebContext::new(Some(dir));
     let library = Library::default();
-    let media = library.clone();
-    let (tx, rx) = crossbeam_channel::bounded(80);
-    let view=WebViewBuilder::new_with_web_context(&mut context)
-        .with_transparent(true).with_devtools(false)
-        .with_https_scheme(true)
-        .with_custom_protocol("clip".into(),move|_,req|serve(req,&media).unwrap_or_else(|_|Response::builder().status(404).body(Cow::Owned(Vec::new())).unwrap()))
-        .with_html(html())
-        .with_initialization_script("window.addEventListener('keydown',e=>{if(e.key==='Escape'&&!document.querySelector('dialog[open]')&&!document.fullscreenElement){window.ipc.postMessage(JSON.stringify({cmd:'hide'}))}},true)")
-        .with_navigation_handler(|s|s=="about:blank"||s.starts_with("data:text/html"))
-        .with_ipc_handler(move|req|{
-            if req.body().len()<32768 && let Ok(v)=serde_json::from_str::<Value>(req.body())
-                && tx.try_send((v,win::now())).is_ok(){wake();}
-        })
-        .build(&window)?;
+    let (tx, rx) = crossbeam_channel::bounded(96);
+    let hosts = Hosts {
+        panel: make_surface(
+            &events,
+            &mut context,
+            library.clone(),
+            tx.clone(),
+            diagnostic,
+            false,
+        )?,
+        overlay: make_surface(&events, &mut context, library.clone(), tx, diagnostic, true)?,
+    };
+    let window = &hosts.panel.window;
+    if standalone {
+        // Exercise the guard on incomplete startup, before the tray is configured.
+        // SAFETY: all test hosts belong to this window/thread and create no icon.
+        for _ in 0..12 {
+            let guard = DesktopGuard;
+            ensure!(
+                unsafe { win::vr_desktop(window.hwnd() as usize, 1, wake) } != 0,
+                "Повторная инициализация недоступна"
+            );
+            drop(guard);
+            // SAFETY: repeated teardown is a supported no-op.
+            unsafe { win::vr_desktop_end() };
+        }
+        log("Desktop teardown: OK (12 cycles)");
+    }
     // SAFETY: tao keeps the HWND alive until after shutdown.
     ensure!(
         unsafe { win::vr_desktop(window.hwnd() as usize, diagnostic as i32, wake) } != 0,
@@ -889,32 +1049,40 @@ pub fn launch() -> Result<()> {
         let src = fixture(args[2].to_string_lossy().parse::<u32>()?)?;
         app.settings.source = src.id;
         app.settings.before = 4;
-        app.settings.after = 2;
+
         app.start("replay", win::now())?;
+    }
+    // Normal launches stay in the tray. Only user requests show the panel.
+    if (diagnostic && !standalone) || args.first().is_some_and(|s| s == "--panel") {
+        app.show(&hosts, false);
+    } else if open_overlay {
+        app.show(&hosts, true);
     }
     let mut tray = (tray_check || live_check).then(check::Tray::new);
     let mut overlay = overlay_check.then(check::Overlay::new);
     let mut failed = false;
     wake();
     if let Err(e) = app.shortcuts(false) {
-        app.say(e.to_string(), &window)
+        app.say(e.to_string(), window)
     }
     let mut quit = false;
     let launched = Instant::now();
     let mut checked = false;
+    let mut solo = standalone.then(check::Standalone::new);
     events.run(move |event, _, flow| {
         *flow = ControlFlow::Wait;
         match event {
             Event::WindowEvent {
+                window_id,
                 event: WindowEvent::CloseRequested,
                 ..
-            } => app.hide(&window, &view),
+            } if window_id==hosts.active(app.overlay).0.id() => app.hide(&hosts),
             Event::UserEvent(()) => {
                 QUEUED.set(false);
                 if check&&!checked&&launched.elapsed()>Duration::from_secs(3){
                     checked=true;
                     let url=serde_json::to_string(&app.clips.first().map(|x|&x["url"])).unwrap();
-                    let _=view.evaluate_script(&format!(r#"
+                    let _=hosts.panel.view.evaluate_script(&format!(r#"
                         (()=>{{
                          const report=x=>window.ipc.postMessage(JSON.stringify({{cmd:'checked',result:x}}));
                          if(typeof window.update!=='function')return report('no update');
@@ -927,7 +1095,9 @@ pub fn launch() -> Result<()> {
                         }})()"#));
                 }
                 if check&&launched.elapsed()>Duration::from_secs(13){log("WebView check: timeout");failed=true;quit=true;}
-                for (v, t) in rx.try_iter() {
+                for (from_overlay,v,t) in rx.try_iter().take(96) {
+                    // Ignore late events from a window that was just hidden.
+                    if from_overlay!=app.overlay || !app.visible {continue;}
                     if let Some(test)=tray.as_mut(){test.ipc(&v);}
                     if check && v["cmd"]=="checked"{
                         log(&format!("WebView check: {}",v["result"]));
@@ -950,21 +1120,28 @@ pub fn launch() -> Result<()> {
                         ||overlay.is_some() && matches!(cmd,"show-panel"|"hide"|"overlay")
                         ||live_check && cmd=="clip" && app.session.is_some()){continue;}
                     let repaint=v["cmd"]!="painted";
-                    match app.action(&window, &view, v, t) {
+                    match app.action(&hosts, v, t) {
                         Ok(true) => {
                             quit = true;
                             break;
                         }
-                        Err(e) => app.say(format!("{e:#}"), &window),
+                        Err(e) => app.say(format!("{e:#}"), hosts.active(app.overlay).0),
                         _ => (),
                     }
                     if repaint {app.paint = Instant::now() - Duration::from_secs(2);}
                 }
                 if !quit {
-                    quit = app.tick(&window, &view)
+                    quit = app.tick(&hosts)
+                }
+                if let Some(test)=solo.as_mut(){
+                    match test.step(&hosts,&mut app){
+                        Ok(false)=>(),
+                        Ok(true)=>{log("Standalone overlay: OK (5 cycles)"); quit=true;}
+                        Err(e)=>{log(&format!("Standalone overlay: {e:#}"));failed=true;quit=true;}
+                    }
                 }
                 if let Some(test)=tray.as_mut(){
-                    match test.step(&window,&view,&mut app){
+                    match test.step(&hosts,&mut app){
                         Ok(false)=>(),
                         Ok(true)=>{
                             log("Tray check: OK");
@@ -977,14 +1154,18 @@ pub fn launch() -> Result<()> {
                     }
                 }
                 if let Some(test)=overlay.as_mut(){
-                    match test.step(&window,&view,&mut app){
+                    match test.step(&hosts,&mut app){
                         Ok(false)=>(),
                         Ok(true)=>{log("Overlay check: OK");quit=true;}
                         Err(e)=>{log(&format!("Overlay check: {e:#}"));failed=true;quit=true;}
                     }
                 }
             }
-            Event::LoopDestroyed => app.shutdown(&window),
+            Event::LoopDestroyed => {
+                app.shutdown(hosts.active(app.overlay).0);
+                // Tao may exit without unwinding the main stack.
+                drop(desktop.take());
+            },
             _ => (),
         }
         if quit {
@@ -1015,10 +1196,7 @@ mod tests {
         assert_eq!(old.other, new.other);
         assert_eq!(old.keys, new.keys);
         assert_eq!(old.bitrates, new.bitrates);
-        assert_eq!(
-            (old.before, old.long, old.after),
-            (new.before, new.long, new.after)
-        );
+        assert_eq!((old.before, old.long), (new.before, new.long));
     }
     #[test]
     fn keys() {

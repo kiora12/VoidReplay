@@ -37,7 +37,10 @@ struct Settings {
     fast_nvenc: bool,
     before: i64,
     long: i64,
-    after: i64,
+    // Consume this obsolete key during deserialization so that flatten cannot
+    // carry an old post-roll setting into the next saved profile.
+    #[serde(rename = "after", skip_serializing)]
+    _legacy_after: serde::de::IgnoredAny,
     dir: String,
     keys: [String; 6],
     global: bool,
@@ -69,7 +72,7 @@ impl Default for Settings {
             fast_nvenc: false,
             before: 30,
             long: 90,
-            after: 5,
+            _legacy_after: serde::de::IgnoredAny,
             dir: dirs::video_dir()
                 .unwrap_or_else(data)
                 .join("VoidReplay")
@@ -100,9 +103,7 @@ impl Settings {
             "Неподдерживаемый профиль видео"
         );
         ensure!(
-            (1..=90).contains(&self.before)
-                && (1..=90).contains(&self.long)
-                && (0..=30).contains(&self.after),
+            (1..=90).contains(&self.before) && (1..=90).contains(&self.long),
             "Проверьте длительность клипа"
         );
         ensure!(
@@ -179,7 +180,6 @@ fn self_test(args: &[String]) -> Result<()> {
         separate: true,
         before: 4,
         long: 8,
-        after: 2,
         ..Default::default()
     };
     let mode = args.get(4).map(String::as_str).unwrap_or("normal");
@@ -197,14 +197,10 @@ fn self_test(args: &[String]) -> Result<()> {
     if standard || long_fast || render_bench {
         s.before = 30;
         s.long = 90;
-        s.after = 5;
         s.separate = false;
     }
-    if stress {
-        s.after = 0;
-    }
     s.validate(&src)?;
-    let (rtx, results) = crossbeam_channel::unbounded();
+    let (rtx, results) = crossbeam_channel::bounded(64);
     let mut session = Session::start(s, src, "replay".into(), rtx.clone(), Budget::default());
     let start = native::now();
     let mut done = 0;
@@ -252,7 +248,7 @@ fn self_test(args: &[String]) -> Result<()> {
     } else if stress {
         21
     } else {
-        3
+        5
     };
     if !render_bench
         && !long_fast
@@ -282,7 +278,7 @@ fn self_test(args: &[String]) -> Result<()> {
                 "TEST {a} history={:.2} memory={} dropped={}",
                 status.seconds, status.memory, status.drops
             ));
-            session.send(a, native::now());
+            ensure!(session.send(a, native::now()), "Не передана команда {a}");
         }
         while let Ok(r) = results.try_recv() {
             match r {
@@ -312,7 +308,7 @@ fn self_test(args: &[String]) -> Result<()> {
             Err(e) => log(&format!("TEST export: {e:#}")),
         }
     }
-    if done < count {
+    if done != count {
         bail!("Готово {done} из {count} файлов")
     };
     log(&format!("TEST passed: {done}"));
@@ -329,5 +325,21 @@ fn main() {
     if let Err(e) = result {
         log(&format!("Ошибка запуска: {e:#}"));
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn old_post_roll_is_retired_without_losing_other_preferences() {
+        let json = r#"{"after":5,"before":28,"long":70,"widgetScale":110}"#;
+        let s: Settings = serde_json::from_str(json).unwrap();
+        assert_eq!((s.before, s.long), (28, 70));
+        assert!(!s.other.contains_key("after"));
+        let saved = serde_json::to_value(s).unwrap();
+        assert!(saved.get("after").is_none());
+        assert_eq!(saved["widgetScale"], 110);
     }
 }

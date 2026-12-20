@@ -55,7 +55,7 @@ $fixtureExe = Join-Path $build 'fixture.exe'
 $tracePath = Join-Path $run 'fixture-trace.csv'
 $mode = if ($Stress) { 'stress' } else { $VideoProfile }
 $duration = if ($SoakMinutes) { 60 * $SoakMinutes } elseif ($Stress) { 49 } else { 21 }
-$expectedClips = if ($Stress) { 20 } else { 2 }
+$expectedClips = if ($Stress) { 20 } else { 4 }
 if ($SoakMinutes) { $expectedClips++ }
 $failures = [System.Collections.Generic.List[string]]::new()
 $checks = [System.Collections.Generic.List[object]]::new()
@@ -157,6 +157,14 @@ if ($recorderCode -ne 0) {
     Add-TestFailure "Код --test-fixture — $recorderCode. Подробности в $run\.void-test\void.log"
 }
 
+$notices = @(Get-Content -LiteralPath "$run\.void-test\void.log" -Encoding UTF8)
+foreach ($notice in 'Запись включена','Запись выключена','Запись сохранена','Клип сохранён') {
+    $expectedCount = if ($notice -eq 'Клип сохранён') { $expectedClips } else { 1 }
+    if (@($notices | Where-Object { $_.Contains($notice) }).Count -ne $expectedCount) {
+        Add-TestFailure "Не совпало число уведомлений «$notice». Ожидалось $expectedCount."
+    }
+}
+
 $files = @(Get-ChildItem -LiteralPath $run -File -Filter '*.mp4' | Sort-Object Name)
 $pending = @($files | Where-Object Name -like '*.partial.mp4')
 $clips = @($files | Where-Object Name -match '_Clip_\d+\.mp4$')
@@ -165,7 +173,6 @@ if ($pending.Count) { Add-TestFailure "Остались незавершённы
 if ($clips.Count -ne $expectedClips -or $sessions.Count -ne 1) {
     Add-TestFailure "Ожидалось $expectedClips Clip и 1 Session. Получено $($clips.Count) и $($sessions.Count)."
 }
-$merged = 0
 foreach ($video in ($clips + $sessions)) {
     $name = $video.Name
     $path = $video.FullName
@@ -197,9 +204,8 @@ foreach ($video in ($clips + $sessions)) {
                 throw 'Длительность Session не согласуется с паузой в 11–13 с.'
             }
             if ($Stress -and $check.seconds -lt $duration - 5) { throw 'Запись Session завершилась раньше времени.' }
-        } elseif (-not $Stress -and $check.marks -eq 3) {
-            $merged++
-        } elseif ($check.marks -ne 1) { throw 'Неверное число меток в клипе.' }
+        } elseif ($check.marks -ne 1) { throw 'Нужен один отдельный клип на каждое нажатие.' }
+        elseif ([math]::Abs($side.duration - $side.marks[0]) -gt 0.1) { throw 'Конец клипа не совпадает с отметкой.' }
     } catch { Add-TestFailure "$name — $($_.Exception.Message)" }
     try {
         Test-PacketTimes $path
@@ -225,7 +231,6 @@ foreach ($video in ($clips + $sessions)) {
     }
     $checks.Add($check)
 }
-if (-not $Stress -and $merged -ne 1) { Add-TestFailure 'Ожидался один объединённый клип с тремя метками.' }
 $report = [ordered]@{
     mode = $mode; seconds = $duration; fixtureExit = $fixtureCode; appExit = $recorderCode
     fixtureTrace = 'fixture-trace.csv'
