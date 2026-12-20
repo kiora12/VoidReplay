@@ -1,0 +1,684 @@
+// Module: void-engine
+// Purpose: Capture session orchestrator tying platform-win video/audio workers, replay ring buffer, request lifecycle, and storage export jobs together.
+// Key items: Status, Update, Session, Session::start, Session::send, Session::stop.
+// Notes: Uses bounded channels, RAII JobGuard/Drop shutdown, single shared packet ownership between replay and normal recording, and emits UI status/log updates safely without unsafe code.
+
+use std::{
+    collections::VecDeque,
+    path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    },
+    thread::{self, JoinHandle},
+    time::Duration,
+};
+
+use crossbeam_channel::{Receiver, Sender, bounded, select};
+use serde::Serialize;
+use void_core::{
+    Budget, CaptureCommand, CaptureEvent, LIMIT, Packet, Request, Settings, Source, Track, TrackId,
+    US, encoder_reserve, trim_history,
+};
+use void_platform_win::{CaptureMsg, now, spawn_audio, spawn_video};
+use void_storage::{Job, Results, WriteCommand};
+
+const UPDATE_CAPACITY: usize = 256;
+const MAX_JOBS: usize = 4;
+
+#[derive(Default)]
+struct ClipCooldown {
+    accepted_at: i64,
+    interval_us: i64,
+    logged: bool,
+}
+
+impl ClipCooldown {
+    fn start(t: i64, before: i64) -> Self {
+        Self { accepted_at: t, interval_us: before.clamp(1, 3) * US, logged: false }
+    }
+
+    fn remaining_ms(&self, t: i64, video_end: i64) -> u64 {
+        // Preserve queued hotkey timestamps, and never let audio alone re-enable
+        // saving when the game stops presenting new frames.
+        let fresh = t.min(video_end).saturating_sub(self.accepted_at).max(0);
+        u64::try_from(self.interval_us - fresh).unwrap_or_default().div_ceil(1000)
+    }
+}
+
+struct JobGuard(Arc<AtomicUsize>);
+
+impl JobGuard {
+    fn acquire(counter: &Arc<AtomicUsize>) -> Self {
+        counter.fetch_add(1, Ordering::AcqRel);
+        Self(Arc::clone(counter))
+    }
+}
+
+impl Drop for JobGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+#[allow(clippy::struct_excessive_bools)]
+#[derive(Debug, Default, Serialize, Clone)]
+pub struct Status {
+    #[serde(skip)]
+    pub overlay_filter: i32,
+    #[serde(rename = "clipCooldownMs")]
+    pub clip_cooldown_ms: u64,
+    pub active: bool,
+    pub replay: bool,
+    pub recording: bool,
+    pub paused: bool,
+    pub seconds: f64,
+    pub elapsed: f64,
+    pub peaks: [i32; 3],
+    pub drops: i32,
+    pub memory: usize,
+}
+
+#[derive(Debug)]
+pub enum Update {
+    State(Status),
+    Info(String),
+    Log(String),
+    Done,
+}
+
+#[derive(Debug)]
+pub struct Session {
+    tx: Option<Sender<(CaptureCommand, i64)>>,
+    pub rx: Receiver<Update>,
+    handle: Option<JoinHandle<()>>,
+}
+
+impl Session {
+    #[must_use]
+    pub fn start(
+        settings: Settings,
+        source: Source,
+        initial: CaptureCommand,
+        out: Results,
+        budget: Budget,
+    ) -> Self {
+        let (tx, cmd_rx) = bounded(64);
+        let (update_tx, update_rx) = bounded(UPDATE_CAPACITY);
+        let handle = thread::spawn(move || {
+            Controller::run(settings, source, &cmd_rx, &update_tx, initial, out, budget);
+            let _ = update_tx.try_send(Update::Done);
+        });
+        Self { tx: Some(tx), rx: update_rx, handle: Some(handle) }
+    }
+
+    pub fn send(&self, cmd: CaptureCommand, timestamp_us: i64) -> bool {
+        self.tx.as_ref().is_some_and(|tx| tx.try_send((cmd, timestamp_us)).is_ok())
+    }
+
+    pub fn stop(&mut self) {
+        // A full queue must not block shutdown. Disconnect after all accepted commands.
+        self.tx = None;
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+struct Controller {
+    cfg: Settings,
+    game: String,
+    status: Status,
+    tracks: Vec<Track>,
+    budget: Budget,
+    updates: Sender<Update>,
+    out: Results,
+    ring: VecDeque<Packet>,
+    ids: VecDeque<i64>,
+    requests: VecDeque<Request>,
+    clip_cooldown: ClipCooldown,
+    last: [i64; TrackId::COUNT],
+    writer: Option<Sender<WriteCommand>>,
+    running_from: Option<i64>,
+    written: i64,
+    rec_start: i64,
+    cut: Option<(i64, bool)>,
+    pending_audio: VecDeque<Packet>,
+    jobs: Arc<AtomicUsize>,
+    replay_from: i64,
+}
+
+impl Controller {
+    fn publish(&self, update: Update) {
+        // Sole producer. Reserve the last slot for Update::Done even with a hidden UI.
+        if self.updates.len() < UPDATE_CAPACITY - 1 {
+            let _ = self.updates.try_send(update);
+        }
+    }
+
+    fn note(&self, text: impl Into<String>) {
+        let msg = text.into();
+        self.publish(Update::Info(msg.clone()));
+        self.publish(Update::Log(msg));
+    }
+
+    fn publish_state(&mut self, t: i64) {
+        self.status.clip_cooldown_ms =
+            self.clip_cooldown.remaining_ms(t, self.last_for(TrackId::Video));
+        if self.updates.len() < 4 {
+            self.publish(Update::State(self.status.clone()));
+        }
+    }
+
+    fn job(&self) -> Job {
+        Job {
+            dir: PathBuf::from(&self.cfg.dir),
+            game: self.game.clone(),
+            fps: self.cfg.fps,
+            tracks: self.tracks.clone(),
+        }
+    }
+
+    fn ready(&self) -> bool {
+        self.tracks.len() == self.cfg.expected_track_count()
+    }
+
+    fn last_for(&self, track: TrackId) -> i64 {
+        self.last.get(track.as_index()).copied().unwrap_or(0)
+    }
+
+    fn start_writer(&mut self) -> bool {
+        let (tx, rx) = bounded(768);
+        let job = self.job();
+        let out = self.out.clone();
+        if let Err(error) = thread::Builder::new().name("VOID record".into()).spawn(move || {
+            let _ = out.send(job.record(&rx));
+        }) {
+            self.close_writer();
+            self.note(format!("Не удалось запустить запись · {error}"));
+            return false;
+        }
+        self.writer = Some(tx);
+        true
+    }
+
+    fn close_writer(&mut self) {
+        self.cut = None;
+        self.pending_audio.clear();
+        if let Some(tx) = self.writer.take() {
+            if tx.send_timeout(WriteCommand::Finish, Duration::from_secs(2)).is_ok() {
+                self.note("Запись выключена");
+            } else {
+                self.note("Запись прервана. Проверьте незавершённые файлы");
+            }
+        }
+        self.running_from = None;
+        self.status.recording = false;
+        self.status.paused = false;
+    }
+
+    fn write(&mut self, packet: &Packet) {
+        if self.cut.is_some_and(|(t, _)| packet.pts_us >= t)
+            || !self.status.recording
+            || self.status.paused
+            || packet.pts_us < self.rec_start
+        {
+            return;
+        }
+        let starting = self.writer.is_none();
+        let origin = if let Some(base) = self.running_from {
+            base
+        } else {
+            if !packet.is_idr() || !self.ready() {
+                return;
+            }
+            if starting && !self.start_writer() {
+                return;
+            }
+            self.rec_start = packet.pts_us;
+            let base = packet.pts_us.saturating_sub(self.written);
+            self.running_from = Some(base);
+            base
+        };
+        let rel_us = packet.pts_us.saturating_sub(origin);
+        if rel_us < 0 {
+            return;
+        }
+        if self
+            .writer
+            .as_ref()
+            .is_some_and(|tx| tx.try_send(WriteCommand::Data(packet.clone(), rel_us)).is_err())
+        {
+            self.writer = None;
+            self.close_writer();
+            self.note("Запись остановлена. Диск не успевает или файл недоступен");
+            return;
+        }
+        if starting {
+            self.note("Запись включена");
+        }
+        self.written = self.written.max(rel_us.saturating_add(packet.duration_us));
+    }
+
+    fn push(&mut self, packet: Packet) {
+        if let Some(slot) = self.last.get_mut(packet.track.as_index()) {
+            *slot = packet.pts_us.saturating_add(packet.duration_us);
+        }
+        let video_last = self.last_for(TrackId::Video);
+        if packet.track.is_audio()
+            && packet.pts_us >= video_last
+            && self.status.recording
+            && !self.status.paused
+        {
+            if self.pending_audio.len() < 1700 {
+                self.pending_audio.push_back(packet.clone());
+            }
+        } else {
+            self.write(&packet);
+            if matches!(packet.track, TrackId::Video) {
+                while self.pending_audio.front().is_some_and(|q| q.pts_us < video_last) {
+                    if let Some(queued) = self.pending_audio.pop_front() {
+                        self.write(&queued);
+                    }
+                }
+            }
+        }
+        self.finish_cut(packet.pts_us);
+        if (!self.status.replay && self.requests.is_empty()) || packet.pts_us < self.replay_from {
+            return;
+        }
+        if packet.is_idr() {
+            self.ids.push_back(packet.pts_us);
+        }
+        if !self.ids.is_empty() {
+            self.ring.push_back(packet);
+        }
+    }
+
+    fn finish_cut(&mut self, current_us: i64) {
+        let Some((cut_at, pause)) = self.cut else {
+            return;
+        };
+        if self.tracks.iter().any(|t| self.last_for(t.id) < cut_at)
+            && current_us < cut_at.saturating_add(US)
+        {
+            return;
+        }
+        self.cut = None;
+        if pause {
+            self.status.paused = true;
+            self.pending_audio.clear();
+            self.running_from = None;
+            self.note("Запись на паузе");
+        } else {
+            self.close_writer();
+        }
+    }
+
+    fn sweep(&mut self) {
+        let video_last = self.last_for(TrackId::Video);
+        let cutoff = if self.status.replay {
+            video_last.saturating_sub(self.cfg.before.saturating_add(1).saturating_mul(US))
+        } else {
+            i64::MAX
+        };
+        trim_history(
+            &mut self.ids,
+            &mut self.ring,
+            &self.requests,
+            &self.budget,
+            cutoff,
+            encoder_reserve(self.cfg.mbps),
+        );
+        if !self.status.replay && self.requests.is_empty() {
+            self.ring.clear();
+            self.ids.clear();
+        }
+        #[allow(clippy::cast_precision_loss)]
+        let us_f64 = US as f64;
+        self.status.seconds = if self.status.replay {
+            self.ids.front().map_or(0.0, |&t| {
+                #[allow(clippy::cast_precision_loss)]
+                let secs = video_last.saturating_sub(t).max(0) as f64 / us_f64;
+                secs
+            })
+        } else {
+            0.0
+        };
+        #[allow(clippy::cast_precision_loss)]
+        {
+            self.status.elapsed = self.written as f64 / us_f64;
+        }
+        self.status.memory = self.budget.used();
+    }
+
+    fn clip(&mut self, t: i64) {
+        if !self.status.replay {
+            self.note("Сначала включите мгновенный повтор");
+            return;
+        }
+        let video_end = self.last_for(TrackId::Video);
+        let wait_ms = self.clip_cooldown.remaining_ms(t, video_end);
+        if wait_ms != 0 {
+            if !self.clip_cooldown.logged {
+                self.clip_cooldown.logged = true;
+                self.publish(Update::Log(format!(
+                    "Повторное нажатие пропущено · осталось {wait_ms} мс"
+                )));
+            }
+            return;
+        }
+        let reserve = encoder_reserve(self.cfg.mbps);
+        if self.budget.used().saturating_add(reserve) > LIMIT {
+            self.sweep();
+        }
+        if video_end.saturating_add(2 * US) < t || !self.ready() {
+            self.note("Буфер ещё не готов или окно свёрнуто");
+            return;
+        }
+        let Some(request) = Request::mark(&self.ids, t, self.cfg.before.saturating_mul(US)) else {
+            self.note("Буфер ещё не готов");
+            return;
+        };
+        if self.jobs.load(Ordering::Acquire).saturating_add(self.requests.len()) >= MAX_JOBS {
+            self.note("Сохраняются четыре клипа. Подождите завершения");
+            return;
+        }
+        if self.budget.used().saturating_add(reserve) > LIMIT {
+            self.note("Недостаточно места в буфере для нового запроса");
+            return;
+        }
+        // A request is immutable once accepted. Drain only samples that were
+        // captured by the trigger time, including the delayed WASAPI packets.
+        self.requests.push_back(request);
+        self.clip_cooldown = ClipCooldown::start(t, self.cfg.before);
+        self.note("Сохраняю клип…");
+        let current = now();
+        self.publish_state(current);
+        self.export(false, current);
+    }
+
+    fn export(&mut self, force: bool, current_us: i64) {
+        let limit = self.tracks.iter().map(|t| self.last_for(t.id)).min().unwrap_or(0);
+        let video_last = self.last_for(TrackId::Video);
+        while self
+            .requests
+            .front()
+            .is_some_and(|r| force || r.end_us <= limit || current_us.saturating_sub(r.end_us) > US)
+        {
+            let Some(request) = self.requests.pop_front() else {
+                break;
+            };
+            let end = request.end_us.min(video_last);
+            let mut list = request.packets(&self.ring, end);
+            let marks = [end.saturating_sub(request.start_us)];
+            let job = self.job();
+            let out = self.out.clone();
+            let guard = JobGuard::acquire(&self.jobs);
+            if let Err(error) = thread::Builder::new().name("VOID clip".into()).spawn(move || {
+                list.sort_by_key(|p| (p.pts_us, p.track));
+                let result = job
+                    .clip(list, request.start_us, &marks)
+                    .map(|text| text.replacen("Видео сохранено", "Клип сохранён", 1));
+                drop(guard);
+                let _ = out.send(result);
+            }) {
+                self.note(format!("Не удалось запустить сохранение клипа · {error}"));
+            }
+        }
+    }
+
+    fn act(&mut self, cmd: CaptureCommand, t: i64) -> bool {
+        match cmd {
+            CaptureCommand::Replay => {
+                self.status.replay = !self.status.replay;
+                if self.status.replay {
+                    self.replay_from = t;
+                    self.note("Мгновенный повтор включён");
+                } else {
+                    self.export(true, t);
+                    self.ids.clear();
+                    self.ring.clear();
+                    self.clip_cooldown = ClipCooldown::default();
+                    self.note("Повтор выключен");
+                }
+            }
+            CaptureCommand::Clip => self.clip(t),
+            CaptureCommand::Record => {
+                if self.status.recording {
+                    if self.writer.is_none() {
+                        self.close_writer();
+                        self.note("Запись отменена до первого ключевого кадра");
+                    } else if self.status.paused {
+                        self.close_writer();
+                    } else {
+                        self.cut = Some((t, false));
+                    }
+                } else {
+                    self.rec_start = t;
+                    self.written = 0;
+                    self.status.recording = true;
+                }
+            }
+            CaptureCommand::Pause if self.status.recording => {
+                if self.status.paused {
+                    self.status.paused = false;
+                    self.rec_start = t;
+                    self.note("Запись продолжится со следующего ключевого кадра");
+                } else if self.cut.is_none() {
+                    self.cut = Some((t, true));
+                }
+            }
+            CaptureCommand::Mark if self.status.recording && !self.status.paused => {
+                if let Some(writer) = &self.writer {
+                    if writer.try_send(WriteCommand::Mark(self.written)).is_ok() {
+                        self.note("Метка добавлена");
+                    } else {
+                        self.note("Не удалось поставить метку");
+                    }
+                }
+            }
+            CaptureCommand::Stop => return true,
+            _ => self.note("Сначала начните запись"),
+        }
+        !self.status.recording && !self.status.replay
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn run(
+        settings: Settings,
+        source: Source,
+        cmd_rx: &Receiver<(CaptureCommand, i64)>,
+        updates: &Sender<Update>,
+        init: CaptureCommand,
+        out: Results,
+        budget: Budget,
+    ) {
+        let stop = Arc::new(AtomicBool::new(false));
+        let (tx, rx) = bounded(1024);
+        let mut threads = Vec::new();
+        let mut controller = Self {
+            cfg: settings.clone(),
+            game: if source.exe.is_empty() { source.name.clone() } else { source.exe.clone() },
+            status: Status { active: true, ..Default::default() },
+            tracks: Vec::new(),
+            budget: budget.clone(),
+            updates: updates.clone(),
+            out,
+            ring: VecDeque::new(),
+            ids: VecDeque::new(),
+            requests: VecDeque::new(),
+            clip_cooldown: ClipCooldown::default(),
+            last: [0; TrackId::COUNT],
+            writer: None,
+            running_from: None,
+            written: 0,
+            rec_start: 0,
+            cut: None,
+            pending_audio: VecDeque::new(),
+            jobs: Arc::new(AtomicUsize::new(0)),
+            replay_from: 0,
+        };
+        controller.act(init, now());
+        let monitor = source.monitor;
+        threads.push(spawn_video(
+            source.clone(),
+            settings.clone(),
+            tx.clone(),
+            Arc::clone(&stop),
+            budget.clone(),
+        ));
+        if settings.audio != "off" {
+            threads.push(spawn_audio(source, settings, tx.clone(), Arc::clone(&stop), budget));
+        }
+        drop(tx);
+
+        let mut ends = threads.len();
+        let mut stopping = false;
+        let timer = crossbeam_channel::tick(Duration::from_millis(100));
+        let disconnected = crossbeam_channel::never();
+        while ends > 0 {
+            let commands = if stopping { &disconnected } else { cmd_rx };
+            select! {
+                recv(commands) -> action => {
+                    if let Ok((cmd, t)) = action {
+                        stopping = controller.act(cmd, t);
+                    } else {
+                        stopping = true;
+                    }
+                },
+                recv(rx) -> msg => match msg {
+                    Ok(CaptureMsg::Track(track)) => {
+                        controller.tracks.push(track);
+                        controller.tracks.sort_by_key(|x| x.id);
+                    }
+                    Ok(CaptureMsg::Packet(packet)) => controller.push(packet),
+                    Ok(CaptureMsg::Event(event)) => match event {
+                        CaptureEvent::Fatal(text) | CaptureEvent::SourceClosed(text) => {
+                            controller.note(text);
+                            stopping = true;
+                        }
+                        CaptureEvent::OverlayFilter(id) if monitor && id > 0 => {
+                            controller.status.overlay_filter = id;
+                            controller.publish_state(now());
+                        }
+                        CaptureEvent::VideoDrops(count) => {
+                            controller.status.drops = controller.status.drops.saturating_add(count);
+                        }
+                        CaptureEvent::AudioPeak { channel, percent } => {
+                            if let Some(slot) = controller.status.peaks.get_mut(channel) {
+                                *slot = percent;
+                            }
+                        }
+                        CaptureEvent::Log(text) => {
+                            controller.publish(Update::Log(text));
+                        }
+                        _ => {}
+                    },
+                    Ok(CaptureMsg::End) => {
+                        ends = ends.saturating_sub(1);
+                        stopping = true;
+                    }
+                    Err(_) => break,
+                },
+                recv(timer) -> _ => {
+                    let t = now();
+                    controller.finish_cut(t);
+                    controller.export(false, t);
+                    controller.sweep();
+                    let video_last = controller.last_for(TrackId::Video);
+                    if video_last != 0 && t.saturating_sub(video_last) > 8 * US && !stopping {
+                        controller.note("Окно не отдаёт кадры. Захват остановлен");
+                        stopping = true;
+                    }
+                    if !controller.status.recording && !controller.status.replay {
+                        stopping = true;
+                    }
+                    controller.publish_state(t);
+                }
+            }
+            if stopping {
+                stop.store(true, Ordering::Release);
+            }
+        }
+        controller.export(true, now());
+        controller.close_writer();
+        for handle in threads {
+            let _ = handle.join();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn burst_does_not_extend_or_duplicate_a_clip() {
+        let ids = (0..=100).map(|t| t * US).collect();
+        let mut cooldown = ClipCooldown::default();
+        let mut requests = Vec::new();
+        for ms in [6000, 6150, 6590, 7000, 8000, 8080, 8999, 9000] {
+            let t = ms * 1000;
+            if cooldown.remaining_ms(t, t) == 0 {
+                let clip = Request::mark(&ids, t, 4 * US).unwrap();
+                requests.push((clip.start_us, clip.end_us));
+                cooldown = ClipCooldown::start(t, 4);
+            }
+        }
+        assert_eq!(requests, [(2 * US, 6 * US), (5 * US, 9 * US)]);
+    }
+
+    #[test]
+    fn queued_press_and_stalled_video_use_the_slower_clock() {
+        let t = 10 * US;
+        let cooldown = ClipCooldown::start(t, 90);
+        assert_eq!(cooldown.remaining_ms(t, t), 3000);
+        assert_eq!(cooldown.remaining_ms(t - 1, t + 5 * US), 3000);
+        assert_eq!(cooldown.remaining_ms(t + US, t + 7 * US), 2000);
+        assert_eq!(cooldown.remaining_ms(t + 6 * US, t - 1000), 3000);
+        assert_eq!(cooldown.remaining_ms(t + 6 * US, t + US), 2000);
+        assert_eq!(cooldown.remaining_ms(t + 6 * US, t + 3 * US - 1), 1);
+        assert_eq!(cooldown.remaining_ms(t + 6 * US, t + 3 * US), 0);
+    }
+
+    #[test]
+    fn cooldown_never_exceeds_the_selected_duration() {
+        for seconds in 1..=90 {
+            let cooldown = ClipCooldown::start(US, seconds);
+            let duration = seconds.min(3);
+            let end = US + duration * US;
+            assert_eq!(cooldown.remaining_ms(US, 0), u64::try_from(duration).unwrap() * 1000);
+            assert_eq!(cooldown.remaining_ms(end - 1, end), 1);
+            assert_eq!(cooldown.remaining_ms(end, end), 0);
+        }
+    }
+
+    #[test]
+    fn session_drop_joins_with_both_channels_full() {
+        let (tx, cmd) = bounded(1);
+        let (send, rx) = bounded(1);
+        tx.try_send((CaptureCommand::Clip, 42)).unwrap();
+        send.try_send(Update::State(Status::default())).unwrap();
+        let (ended, joined) = bounded(1);
+        let worker = thread::spawn(move || {
+            assert_eq!(cmd.recv_timeout(Duration::from_secs(1)), Ok((CaptureCommand::Clip, 42)));
+            assert_eq!(
+                cmd.recv_timeout(Duration::from_secs(1)),
+                Err(crossbeam_channel::RecvTimeoutError::Disconnected)
+            );
+            assert!(send.try_send(Update::Done).is_err());
+            ended.send(()).unwrap();
+        });
+        let mut session = Session { tx: Some(tx), rx, handle: Some(worker) };
+        session.stop();
+        assert!(joined.try_recv().is_ok());
+        assert!(!session.send(CaptureCommand::Record, 0));
+    }
+}

@@ -1,21 +1,95 @@
-[package]
-name = "void-replay"
-version = "0.1.7"
+[workspace]
+resolver = "2"
+members = ["crates/*"]
+default-members = ["crates/app"]
+
+[workspace.package]
+version = "0.1.8"
 edition = "2024"
-description = "VOID//REPLAY – локальная запись игр и мгновенный повтор"
-[dependencies]
-anyhow="1"
-chrono="0.4"
-crossbeam-channel="0.5"
-serde={version="1",features=["derive"]}
-serde_json="1"
-tao="0.37"
-wry="0.57"
-rfd={version="0.17",default-features=false}
-dirs="7"
-[build-dependencies]
-cc="1"
+license = "MIT OR Apache-2.0"
+
+[workspace.dependencies]
+# Internal crates
+void-core = { path = "crates/core" }
+void-media = { path = "crates/media-ffmpeg" }
+void-platform-win = { path = "crates/platform-win" }
+void-storage = { path = "crates/storage" }
+void-engine = { path = "crates/engine" }
+void-ui = { path = "crates/ui" }
+
+# External crates
+anyhow = "1"
+thiserror = "2"
+chrono = "0.4"
+crossbeam-channel = "0.5"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+egui = "=0.38.1"
+eframe = { version = "=0.38.1", default-features = false, features = ["wgpu", "default_fonts"] }
+raw-window-handle = "0.6"
+rfd = { version = "0.17", default-features = false }
+dirs = "7"
+windows = "0.62"
+windows-core = "0.62"
+
+# -------------------------------------------------------------
+# Build profiles
+# -------------------------------------------------------------
+[profile.dev]
+opt-level = 1
+debug = true
+incremental = true
+codegen-units = 256
+
+[profile.dev.package."*"]
+opt-level = 3
+
 [profile.release]
-opt-level=2
-debug=0
-strip="debuginfo"
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true
+debug = false
+
+[profile.profiling]
+inherits = "release"
+debug = true
+strip = false
+
+# -------------------------------------------------------------
+# Unified aggressive workspace lints
+# -------------------------------------------------------------
+[workspace.lints.rust]
+unsafe_code = "forbid"
+unsafe_op_in_unsafe_fn = "deny"
+missing_debug_implementations = "warn"
+unreachable_pub = "warn"
+unused_qualifications = "warn"
+
+[workspace.lints.clippy]
+all = { level = "deny", priority = -1 }
+pedantic = { level = "deny", priority = -1 }
+nursery = { level = "deny", priority = -1 }
+
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+unreachable = "deny"
+indexing_slicing = "deny"
+dbg_macro = "deny"
+clone_on_ref_ptr = "deny"
+mem_forget = "deny"
+undocumented_unsafe_blocks = "deny"
+multiple_unsafe_ops_per_block = "deny"
+cast_lossless = "deny"
+cast_possible_truncation = "warn"
+cast_sign_loss = "warn"
+cast_possible_wrap = "warn"
+
+# Reduce noisy doc boilerplate on internal workspace crates
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+module_name_repetitions = "allow"

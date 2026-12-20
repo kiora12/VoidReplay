@@ -1,0 +1,30 @@
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true
+allow-indexing-slicing-in-tests = true
+doc-valid-idents = [
+    "..",
+    "FFmpeg",
+    "NVENC",
+    "D3D11",
+    "D3D11VA",
+    "DXGI",
+    "WASAPI",
+    "WinRT",
+    "Win32",
+    "WebView2",
+    "HWND",
+    "HMONITOR",
+    "HRGN",
+    "HANDLE",
+    "QPC",
+    "PCM",
+    "AAC",
+    "GOP",
+    "IDR",
+    "SPS",
+    "PPS",
+    "NV12",
+    "BGRA",
+    "MP4",
+]

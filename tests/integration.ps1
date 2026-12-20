@@ -1,4 +1,4 @@
-﻿<#
+<#
     .\tests\integration.ps1 -Bin .\dist
     .\tests\integration.ps1 -Bin .\dist -Stress
     .\tests\integration.ps1 -Bin .\dist -VideoProfile fast60
@@ -135,7 +135,7 @@ try {
         if ($fixture.HasExited) { throw 'Тестовое окно преждевременно закрылось.' }
         if ($clock.Elapsed.TotalSeconds -gt 10) { throw 'Тестовое окно не найдено за 10 секунд.' }
     } until ($fixture.MainWindowHandle -ne [IntPtr]::Zero -and $fixture.MainWindowTitle -eq 'VOID Test Pattern')
-    $params = '--test-fixture "{0}" {1} {2} {3}' -f $run, $fixture.Id, $mode, $duration
+    $params = '--test-fixture "{0}" {1} {2} {3}' -f $run, $fixture.Id, $mode, ($SoakMinutes * 60)
     Write-Host "Захват тестового окна PID $($fixture.Id), режим $mode, $duration с."
     $recorder = Start-TestChild $app $params
     if (-not $recorder.WaitForExit(($duration + 120) * 1000)) {
@@ -158,7 +158,7 @@ if ($recorderCode -ne 0) {
 }
 
 $notices = @(Get-Content -LiteralPath "$run\.void-test\void.log" -Encoding UTF8)
-foreach ($notice in 'Запись включена','Запись выключена','Запись сохранена','Сохраняю клип…','Клип сохранён') {
+foreach ($notice in 'Запись включена','Запись выключена','Видео сохранено','Сохраняю клип…','Клип сохранён') {
     $expectedCount = if ($notice -in 'Клип сохранён','Сохраняю клип…') { $expectedClips } else { 1 }
     if (@($notices | Where-Object { $_.Contains($notice) }).Count -ne $expectedCount) {
         Add-TestFailure "Не совпало число уведомлений «$notice». Ожидалось $expectedCount."

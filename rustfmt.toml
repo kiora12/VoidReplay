@@ -1,0 +1,11 @@
+edition = "2024"
+max_width = 100
+newline_style = "Unix"
+use_small_heuristics = "Max"
+reorder_imports = true
+
+# Nightly-only options (run via: cargo +nightly fmt)
+# imports_granularity = "Crate"
+# group_imports = "StdExternalCrate"
+# wrap_comments = true
+# comment_width = 80

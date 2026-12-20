@@ -1,0 +1,47 @@
+[package]
+name = "void-media"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# Override ONLY unsafe_code so this narrow FFI crate can call FFmpeg C DLLs.
+# All other aggressive lints (unsafe_op_in_unsafe_fn, undocumented_unsafe_blocks,
+# multiple_unsafe_ops_per_block, unwrap_used, expect_used, panic, indexing_slicing,
+# pedantic, nursery, etc.) remain enforced at deny level.
+[lints.rust]
+unsafe_code = "allow"
+unsafe_op_in_unsafe_fn = "deny"
+missing_debug_implementations = "warn"
+unreachable_pub = "warn"
+unused_qualifications = "warn"
+
+[lints.clippy]
+all = { level = "deny", priority = -1 }
+pedantic = { level = "deny", priority = -1 }
+nursery = { level = "deny", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+unreachable = "deny"
+indexing_slicing = "deny"
+dbg_macro = "deny"
+clone_on_ref_ptr = "deny"
+mem_forget = "deny"
+undocumented_unsafe_blocks = "deny"
+multiple_unsafe_ops_per_block = "deny"
+cast_lossless = "deny"
+cast_possible_truncation = "warn"
+cast_sign_loss = "warn"
+cast_possible_wrap = "warn"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+module_name_repetitions = "allow"
+
+[dependencies]
+thiserror = { workspace = true }
+void-core = { workspace = true }
+
+[build-dependencies]
+bindgen = "0.71"

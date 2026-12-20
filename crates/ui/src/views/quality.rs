@@ -1,0 +1,455 @@
+//! Video presets and recording settings. The host owns folder selection and
+//! approval of the executable used for automatic recording.
+
+use egui::{
+    Align, Button, ComboBox, Label, Layout, RichText, Slider, Stroke, TextWrapMode, Ui, vec2,
+};
+use std::ops::RangeInclusive;
+use void_core::Settings;
+
+use crate::{
+    UiCommand, UiState,
+    design::{card, toggle},
+    format_bytes,
+    theme::{self, Colors},
+};
+
+pub(super) fn title(ui: &mut Ui, text: &str) {
+    ui.label(RichText::new(text).monospace().size(16.0));
+}
+
+pub(super) fn hint(ui: &mut Ui, c: Colors, text: &str) {
+    ui.label(RichText::new(text).size(13.).color(c.sub));
+}
+
+pub(super) fn choice(
+    ui: &mut Ui,
+    c: Colors,
+    text: &str,
+    selected: bool,
+    width: f32,
+    height: f32,
+) -> bool {
+    let color = if selected { c.accent } else { c.fg };
+    let mut b = Button::new(RichText::new(text).monospace().size(14.).color(color))
+        .min_size(vec2(width, height))
+        .corner_radius(11);
+    if selected {
+        b = b.fill(c.accent.gamma_multiply(0.13)).stroke(Stroke::new(1., c.accent));
+    }
+    ui.add(b).clicked()
+}
+
+// Constrain both halves. A long executable name, device or path should never
+// push controls past the right edge of a narrow viewport.
+pub(super) fn row(
+    ui: &mut Ui,
+    width: f32,
+    left: impl FnOnce(&mut Ui),
+    right: impl FnOnce(&mut Ui),
+) {
+    ui.horizontal(|ui| {
+        let left_width = (ui.available_width() - width - ui.spacing().item_spacing.x).max(1.);
+        let left_rect = ui
+            .allocate_ui_with_layout(vec2(left_width, 19.), Layout::top_down(Align::Min), |ui| {
+                ui.set_width(left_width);
+                ui.spacing_mut().item_spacing.y = 3.;
+                left(ui);
+            })
+            .response
+            .rect;
+        let height = (left_rect.height() + 10.).max(36.);
+        ui.allocate_ui_with_layout(
+            vec2(width, height),
+            Layout::left_to_right(Align::Center),
+            |ui| {
+                ui.set_width(width);
+                right(ui);
+            },
+        );
+    });
+}
+
+pub(super) fn field(ui: &mut Ui, c: Colors, id: &str, text: &str, body: impl FnOnce(&mut Ui)) {
+    ui.scope(|ui| {
+        ui.visuals_mut().widgets.inactive.weak_bg_fill = c.field;
+        ui.visuals_mut().widgets.inactive.bg_fill = c.field;
+        ui.spacing_mut().button_padding = vec2(10., 7.);
+        ui.spacing_mut().interact_size.y = 36.;
+        ComboBox::from_id_salt(id)
+            .width(ui.available_width())
+            .truncate()
+            .selected_text(RichText::new(text).family(egui::FontFamily::Proportional).size(14.))
+            .show_ui(ui, |ui| {
+                ui.style_mut().wrap_mode = Some(TextWrapMode::Truncate);
+                ui.spacing_mut().item_spacing.y = 3.;
+                body(ui);
+            })
+            .response
+            .on_hover_text(text);
+    });
+}
+
+pub(super) fn range<N: egui::emath::Numeric + std::fmt::Display>(
+    ui: &mut Ui,
+    c: Colors,
+    value: &mut N,
+    bounds: RangeInclusive<N>,
+    unit: &str,
+    label_width: f32,
+) -> bool {
+    let changed = ui
+        .scope(|ui| {
+            ui.spacing_mut().interact_size.y = 19.;
+            ui.spacing_mut().slider_rail_height = 4.;
+            ui.spacing_mut().slider_width =
+                (ui.available_width() - label_width - ui.spacing().item_spacing.x).max(50.);
+            let v = ui.visuals_mut();
+            v.selection.bg_fill = c.accent;
+            v.widgets.inactive.bg_fill = theme::mix(c.bg, c.fg, 0.038);
+            v.widgets.inactive.fg_stroke = Stroke::new(3., c.accent);
+            v.widgets.hovered.bg_fill = c.accent;
+            v.widgets.hovered.fg_stroke = Stroke::new(1., c.accent);
+            v.widgets.active = v.widgets.hovered;
+            ui.add(
+                Slider::new(value, bounds).show_value(false).trailing_fill(true).smart_aim(false),
+            )
+            .changed()
+        })
+        .inner;
+    ui.add_sized(
+        [label_width, 22.],
+        Label::new(RichText::new(format!("{value}{unit}")).color(c.accent)).halign(Align::Max),
+    );
+    changed
+}
+
+fn choose_video(cfg: &mut Settings, fps: i32, fast: bool) {
+    cfg.width = 1920;
+    cfg.height = 1080;
+    cfg.fps = fps;
+    if fast {
+        cfg.mbps = 25;
+    } else if cfg.fast_nvenc && cfg.mbps == 25 {
+        cfg.mbps = 20;
+    }
+    cfg.fast_nvenc = fast;
+}
+
+fn profile(cfg: &mut Settings) {
+    choose_video(cfg, 60, false);
+    cfg.mbps = 20;
+    cfg.bitrates = [320, 128, 192];
+    cfg.before = 30;
+}
+
+// Nominal decimal GB/h. At 1 kbit/s the payload grows by 450000 bytes/h.
+fn per_hour(cfg: &Settings) -> String {
+    let [mix, mic, chat] = cfg.bitrates;
+    let mut kbps = i64::from(cfg.mbps) * 1000;
+    if cfg.audio != "off" {
+        kbps += i64::from(mix);
+        if cfg.separate {
+            kbps += i64::from(mix);
+            if !cfg.mic.is_empty() {
+                kbps += i64::from(mic);
+            }
+            if cfg.audio == "game" && cfg.chat != 0 {
+                kbps += i64::from(chat);
+            }
+        }
+    }
+    let tenths = (kbps * 45 + 5000) / 10000;
+    format!("{},{} ГБ/ч", tenths / 10, tenths % 10)
+}
+
+fn modes(ui: &mut Ui, c: Colors, cfg: &mut Settings) -> bool {
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        let width = (ui.available_width() - 2. * ui.spacing().item_spacing.x) / 3.;
+        for (name, fps, fast) in
+            [("Экономный", 30, false), ("Обычный", 60, false), ("Лёгкий 60", 60, true)]
+        {
+            let selected = cfg.height == 1080
+                && cfg.fps == fps
+                && cfg.fast_nvenc == fast
+                && (!fast || cfg.mbps == 25);
+            let label = format!("{name}\n1080p{fps} · {}", if fast { "P2" } else { "P4" });
+            if choice(ui, c, &label, selected, width, 54.) {
+                choose_video(cfg, fps, fast);
+                changed = true;
+            }
+        }
+    });
+    hint(
+        ui,
+        c,
+        "«Лёгкий 60» ускоряет кодирование. При 25 вместо 20 Мбит/с видео занимает примерно на 25% больше места. В сложных сценах качество может отличаться.",
+    );
+    ui.add_space(4.);
+    let mut preset = cfg.clone();
+    profile(&mut preset);
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 120.), egui::Sense::hover());
+    crate::design::glass(ui, r, theme::mix(c.card, c.accent, 0.065), c.card, c.radius);
+    ui.painter().rect_stroke(r, c.radius, Stroke::new(1., c.line), egui::StrokeKind::Inside);
+    let button = egui::Rect::from_center_size(r.right_center() - vec2(109., 0.), vec2(178., 38.));
+    let usage = format!("Около {} с выбранными дорожками", per_hour(&preset));
+    for (offset, text, size, heading, fg) in [
+        (27., "1080p60 · RTX 2060 Super", 16., true, c.fg),
+        (50., "NVENC P4 · 20 Мбит/с · AAC 320 / 128 / 192 кбит/с", 13., false, c.sub),
+        (72., "Клип за последние 30 секунд", 13., false, c.sub),
+        (94., usage.as_str(), 13., false, c.accent),
+    ] {
+        let rect = egui::Rect::from_min_size(
+            r.min + vec2(20., offset - 11.),
+            vec2((button.left() - r.left() - 34.).max(0.), 22.),
+        );
+        crate::design::clipped(ui, rect, text, size, heading, fg);
+    }
+    if crate::design::Action::new("Применить профиль", "")
+        .kind(crate::design::Kind::Primary)
+        .draw(ui, button, c, "apply-video-profile")
+        .clicked()
+    {
+        *cfg = preset;
+        changed = true;
+    }
+    changed
+}
+
+#[allow(clippy::too_many_lines)]
+pub fn render(ui: &mut Ui, state: &UiState, commands: &mut Vec<UiCommand>) {
+    let mut cfg = state.settings.clone();
+    let c = theme::colors(&cfg.theme, &cfg.accent);
+    let mut changed = modes(ui, c, &mut cfg);
+    ui.add_space(8.);
+    title(ui, "Параметры видео");
+    card(ui, c, |ui| {
+        ui.spacing_mut().item_spacing.y = 8.;
+        let w = (ui.available_width() * 0.43).min(260.);
+        row(
+            ui,
+            w,
+            |ui| {
+                ui.label(RichText::new("Разрешение").monospace());
+            },
+            |ui| {
+                field(ui, c, "resolution", &format!("{} × {}", cfg.width, cfg.height), |ui| {
+                    for (w, h) in [(1920, 1080), (1280, 720)] {
+                        if ui.selectable_label(cfg.height == h, format!("{w} × {h}")).clicked() {
+                            cfg.width = w;
+                            cfg.height = h;
+                            changed = true;
+                        }
+                    }
+                });
+            },
+        );
+        ui.separator();
+        row(
+            ui,
+            w,
+            |ui| {
+                ui.label(RichText::new("Частота кадров").monospace());
+            },
+            |ui| {
+                field(ui, c, "fps", &format!("{} кадр/с", cfg.fps), |ui| {
+                    for fps in [60, 30] {
+                        changed |= ui
+                            .selectable_value(&mut cfg.fps, fps, format!("{fps} кадр/с"))
+                            .changed();
+                    }
+                });
+            },
+        );
+        ui.separator();
+        row(
+            ui,
+            ui.available_width() * 0.55,
+            |ui| {
+                ui.label(RichText::new("Битрейт видео").monospace());
+            },
+            |ui| {
+                changed |= range(ui, c, &mut cfg.mbps, 5..=80, " Мбит/с", 85.);
+            },
+        );
+        ui.separator();
+        row(
+            ui,
+            43.,
+            |ui| {
+                ui.label(RichText::new("Ускоренный режим NVENC P2").monospace());
+                hint(ui, c, "При отключении вернётся P4 с текущим битрейтом и разрешением.");
+            },
+            |ui| {
+                changed |= toggle(ui, &mut cfg.fast_nvenc, c.accent);
+            },
+        );
+        ui.separator();
+        let app =
+            state.sources.iter().find(|s| s.id == cfg.source && !s.monitor && !s.path.is_empty());
+        let enabled = cfg.auto || app.is_some();
+        let auto = if enabled {
+            let exe = app.map_or(&cfg.auto_exe, |s| &s.exe);
+            format!("Начинать запись при запуске {exe}, пока VOID открыт.")
+        } else {
+            "Сначала выберите окно игры в разделе «Захват».".into()
+        };
+        row(
+            ui,
+            43.,
+            |ui| {
+                ui.label(RichText::new("Автозапись игры").monospace());
+                hint(ui, c, &auto);
+            },
+            |ui| {
+                ui.add_enabled_ui(enabled, |ui| {
+                    changed |= toggle(ui, &mut cfg.auto, c.accent);
+                });
+            },
+        );
+    });
+    ui.add_space(8.);
+    title(ui, "Мгновенный повтор");
+    card(ui, c, |ui| {
+        row(
+            ui,
+            ui.available_width() * 0.55,
+            |ui| {
+                ui.label(RichText::new("Длительность клипа").monospace());
+            },
+            |ui| {
+                changed |= range(ui, c, &mut cfg.before, 1..=90, " с", 61.);
+            },
+        );
+    });
+    hint(
+        ui,
+        c,
+        "Если в буфере меньше времени, сохранится доступный фрагмент. Для следующего клипа нужно до 3 секунд нового видео.",
+    );
+    ui.add_space(8.);
+    title(ui, "Папка записей");
+    card(ui, c, |ui| {
+        row(
+            ui,
+            116.,
+            |ui| {
+                ui.add(Label::new(&cfg.dir).truncate()).on_hover_text(&cfg.dir);
+                let mut space = per_hour(&cfg);
+                if let Some(free) = state.free_bytes {
+                    space.push_str(&format!(" · Свободно {}", format_bytes(free)));
+                }
+                hint(ui, c, &space);
+            },
+            |ui| {
+                let (rect, _) = ui.allocate_exact_size(vec2(116., 36.), egui::Sense::hover());
+                if crate::design::Action::new("Изменить", "folder")
+                    .draw(ui, rect, c, "choose-directory")
+                    .clicked()
+                {
+                    commands.push(UiCommand::PickFolder);
+                }
+            },
+        );
+    });
+    if changed {
+        commands.push(UiCommand::UpdateSettings(Box::new(cfg)));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn native_tabs_fit_and_click_once_at_compact_and_standard_widths() {
+        use egui::{Context, Event, Modifiers, PointerButton, Pos2, RawInput, Rect, pos2};
+        for width in [570., 690.] {
+            for audio in [false, true] {
+                let ctx = Context::default();
+                theme::windows_fonts(&ctx);
+                theme::apply_theme(&ctx, "void", "violet");
+                let mut state = UiState::default();
+                state.settings.dir =
+                    "C:\\Videos\\".to_owned() + &"Папка с длинным названием ".repeat(7);
+                state.settings.mic = "test".into();
+                state.settings.separate = true;
+                state.mics.push(void_core::MicDevice {
+                    id: "test".into(),
+                    name: "Microphone Maono ".repeat(12),
+                });
+                let pos = if audio { pos2(width / 2., 90.) } else { pos2(width * 5. / 6., 26.) };
+                let click = |pressed| Event::PointerButton {
+                    pos,
+                    pressed,
+                    button: PointerButton::Primary,
+                    modifiers: Modifiers::NONE,
+                };
+                let mut commands = Vec::new();
+                for events in
+                    [vec![], vec![Event::PointerMoved(pos)], vec![click(true)], vec![click(false)]]
+                {
+                    let input = RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, 1400.))),
+                        events,
+                        ..RawInput::default()
+                    };
+                    ctx.run_ui(input, |ui| {
+                        if audio {
+                            crate::views::audio::render(ui, &state, &mut commands);
+                        } else {
+                            render(ui, &state, &mut commands);
+                        }
+                        let used = ui.min_rect().width();
+                        assert!(used <= width + 1., "audio={audio}, used {used} of {width}");
+                    })
+                    .drop_without_applying_deltas();
+                }
+                assert!(
+                    matches!(commands.as_slice(), [UiCommand::UpdateSettings(_)]),
+                    "width={width} audio={audio}, {commands:?}"
+                );
+                if let Some(UiCommand::UpdateSettings(cfg)) = commands.first() {
+                    if audio {
+                        assert_eq!(cfg.bitrates, [192, 96, 128]);
+                    } else {
+                        assert!(cfg.fast_nvenc);
+                        assert_eq!(cfg.mbps, 25);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn video_shortcuts_preserve_separate_audio_and_custom_recording_settings() {
+        let mut cfg = Settings {
+            bitrates: [192, 96, 160],
+            mic: "maono".into(),
+            chat: 11,
+            separate: true,
+            before: 45,
+            mbps: 35,
+            height: 720,
+            width: 1280,
+            ..Settings::default()
+        };
+        choose_video(&mut cfg, 30, false);
+        assert_eq!((cfg.width, cfg.height, cfg.fps, cfg.mbps), (1920, 1080, 30, 35));
+        choose_video(&mut cfg, 60, true);
+        assert!(cfg.fast_nvenc);
+        assert_eq!((cfg.fps, cfg.mbps, cfg.before), (60, 25, 45));
+        assert_eq!(cfg.bitrates, [192, 96, 160]);
+        choose_video(&mut cfg, 60, false);
+        assert_eq!(cfg.mbps, 20);
+        profile(&mut cfg);
+        assert_eq!(cfg.before, 30);
+        assert!(cfg.separate);
+        assert_eq!(per_hour(&cfg), "9,4 ГБ/ч");
+        cfg.separate = false;
+        assert_eq!(per_hour(&cfg), "9,1 ГБ/ч");
+        cfg.audio = "off".into();
+        assert_eq!(per_hour(&cfg), "9,0 ГБ/ч");
+    }
+}

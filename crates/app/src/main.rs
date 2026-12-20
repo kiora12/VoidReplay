@@ -1,0 +1,211 @@
+// Module: void-replay::main
+// Purpose: Windows GUI binary entrypoint, logging setup, data/output path resolution, and headless --test-fixture capture self-test harness.
+// Key items: data_dir, default_output_dir, log, fixture, self_test, main.
+// Notes: Installs a panic hook writing to void.log, parses CLI args, and either runs the automated capture benchmark/self-test or launches the eframe UI.
+
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
+mod ui;
+
+use std::{io::Write, path::PathBuf, sync::OnceLock, time::Duration};
+
+use anyhow::{Context, Result, bail, ensure};
+use void_core::{Budget, CaptureCommand, Settings, Source, US};
+use void_engine::{Session, Status, Update};
+use void_platform_win as win;
+
+static TEST_DATA: OnceLock<PathBuf> = OnceLock::new();
+
+pub(crate) fn data_dir() -> PathBuf {
+    if let Some(dir) = TEST_DATA.get() {
+        return dir.clone();
+    }
+    dirs::data_local_dir().unwrap_or_else(std::env::temp_dir).join("VoidReplay")
+}
+
+pub(crate) fn default_output_dir() -> String {
+    dirs::video_dir().unwrap_or_else(data_dir).join("VoidReplay").to_string_lossy().into_owned()
+}
+
+pub(crate) fn log(text: &str) {
+    let dir = data_dir();
+    let _ = std::fs::create_dir_all(&dir);
+    if let Ok(mut file) =
+        std::fs::OpenOptions::new().create(true).append(true).open(dir.join("void.log"))
+    {
+        let _ = writeln!(file, "{} {text}", chrono::Local::now().format("%F %T%.3f"));
+    }
+}
+
+pub(crate) fn fixture(pid: u32) -> Result<Source> {
+    win::sources()
+        .into_iter()
+        .find(|s| {
+            s.pid == pid
+                && s.name == "VOID Test Pattern"
+                && s.exe.eq_ignore_ascii_case("fixture.exe")
+        })
+        .context("Тестовое окно не найдено")
+}
+
+#[allow(clippy::too_many_lines)]
+fn self_test(args: &[String]) -> Result<()> {
+    let dir = PathBuf::from(args.get(2).context("Укажите папку теста")?).canonicalize()?;
+    let _ = TEST_DATA.set(dir.join(".void-test"));
+    let pid = args.get(3).context("Нужен PID fixture.exe")?.parse::<u32>()?;
+    let src = fixture(pid)?;
+    let mut settings = Settings {
+        dir: dir.to_string_lossy().into_owned(),
+        source: src.id.clone(),
+        separate: true,
+        before: 4,
+        ..Settings::with_default_dir(default_output_dir())
+    };
+    let mode = args.get(4).map_or("normal", String::as_str);
+    let stress = mode == "stress";
+    let standard = mode == "default";
+    let long_fast = mode == "fast60-long";
+    let render_bench = matches!(mode, "bench-p4" | "bench-p2");
+    if mode == "eco" {
+        settings.fps = 30;
+    }
+    if matches!(mode, "fast60" | "fast60-long" | "bench-p2") {
+        settings.mbps = 25;
+        settings.fast_nvenc = true;
+    }
+    if standard || long_fast || render_bench {
+        settings.before = 30;
+        settings.separate = false;
+    }
+
+    settings.validate(&src, |chat_pid| win::sources().iter().any(|x| x.pid == chat_pid))?;
+
+    let (rtx, results) = crossbeam_channel::bounded(128);
+    let mut session =
+        Session::start(settings, src, CaptureCommand::Replay, rtx.clone(), Budget::default());
+    let start = win::now();
+    let mut done = 0_usize;
+    let mut status = Status::default();
+    let mut actions = if render_bench {
+        Vec::new()
+    } else if long_fast {
+        vec![(32_i64, CaptureCommand::Clip), (94, CaptureCommand::Clip)]
+    } else if standard {
+        vec![(32, CaptureCommand::Clip)]
+    } else if stress {
+        let mut v = vec![(2, CaptureCommand::Record)];
+        v.extend((0..20_i64).map(|i| (6 + 4 * i, CaptureCommand::Clip)));
+        v
+    } else {
+        vec![
+            (2, CaptureCommand::Record),
+            (6, CaptureCommand::Clip),
+            (7, CaptureCommand::Clip),
+            (8, CaptureCommand::Clip),
+            (9, CaptureCommand::Mark),
+            (11, CaptureCommand::Pause),
+            (13, CaptureCommand::Pause),
+            (16, CaptureCommand::Record),
+            (17, CaptureCommand::Clip),
+        ]
+    };
+    let mut final_at = if render_bench {
+        13_i64
+    } else if long_fast {
+        102
+    } else if standard {
+        40
+    } else if stress {
+        49
+    } else {
+        21
+    };
+    let mut count = if render_bench {
+        0_usize
+    } else if long_fast {
+        2
+    } else if standard {
+        1
+    } else if stress {
+        21
+    } else {
+        3
+    };
+    if !render_bench
+        && !long_fast
+        && let Some(t) = args.get(5).and_then(|v| v.parse::<i64>().ok()).filter(|&t| t > 60)
+    {
+        final_at = t;
+        count += 1;
+        actions.push((t - 4, CaptureCommand::Clip));
+    }
+
+    while win::now().saturating_sub(start) < final_at.saturating_mul(US) {
+        if let Ok(update) = session.rx.recv_timeout(Duration::from_millis(100)) {
+            match update {
+                Update::State(st) => status = st,
+                Update::Done => break,
+                // The engine emits the same text once for presentation and once for the log.
+                Update::Info(_) => {}
+                Update::Log(msg) => log(&msg),
+            }
+        }
+        if actions
+            .first()
+            .is_some_and(|&(at, _)| win::now().saturating_sub(start) >= at.saturating_mul(US))
+        {
+            let (_, cmd) = actions.remove(0);
+            log(&format!(
+                "TEST {cmd:?} history={:.2} memory={} dropped={}",
+                status.seconds, status.memory, status.drops
+            ));
+            session.send(cmd, win::now());
+        }
+        while let Ok(res) = results.try_recv() {
+            match res {
+                Ok(msg) => {
+                    log(&msg);
+                    done += 1;
+                }
+                Err(err) => log(&format!("TEST export: {err:#}")),
+            }
+        }
+    }
+    session.stop();
+    log(&format!(
+        "TEST replay {:.3}s, {} bytes, {} drops",
+        status.seconds, status.memory, status.drops
+    ));
+    if render_bench {
+        ensure!(status.seconds >= 10.0, "Тест не накопил 10 секунд повтора");
+    }
+    drop(rtx);
+    while let Ok(res) = results.recv_timeout(Duration::from_secs(60)) {
+        match res {
+            Ok(msg) => {
+                log(&msg);
+                done += 1;
+            }
+            Err(err) => log(&format!("TEST export: {err:#}")),
+        }
+    }
+    if done < count {
+        bail!("Готово {done} из {count} файлов");
+    }
+    log(&format!("TEST passed: {done}"));
+    Ok(())
+}
+
+fn main() {
+    std::panic::set_hook(Box::new(|info| log(&format!("Ошибка: {info}"))));
+    let args: Vec<String> = std::env::args().collect();
+    let result = if args.get(1).is_some_and(|s| s == "--test-fixture") {
+        self_test(&args)
+    } else {
+        ui::launch()
+    };
+    if let Err(err) = result {
+        log(&format!("Ошибка запуска: {err:#}"));
+        std::process::exit(1);
+    }
+}

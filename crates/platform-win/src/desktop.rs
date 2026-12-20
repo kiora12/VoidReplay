@@ -1,0 +1,2225 @@
+// Module: void-platform-win::desktop
+// Purpose: Win32 single-instance mutex, hidden message window, tray icon/menu, global and game-scoped hotkeys, click-through toast popup, source enumeration, and file helpers.
+// Key items: SingleInstanceGuard, DesktopGuard, set_hide_from_capture, set_tray_mode, show_notice, bind_hotkeys, poll_action, sources, now, free_space, move_file_no_replace.
+// The panel, overlay and native notifications have independent display affinities.
+
+use std::path::Path;
+
+use void_core::{HotkeyCode, ProcessId, Source, WindowHandle};
+
+use crate::error::PlatformError;
+
+#[cfg(windows)]
+mod imp {
+    use std::{
+        cell::RefCell,
+        collections::VecDeque,
+        ffi::c_void,
+        marker::PhantomData,
+        path::{Path, PathBuf},
+        time::{Duration, Instant},
+    };
+
+    use void_core::{HotkeyCode, ProcessId, Source, WindowHandle};
+    use windows::{
+        Win32::{
+            Foundation::{
+                COLORREF, ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_GEN_FAILURE,
+                ERROR_INVALID_DATA, ERROR_INVALID_WINDOW_HANDLE, GetLastError, HANDLE, HMODULE,
+                HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WAIT_TIMEOUT, WPARAM,
+            },
+            Graphics::{
+                Dwm::{DWMWA_CLOAKED, DwmFlush, DwmGetWindowAttribute},
+                Gdi::{
+                    BeginPaint, CreateFontW, CreateRoundRectRgn, DC_BRUSH, DT_EDITCONTROL,
+                    DT_END_ELLIPSIS, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK,
+                    DeleteObject, DrawTextW, Ellipse, EndPaint, EnumDisplayMonitors, FONT_CHARSET,
+                    FONT_CLIP_PRECISION, FONT_OUTPUT_PRECISION, FONT_QUALITY, FillRect, GdiFlush,
+                    GetMonitorInfoW, GetStockObject, GetTextExtentPoint32W, HBRUSH, HDC, HMONITOR,
+                    HRGN, IntersectRect, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL,
+                    MONITORINFO, MONITORINFOEXW, MonitorFromWindow, NULL_PEN, PAINTSTRUCT, Polygon,
+                    RDW_INVALIDATE, RDW_UPDATENOW, RedrawWindow, RoundRect, SelectObject,
+                    SetBkMode, SetDCBrushColor, SetTextColor, SetWindowRgn, TRANSPARENT,
+                },
+            },
+            Storage::FileSystem::{GetDiskFreeSpaceExW, MoveFileW},
+            System::{
+                LibraryLoader::GetModuleHandleW,
+                Performance::{QueryPerformanceCounter, QueryPerformanceFrequency},
+                Threading::{
+                    GR_GDIOBJECTS, GetCurrentProcess, GetCurrentProcessId, GetCurrentThreadId,
+                    GetGuiResources, OpenProcess, PROCESS_NAME_FORMAT,
+                    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+                    QueryFullProcessImageNameW, WaitForSingleObject,
+                },
+            },
+            UI::{
+                HiDpi::GetDpiForWindow,
+                Input::KeyboardAndMouse::{
+                    GetCapture, HOT_KEY_MODIFIERS, IsWindowEnabled, MOD_NOREPEAT, RegisterHotKey,
+                    ReleaseCapture, UnregisterHotKey,
+                },
+                Shell::{
+                    NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY,
+                    NOTIFYICONDATAW, Shell_NotifyIconW,
+                },
+                WindowsAndMessaging::{
+                    AllowSetForegroundWindow, AppendMenuW, CreateIcon, CreatePopupMenu,
+                    CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyMenu, DestroyWindow,
+                    EnumThreadWindows, EnumWindows, FindWindowW, GA_ROOT, GW_HWNDPREV, GWL_EXSTYLE,
+                    GetAncestor, GetClientRect, GetCursorPos, GetForegroundWindow, GetWindow,
+                    GetWindowDisplayAffinity, GetWindowLongPtrW, GetWindowRect, GetWindowTextW,
+                    GetWindowThreadProcessId, HTTRANSPARENT, HWND_TOPMOST, IDI_APPLICATION,
+                    IsChild, IsIconic, IsWindowVisible, KillTimer, LWA_ALPHA, LoadIconW,
+                    MA_NOACTIVATE, MB_ICONINFORMATION, MB_OK, MF_SEPARATOR, MF_STRING, MessageBoxW,
+                    PostMessageW, RegisterClassW, RegisterWindowMessageW, SW_HIDE,
+                    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE,
+                    SWP_NOZORDER, SWP_SHOWWINDOW, SetForegroundWindow, SetLayeredWindowAttributes,
+                    SetTimer, SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos,
+                    ShowWindow, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu,
+                    WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WM_APP, WM_ERASEBKGND, WM_HOTKEY,
+                    WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_NCHITTEST, WM_NULL, WM_PAINT, WM_RBUTTONUP,
+                    WM_TIMER, WNDCLASSW, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+                    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+                },
+            },
+        },
+        core::{BOOL, PCWSTR, PWSTR, w},
+    };
+
+    use crate::error::PlatformError;
+
+    const HOST_CLASS: PCWSTR = w!("VoidReplayHostV1");
+    const HOST_TITLE: PCWSTR = w!("VoidReplay.Instance.0.1.8");
+    const TRAY_CALLBACK_MSG: u32 = WM_APP + 10;
+    const ACTIVATE_EXISTING_MSG: u32 = WM_APP + 11;
+    const WAKE_MSG: u32 = WM_APP + 12;
+    const HOST_TIMER_ID: usize = 2;
+    const TOAST_TIMER_ID: usize = 1;
+    const HOTKEY_BASE_ID: i32 = 20;
+
+    fn wide(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    fn copy_wide_fixed<const N: usize>(dst: &mut [u16; N], text: &str) {
+        dst.fill(0);
+        for (slot, unit) in dst.iter_mut().take(N.saturating_sub(1)).zip(text.encode_utf16()) {
+            *slot = unit;
+        }
+    }
+
+    fn from_wide_nul(buf: &[u16]) -> String {
+        let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+        String::from_utf16_lossy(buf.get(..len).unwrap_or(&[]))
+    }
+
+    #[derive(Debug)]
+    struct OwnedHandle(HANDLE);
+
+    impl Drop for OwnedHandle {
+        fn drop(&mut self) {
+            if !self.0.is_invalid() {
+                // SAFETY: `self.0` is uniquely owned by this guard.
+                let _ = unsafe { windows::Win32::Foundation::CloseHandle(self.0) };
+            }
+        }
+    }
+
+    #[derive(Debug)]
+    pub struct SingleInstanceGuard {
+        _mutex: Option<OwnedHandle>,
+    }
+
+    impl SingleInstanceGuard {
+        #[must_use]
+        pub fn acquire(open_overlay: bool) -> Option<Self> {
+            // SAFETY: creates a named session-local mutex with no security descriptor.
+            let handle = unsafe {
+                windows::Win32::System::Threading::CreateMutexW(
+                    None,
+                    false,
+                    w!("Local\\VoidReplay.Single.0.1"),
+                )
+            }
+            .ok()?;
+            // SAFETY: reads the thread-local error immediately after `CreateMutexW`.
+            let last_err = unsafe { GetLastError() };
+            let owned = OwnedHandle(handle);
+            if last_err == ERROR_ALREADY_EXISTS {
+                // SAFETY: searches for our own host window by class and title.
+                if let Ok(existing) = unsafe { FindWindowW(HOST_CLASS, HOST_TITLE) } {
+                    let mut pid = 0_u32;
+                    // SAFETY: queries owner PID of the existing host window.
+                    let _ = unsafe { GetWindowThreadProcessId(existing, Some(&raw mut pid)) };
+                    if pid != 0 {
+                        // SAFETY: grants foreground activation rights to our running instance.
+                        let _ = unsafe { AllowSetForegroundWindow(pid) };
+                    }
+                    // SAFETY: asks the running instance to show its main panel.
+                    let _ = unsafe {
+                        PostMessageW(
+                            Some(existing),
+                            ACTIVATE_EXISTING_MSG,
+                            WPARAM(usize::from(open_overlay)),
+                            LPARAM(0),
+                        )
+                    };
+                } else {
+                    // SAFETY: displays an informational message box on startup conflict.
+                    unsafe {
+                        MessageBoxW(
+                            None,
+                            w!(
+                                "VOID уже запущен. Для обновления сохраните нужные моменты, выберите «Выйти» в трее и снова запустите VOID."
+                            ),
+                            w!("VOID//REPLAY"),
+                            MB_OK | MB_ICONINFORMATION,
+                        );
+                    };
+                }
+                drop(owned);
+                return None;
+            }
+            Some(Self { _mutex: Some(owned) })
+        }
+    }
+
+    #[allow(clippy::struct_excessive_bools)]
+    struct DesktopState {
+        host: HWND,
+        panel: HWND,
+        main_panel: HWND,
+        previous: Option<(HWND, u32)>,
+        next_monitor: Option<HMONITOR>,
+        notice_until: Option<Instant>,
+        toast: Option<HWND>,
+        notice: String,
+        actions: VecDeque<(i32, i64)>,
+        wanted: [u32; 5],
+        registered: [u32; 5],
+        blocked: u32,
+        selected: HWND,
+        active_global: bool,
+        editing: bool,
+        ni: NOTIFYICONDATAW,
+        custom_icon: bool,
+        state: i32,
+        taskbar_msg: u32,
+        diagnostic: bool,
+        wake_ui: Option<fn()>,
+    }
+
+    thread_local! {
+        static DESKTOP: RefCell<Option<DesktopState>> = const { RefCell::new(None) };
+    }
+
+    fn refresh_icon(ni: &NOTIFYICONDATAW) -> bool {
+        // SAFETY: this is an owned snapshot for this host and icon id.
+        let found = unsafe { Shell_NotifyIconW(NIM_MODIFY, ni) }.as_bool();
+        // SAFETY: retry registration if Explorer lost the tray icon.
+        found || unsafe { Shell_NotifyIconW(NIM_ADD, ni) }.as_bool()
+    }
+
+    fn push_action(st: &mut DesktopState, index: i32) {
+        if index == 6 && st.actions.back().is_some_and(|&(idx, _)| idx == 6) {
+            return;
+        }
+        if st.actions.len() < 64 {
+            st.actions.push_back((index, now()));
+        }
+        // eframe can run its update synchronously. Finish borrowing the queue first.
+        // SAFETY: post a value-only message to the owning UI thread.
+        let _ = unsafe { PostMessageW(Some(st.host), WAKE_MSG, WPARAM(0), LPARAM(0)) };
+    }
+
+    fn game_active(st: &DesktopState) -> bool {
+        // SAFETY: queries the current foreground HWND, without dereferencing it.
+        let fg = unsafe { GetForegroundWindow() };
+        !fg.0.is_null()
+            && (st.selected == fg
+                || st.active_global
+                || (fg == st.panel && st.panel != st.main_panel))
+    }
+
+    const fn key_enabled(st: &DesktopState, idx: usize, game: bool) -> bool {
+        !st.editing
+            && match idx {
+                4 => true,
+                1 => game,
+                0 => game && st.state > 0 && st.state & 1 != 0,
+                2 | 3 => game && st.state > 0 && st.state & 2 != 0,
+                _ => false,
+            }
+    }
+
+    fn sync_bindings(st: &mut DesktopState) {
+        if st.diagnostic {
+            return;
+        }
+        let game = game_active(st);
+        for idx in 0..5_usize {
+            let wanted = st.wanted.get(idx).copied().unwrap_or(0);
+            let current = st.registered.get(idx).copied().unwrap_or(0);
+            let target = if key_enabled(st, idx, game) { wanted } else { 0 };
+            if current == target {
+                continue;
+            }
+            let id = HOTKEY_BASE_ID + i32::try_from(idx).unwrap_or(0);
+            if current != 0 {
+                // SAFETY: unregisters our own previously registered hotkey.
+                let _ = unsafe { UnregisterHotKey(Some(st.host), id) };
+            }
+            if let Some(slot) = st.registered.get_mut(idx) {
+                *slot = 0;
+            }
+            if target != 0 {
+                let mods = HOT_KEY_MODIFIERS((target >> 16) | MOD_NOREPEAT.0);
+                // SAFETY: registers a hotkey owned by `st.host`.
+                let ok =
+                    unsafe { RegisterHotKey(Some(st.host), id, mods, target & 0xFFFF) }.is_ok();
+                if ok {
+                    if let Some(slot) = st.registered.get_mut(idx) {
+                        *slot = target;
+                    }
+                    st.blocked &= !(1_u32 << idx);
+                } else {
+                    if (st.blocked & (1_u32 << idx)) == 0 {
+                        push_action(st, 10 + i32::try_from(idx).unwrap_or(0));
+                    }
+                    st.blocked |= 1_u32 << idx;
+                }
+            } else {
+                st.blocked &= !(1_u32 << idx);
+            }
+        }
+    }
+
+    unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+        let handled = DESKTOP.with(|cell| {
+            let Ok(mut guard) = cell.try_borrow_mut() else {
+                return None;
+            };
+            let st = guard.as_mut()?;
+            if hwnd == st.host && st.taskbar_msg != 0 && msg == st.taskbar_msg {
+                let ni = st.ni;
+                drop(guard);
+                if !refresh_icon(&ni) {
+                    // Explorer is unavailable. Route through the same safe wake path
+                    // as a left click, so a hidden application stays accessible.
+                    if let Ok(mut state) = cell.try_borrow_mut()
+                        && let Some(current) = state.as_mut().filter(|s| s.host == hwnd)
+                    {
+                        push_action(current, 6);
+                    }
+                }
+                return Some(LRESULT(0));
+            }
+            if hwnd == st.host && msg == WAKE_MSG {
+                let wake = st.wake_ui;
+                drop(guard);
+                if let Some(wake) = wake {
+                    wake();
+                }
+                return Some(LRESULT(0));
+            }
+            if msg == WM_TIMER {
+                if hwnd == st.host && wp.0 == HOST_TIMER_ID {
+                    if !st.diagnostic {
+                        sync_bindings(st);
+                    }
+                    // Actions already wake egui through WAKE_MSG. Drive periodic scans
+                    // via request_repaint_after, keeping an idle tray free of redraws.
+                    let wake = st.wake_ui.filter(|_| st.diagnostic || !st.actions.is_empty());
+                    drop(guard);
+                    if let Some(wake) = wake {
+                        wake();
+                    }
+                    return Some(LRESULT(0));
+                }
+                if st.toast == Some(hwnd) && wp.0 == TOAST_TIMER_ID {
+                    drop(guard);
+                    maintain_notice();
+                }
+                return Some(LRESULT(0));
+            }
+            if hwnd == st.host && !st.diagnostic && msg == WM_HOTKEY {
+                if let Some(idx) = wp.0.checked_sub(20).filter(|&i| i < 5) {
+                    if st.registered.get(idx).is_some_and(|&key| key != 0)
+                        && key_enabled(st, idx, game_active(st))
+                        && st.actions.len() < 32
+                    {
+                        push_action(st, i32::try_from(idx).unwrap_or(0));
+                    }
+                    return Some(LRESULT(0));
+                }
+            }
+            if hwnd == st.host && msg == ACTIVATE_EXISTING_MSG {
+                push_action(st, if wp.0 == 1 { 16 } else { 6 });
+                return Some(LRESULT(0));
+            }
+            if hwnd == st.host && msg == TRAY_CALLBACK_MSG {
+                let event = u32::try_from(lp.0 & 0xFFFF).unwrap_or(0);
+                if event == WM_LBUTTONUP {
+                    push_action(st, 6);
+                } else if !st.diagnostic && event == WM_RBUTTONUP {
+                    // TrackPopupMenu runs a nested message loop, including timers and repaints.
+                    let mode = st.state;
+                    drop(guard);
+                    if let Some(action) = show_tray_menu(mode, hwnd)
+                        && let Ok(mut state) = cell.try_borrow_mut()
+                        && let Some(current) = state.as_mut().filter(|s| s.host == hwnd)
+                    {
+                        push_action(current, action);
+                    }
+                }
+                return Some(LRESULT(0));
+            }
+            if st.toast == Some(hwnd) {
+                match msg {
+                    WM_NCHITTEST => return Some(LRESULT(HTTRANSPARENT as isize)),
+                    WM_MOUSEACTIVATE => return Some(LRESULT(MA_NOACTIVATE as isize)),
+                    WM_ERASEBKGND => return Some(LRESULT(1)),
+                    _ => {}
+                }
+            }
+            if st.toast == Some(hwnd) && msg == WM_PAINT {
+                let notice = st.notice.clone();
+                drop(guard);
+                paint_toast(hwnd, &notice);
+                return Some(LRESULT(0));
+            }
+            None
+        });
+        handled.unwrap_or_else(|| {
+            // SAFETY: delegates unhandled window messages to the default Win32 procedure.
+            unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
+        })
+    }
+
+    #[cfg(test)]
+    mod tray_regression {
+        use super::*;
+        use std::cell::Cell;
+
+        thread_local! {
+            static MENU_CHOICE: Cell<Option<i32>> = const { Cell::new(None) };
+            static EVENTS: RefCell<Vec<(bool, Option<i32>)>> = const { RefCell::new(Vec::new()) };
+            static ENTERED: Cell<usize> = const { Cell::new(0) };
+        }
+
+        // No real window, tray icon, timers, menu or registered keys. A NULL
+        // HWND only posts WAKE_MSG to this unit test's own thread queue.
+        fn dispatch(msg: u32, wp: usize, lp: u32) {
+            // SAFETY: synthetic value-only messages to our own procedure.
+            unsafe {
+                wnd_proc(HWND::default(), msg, WPARAM(wp), LPARAM(lp as isize));
+            }
+        }
+
+        fn wake() {
+            let free = DESKTOP.with(|cell| cell.try_borrow_mut().is_ok());
+            set_tray_mode(0); // unchanged state avoids Shell_NotifyIcon
+            let action = poll_action().map(|(index, _)| index);
+            EVENTS.with(|log| log.borrow_mut().push((free, action)));
+        }
+
+        pub(super) fn nested() -> Option<i32> {
+            if DESKTOP.with(|cell| cell.try_borrow_mut().is_ok()) {
+                ENTERED.set(ENTERED.get() + 1);
+            }
+            set_tray_mode(0);
+            dispatch(TRAY_CALLBACK_MSG, 1, WM_LBUTTONUP);
+            dispatch(ACTIVATE_EXISTING_MSG, 0, 0); // coalesce duplicate show
+            dispatch(WM_TIMER, HOST_TIMER_ID, 0);
+            dispatch(WM_HOTKEY, 24, 0); // only an in-process handler call
+            dispatch(WAKE_MSG, 0, 0);
+            MENU_CHOICE.get()
+        }
+
+        // A temporary test host has a distinct HWND. The user's instance is not
+        // touched, no hotkey is registered and this test never activates a panel.
+        #[test]
+        #[ignore = "requires interactive Explorer with a notification area"]
+        fn explorer_restores_the_test_icon() -> Result<(), PlatformError> {
+            let desktop = DesktopGuard::init(WindowHandle(0), false, || {})?;
+            assert!(desktop.ensure_tray());
+            for mode in [0, 1, 2, 3, 6, 0] {
+                set_tray_mode(mode);
+                assert!(desktop.ensure_tray());
+            }
+            let ni = DESKTOP.with(|cell| cell.borrow().as_ref().map(|st| st.ni));
+            let Some(ni) = ni else {
+                return Err(PlatformError::msg("Missing local host"));
+            };
+            // SAFETY: this is only the test icon, identified by its own HWND and uID.
+            assert!(unsafe { Shell_NotifyIconW(NIM_DELETE, &raw const ni) }.as_bool());
+            assert!(desktop.ensure_tray());
+            // SAFETY: modify succeeds only if Explorer has registered the icon again.
+            assert!(unsafe { Shell_NotifyIconW(NIM_MODIFY, &raw const ni) }.as_bool());
+            drop(desktop);
+            assert!(DESKTOP.with(|cell| cell.borrow().is_none()));
+            Ok(())
+        }
+
+        #[derive(Debug)]
+        struct HiddenWindow(HWND);
+
+        impl HiddenWindow {
+            fn new(title: PCWSTR) -> Result<Self, PlatformError> {
+                // SAFETY: the test owns this STATIC popup for its entire lifetime.
+                unsafe {
+                    CreateWindowExW(
+                        WS_EX_TOOLWINDOW,
+                        w!("STATIC"),
+                        title,
+                        WS_POPUP,
+                        0,
+                        0,
+                        300,
+                        120,
+                        None,
+                        None,
+                        None,
+                        None,
+                    )
+                }
+                .map(Self)
+                .map_err(|e| PlatformError::msg(e.to_string()))
+            }
+
+            fn handle(&self) -> WindowHandle {
+                WindowHandle(self.0.0 as usize)
+            }
+        }
+
+        impl Drop for HiddenWindow {
+            fn drop(&mut self) {
+                // SAFETY: owned synthetic window, dropped on the thread that created it.
+                let _ = unsafe { DestroyWindow(self.0) };
+            }
+        }
+
+        #[test]
+        #[ignore = "requires interactive Windows desktop with DWM"]
+        fn overlay_policy_before_first_paint() -> Result<(), PlatformError> {
+            let main = HiddenWindow::new(w!("VOID · Панель для теста"))?;
+            let _desktop = DesktopGuard::init(main.handle(), true, || {})?;
+            let overlay = HiddenWindow::new(w!("VOID · Оверлей"))?;
+            let handle = overlay.handle();
+            assert_eq!(find_overlay_hidden(), Some(handle));
+            assert_eq!(find_overlay(), None);
+            assert_eq!(overlay_affinity(main.handle(), true), ERROR_INVALID_WINDOW_HANDLE.0);
+            assert!(!position_overlay(main.handle(), WindowHandle(0), false));
+            assert_eq!(overlay_affinity(handle, false), 0);
+            set_root(handle);
+            assert!(position_overlay(handle, main.handle(), false));
+            activate_panel();
+            assert!(
+                DESKTOP.with(|cell| cell.borrow().as_ref().is_some_and(|st| st.panel == overlay.0))
+            );
+            assert!(!visible(main.0));
+            assert!(!visible(overlay.0));
+            assert_eq!(overlay_affinity(handle, true), 0);
+            assert_eq!(overlay_affinity(handle, false), 0);
+            restore_focus();
+            set_root(main.handle());
+            assert!(!visible(main.0));
+            assert!(
+                DESKTOP.with(|cell| cell.borrow().as_ref().is_some_and(|st| st.panel == main.0))
+            );
+            drop(overlay);
+            assert!(find_overlay_hidden().is_none());
+            Ok(())
+        }
+
+        #[test]
+        #[ignore = "requires interactive desktop and display affinity support"]
+        fn hidden_toast_accepts_paint_before_first_notice() -> Result<(), PlatformError> {
+            let _desktop = DesktopGuard::init(WindowHandle(0), true, || {})?;
+            let toast = DESKTOP
+                .with(|cell| cell.borrow().as_ref().and_then(|st| st.toast))
+                .ok_or_else(|| PlatformError::msg("Missing diagnostic toast"))?;
+            assert!(!visible(toast));
+            for _ in 0..4 {
+                // SAFETY: invalidate only this diagnostic host's own hidden popup.
+                let _ = unsafe {
+                    windows::Win32::Graphics::Gdi::InvalidateRect(Some(toast), None, false)
+                };
+                // SAFETY: reproduce the pre-notification paint on its owning UI thread.
+                let result = unsafe { wnd_proc(toast, WM_PAINT, WPARAM(0), LPARAM(0)) };
+                assert_eq!(result.0, 0);
+            }
+            assert!(!visible(toast));
+            assert!(
+                DESKTOP.with(|cell| cell.borrow().as_ref().is_some_and(|st| st.notice.is_empty()))
+            );
+            Ok(())
+        }
+
+        #[test]
+        #[ignore = "requires interactive desktop and display affinity support"]
+        fn toast_is_topmost_excluded_and_releases_gdi() -> Result<(), PlatformError> {
+            let _desktop = DesktopGuard::init(WindowHandle(0), true, || {})?;
+            assert!(test_notice());
+            Ok(())
+        }
+
+        #[test]
+        fn twenty_nested_tray_cycles() {
+            DESKTOP.with(|cell| {
+                *cell.borrow_mut() = Some(DesktopState {
+                    host: HWND::default(),
+                    panel: HWND::default(),
+                    main_panel: HWND::default(),
+                    previous: None,
+                    next_monitor: None,
+                    notice_until: None,
+                    toast: None,
+                    notice: String::new(),
+                    actions: VecDeque::new(),
+                    wanted: [0, 0, 0, 0, 1],
+                    registered: [0, 0, 0, 0, 1],
+                    blocked: 0,
+                    selected: HWND::default(),
+                    active_global: false,
+                    editing: false,
+                    ni: NOTIFYICONDATAW::default(),
+                    custom_icon: false,
+                    state: 0,
+                    taskbar_msg: 0,
+                    diagnostic: false,
+                    wake_ui: Some(wake),
+                })
+            });
+            for n in 0..20 {
+                let expected = [Some(6), Some(4), None, Some(9)][n % 4];
+                MENU_CHOICE.set(expected);
+                dispatch(TRAY_CALLBACK_MSG, 1, WM_RBUTTONUP);
+                dispatch(WAKE_MSG, 0, 0);
+                assert_eq!(ENTERED.get(), n + 1);
+                let log = EVENTS.with(|events| events.take());
+                assert_eq!(log, [(true, Some(6)), (true, Some(4)), (true, expected)]);
+                assert!(poll_action().is_none());
+            }
+            dispatch(ACTIVATE_EXISTING_MSG, 1, 0);
+            assert_eq!(poll_action().map(|(index, _)| index), Some(16));
+            dispatch(WM_HOTKEY, 25, 0);
+            assert!(poll_action().is_none());
+            DESKTOP.with(|cell| {
+                cell.borrow_mut().take();
+            });
+        }
+    }
+
+    fn show_tray_menu(mode: i32, hwnd: HWND) -> Option<i32> {
+        #[cfg(test)]
+        if hwnd.0.is_null() {
+            return tray_regression::nested();
+        }
+        // SAFETY: creates a popup menu destroyed before returning.
+        let Ok(menu) = (unsafe { CreatePopupMenu() }) else {
+            return None;
+        };
+        let record_label = if (mode & 2) != 0 {
+            w!("Завершить запись")
+        } else {
+            w!("Начать запись")
+        };
+        let replay_label = if (mode & 1) != 0 {
+            w!("Выключить повтор")
+        } else {
+            w!("Включить повтор")
+        };
+        // SAFETY: appends static menu items to `menu`.
+        let _ = unsafe { AppendMenuW(menu, MF_STRING, 7, w!("Открыть VOID//REPLAY")) };
+        // SAFETY: same as above.
+        let _ = unsafe { AppendMenuW(menu, MF_STRING, 5, w!("Оверлей")) };
+        // SAFETY: same as above.
+        let _ = unsafe {
+            AppendMenuW(menu, MF_STRING, 10, w!("Перезапустить панель"))
+        };
+        // SAFETY: separator entry.
+        let _ = unsafe { AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null()) };
+        // SAFETY: same as above.
+        let _ = unsafe { AppendMenuW(menu, MF_STRING, 1, w!("Сохранить клип")) };
+        // SAFETY: same as above.
+        let _ = unsafe { AppendMenuW(menu, MF_STRING, 2, record_label) };
+        // SAFETY: same as above.
+        let _ = unsafe { AppendMenuW(menu, MF_STRING, 9, replay_label) };
+        // SAFETY: separator entry.
+        let _ = unsafe { AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null()) };
+        // SAFETY: same as above.
+        let _ = unsafe { AppendMenuW(menu, MF_STRING, 8, w!("Выйти")) };
+
+        let mut pt = POINT::default();
+        // SAFETY: retrieves current cursor screen coordinates.
+        let _ = unsafe { GetCursorPos(&raw mut pt) };
+        // SAFETY: required by Win32 before `TrackPopupMenu` on tray hosts.
+        let _ = unsafe { SetForegroundWindow(hwnd) };
+        // SAFETY: displays modal popup menu synchronously on the UI thread.
+        let choice = unsafe {
+            TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, Some(0), hwnd, None)
+        };
+        // SAFETY: required by Win32 to dismiss stray tray menus cleanly.
+        let _ = unsafe { PostMessageW(Some(hwnd), WM_NULL, WPARAM(0), LPARAM(0)) };
+        // SAFETY: destroys menu created above.
+        let _ = unsafe { DestroyMenu(menu) };
+        (choice.0 > 0).then(|| choice.0 - 1)
+    }
+
+    const fn rgb(r: u8, g: u8, b: u8) -> COLORREF {
+        COLORREF(u32::from_le_bytes([r, g, b, 0]))
+    }
+
+    fn tint(dc: HDC, color: COLORREF) {
+        // SAFETY: the DC is borrowed from BeginPaint on this thread.
+        unsafe { SetDCBrushColor(dc, color) };
+    }
+
+    fn paint_icon(dc: HDC, scale: &impl Fn(i32) -> i32, text: &str) -> COLORREF {
+        let saved = ["Клип сохранён", "Запись сохранена", "Видео сохранено"]
+            .iter()
+            .any(|&p| text.starts_with(p));
+        let failed =
+            ["Ошибка", "Не удалось", "Запись прервана"].iter().any(|&p| text.starts_with(p));
+        let recording = text.starts_with("Запись включена");
+        let (accent, background) = if saved {
+            (rgb(110, 224, 182), rgb(30, 58, 54))
+        } else if recording {
+            (rgb(255, 116, 142), rgb(68, 35, 51))
+        } else if failed {
+            (rgb(255, 172, 128), rgb(68, 45, 38))
+        } else {
+            (rgb(192, 174, 255), rgb(49, 43, 76))
+        };
+        let tile = |l, t, r, b, radius| {
+            // SAFETY: valid drawing context and positive logical coordinates.
+            let _ = unsafe {
+                RoundRect(dc, scale(l), scale(t), scale(r), scale(b), scale(radius), scale(radius))
+            };
+        };
+        let glyph = |path: &[(i32, i32)]| {
+            let points: Vec<_> =
+                path.iter().map(|&(x, y)| POINT { x: scale(x), y: scale(y) }).collect();
+            // SAFETY: GDI reads the slice synchronously on this paint pass.
+            let _ = unsafe { Polygon(dc, &points) };
+        };
+        tint(dc, background);
+        tile(16, 17, 62, 63, 30);
+        tint(dc, accent);
+        if recording {
+            // SAFETY: valid DC and logical circle coordinates.
+            let _ = unsafe { Ellipse(dc, scale(29), scale(30), scale(49), scale(50)) };
+        } else if text.starts_with("Запись выключена") {
+            tile(31, 32, 47, 48, 7);
+        } else if text.starts_with("Запись на паузе") {
+            tile(31, 30, 37, 50, 5);
+            tile(41, 30, 47, 50, 5);
+        } else if failed {
+            tile(37, 28, 41, 43, 4);
+            tile(37, 46, 41, 51, 4);
+        } else if text.starts_with("Сохраняю клип") || text.starts_with("Сохраняю копию")
+        {
+            glyph(&[
+                (37, 28),
+                (41, 28),
+                (41, 39),
+                (46, 34),
+                (49, 37),
+                (39, 47),
+                (29, 37),
+                (32, 34),
+                (37, 39),
+            ]);
+            tile(28, 49, 50, 52, 3);
+        } else if text.starts_with("Уведомления включены") {
+            tile(37, 28, 41, 33, 4);
+            tile(31, 30, 47, 46, 15);
+            glyph(&[
+                (31, 38),
+                (47, 38),
+                (47, 42),
+                (50, 46),
+                (50, 47),
+                (28, 47),
+                (28, 46),
+                (31, 42),
+            ]);
+            tile(36, 49, 42, 52, 3);
+        } else if saved {
+            glyph(&[(27, 40), (30, 37), (37, 44), (48, 32), (51, 35), (37, 50)]);
+        } else {
+            glyph(&[(27, 31), (33, 31), (39, 43), (45, 31), (51, 31), (41, 50), (37, 50)]);
+        }
+        accent
+    }
+
+    fn with_font<R>(dc: HDC, size: i32, paint: impl FnOnce() -> R) -> R {
+        // SAFETY: temporary UI font for this synchronous paint pass.
+        let font = unsafe {
+            CreateFontW(
+                -size,
+                0,
+                0,
+                0,
+                600,
+                0,
+                0,
+                0,
+                FONT_CHARSET(1),
+                FONT_OUTPUT_PRECISION(0),
+                FONT_CLIP_PRECISION(0),
+                FONT_QUALITY(5),
+                0,
+                w!("Segoe UI"),
+            )
+        };
+        if font.is_invalid() {
+            return paint();
+        }
+        // SAFETY: select the newly allocated font into the paint DC.
+        let old = unsafe { SelectObject(dc, font.into()) };
+        let result = paint();
+        if !old.is_invalid() {
+            // SAFETY: restore the original font before releasing the new one.
+            unsafe { SelectObject(dc, old) };
+        }
+        // SAFETY: only the temporary font belongs to this call.
+        let _ = unsafe { DeleteObject(font.into()) };
+        result
+    }
+
+    fn paint_toast(hwnd: HWND, text: &str) {
+        let mut ps = PAINTSTRUCT::default();
+        // SAFETY: called only for WM_PAINT on our own notification window.
+        let dc = unsafe { BeginPaint(hwnd, &raw mut ps) };
+        if dc.is_invalid() {
+            return;
+        }
+        // Even a hidden layered window can receive WM_PAINT before the first
+        // notification. DrawTextW can read *text when the count is zero, and
+        // an empty Vec<u16> has a dangling 0x2 pointer.
+        if text.is_empty() {
+            // SAFETY: finish this paint pass without sending empty text to GDI.
+            let _ = unsafe { EndPaint(hwnd, &raw const ps) };
+            return;
+        }
+        let scale = dpi_scale(hwnd);
+        let mut rect = RECT::default();
+        // SAFETY: writes only our local RECT.
+        let _ = unsafe { GetClientRect(hwnd, &raw mut rect) };
+        // SAFETY: stock objects are borrowed from GDI, not owned.
+        let brush = unsafe { GetStockObject(DC_BRUSH) };
+        // SAFETY: borrow the stock null pen for borderless filled shapes.
+        let pen = unsafe { GetStockObject(NULL_PEN) };
+        // SAFETY: select these borrowed objects for this paint pass.
+        let old_brush = unsafe { SelectObject(dc, brush) };
+        // SAFETY: retain the previous pen for restoration.
+        let old_pen = unsafe { SelectObject(dc, pen) };
+        tint(dc, rgb(105, 101, 135));
+        // SAFETY: fill within the window's client rectangle.
+        unsafe { FillRect(dc, &raw const rect, HBRUSH(brush.0)) };
+        tint(dc, rgb(23, 22, 34));
+        let side = scale(1);
+        // SAFETY: round the inner fill to match the window region.
+        let _ = unsafe {
+            RoundRect(dc, side, side, rect.right - side, rect.bottom - side, scale(32), scale(32))
+        };
+        let accent = paint_icon(dc, &scale, text);
+        // SAFETY: restore original GDI pen.
+        unsafe { SelectObject(dc, old_pen) };
+        // SAFETY: restore original GDI brush.
+        unsafe { SelectObject(dc, old_brush) };
+        // SAFETY: use the painted background for text antialiasing.
+        unsafe { SetBkMode(dc, TRANSPARENT) };
+        let label = |line: &mut [u16], top, bottom, color, flags| {
+            let mut area = RECT {
+                left: scale(78),
+                top: scale(top),
+                right: rect.right - scale(16),
+                bottom: scale(bottom),
+            };
+            // SAFETY: drawing state belongs to the current paint DC.
+            unsafe { SetTextColor(dc, color) };
+            // SAFETY: DrawTextW gets a bounded UTF-16 slice and local rectangle.
+            unsafe { DrawTextW(dc, line, &raw mut area, flags | DT_NOPREFIX | DT_END_ELLIPSIS) };
+        };
+        let single = with_font(dc, scale(17), || {
+            let mut body = wide(text);
+            let mut metrics = SIZE::default();
+            // SAFETY: calculate text width in the selected font before wrapping.
+            let fits = unsafe { GetTextExtentPoint32W(dc, &body, &raw mut metrics) }.as_bool()
+                && metrics.cx <= rect.right - scale(94)
+                && !text.contains(['\r', '\n']);
+            let (top, bottom, flags) = if fits {
+                (34, 62, DT_SINGLELINE | DT_VCENTER)
+            } else {
+                (27, 73, DT_WORDBREAK | DT_EDITCONTROL)
+            };
+            label(&mut body, top, bottom, rgb(246, 245, 255), flags);
+            fits
+        });
+        with_font(dc, scale(12), || {
+            let mut title = wide("VOID // REPLAY");
+            let (top, bottom) = if single { (16, 33) } else { (8, 25) };
+            label(&mut title, top, bottom, accent, DT_SINGLELINE | DT_VCENTER);
+        });
+        // SAFETY: pair exactly with BeginPaint above.
+        let _ = unsafe { EndPaint(hwnd, &raw const ps) };
+    }
+
+    #[derive(Debug)]
+    pub struct DesktopGuard {
+        _thread_affine: PhantomData<*mut ()>,
+    }
+
+    impl DesktopGuard {
+        /// Check with Explorer immediately before hiding the only user window.
+        /// No thread-local borrow crosses either synchronous shell call.
+        #[must_use]
+        pub fn ensure_tray(&self) -> bool {
+            let Some(ni) = DESKTOP.with(|cell| {
+                let guard = cell.try_borrow().ok()?;
+                let st = guard.as_ref()?;
+                (!st.diagnostic && !st.ni.hIcon.is_invalid()).then_some(st.ni)
+            }) else {
+                return false;
+            };
+            refresh_icon(&ni)
+        }
+
+        #[allow(clippy::too_many_lines)]
+        pub fn init(
+            panel_hwnd: WindowHandle,
+            diagnostic: bool,
+            wake: fn(),
+        ) -> Result<Self, PlatformError> {
+            let panel = HWND(panel_hwnd.0 as *mut c_void);
+            if DESKTOP.with(|cell| cell.try_borrow().map_or(true, |st| st.is_some())) {
+                return Err(PlatformError::msg("Окно управления уже создано"));
+            }
+            if !panel.0.is_null() && !own_window(panel) {
+                return Err(PlatformError::msg("Окно не принадлежит текущему потоку"));
+            }
+            let taskbar_msg = if diagnostic {
+                0
+            } else {
+                // SAFETY: registers standard Explorer restart notification message.
+                unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) }
+            };
+            // SAFETY: retrieves current executable module handle.
+            let hinst: HMODULE = unsafe { GetModuleHandleW(None) }.map_err(|e| {
+                PlatformError::Win32 { action: "GetModuleHandleW", detail: e.to_string() }
+            })?;
+            let wc = WNDCLASSW {
+                hInstance: hinst.into(),
+                lpfnWndProc: Some(wnd_proc),
+                lpszClassName: HOST_CLASS,
+                ..Default::default()
+            };
+            // SAFETY: registers host window class (idempotent if already registered).
+            let _ = unsafe { RegisterClassW(&raw const wc) };
+            let title = if diagnostic { w!("VOID test") } else { HOST_TITLE };
+            // SAFETY: creates hidden popup host window for tray and hotkey messages.
+            let host = unsafe {
+                CreateWindowExW(
+                    WS_EX_TOOLWINDOW,
+                    HOST_CLASS,
+                    title,
+                    WS_POPUP,
+                    0,
+                    0,
+                    1,
+                    1,
+                    None,
+                    None,
+                    Some(hinst.into()),
+                    None,
+                )
+            }
+            .map_err(|e| PlatformError::Win32 {
+                action: "CreateWindowExW",
+                detail: e.to_string(),
+            })?;
+            // SAFETY: creates 100ms polling timer on `host`.
+            if unsafe { SetTimer(Some(host), HOST_TIMER_ID, 100, None) } == 0 {
+                // SAFETY: cleans up `host` before returning error.
+                let _ = unsafe { DestroyWindow(host) };
+                return Err(PlatformError::Win32 { action: "SetTimer", detail: "failed".into() });
+            }
+
+            let mut toast = None;
+            let mut ni = NOTIFYICONDATAW {
+                cbSize: u32::try_from(size_of::<NOTIFYICONDATAW>()).unwrap_or(0),
+                ..Default::default()
+            };
+            {
+                // SAFETY: creates click-through topmost toast window.
+                if let Ok(t) = unsafe {
+                    CreateWindowExW(
+                        WS_EX_TOOLWINDOW
+                            | WS_EX_TOPMOST
+                            | WS_EX_NOACTIVATE
+                            | WS_EX_TRANSPARENT
+                            | WS_EX_LAYERED,
+                        HOST_CLASS,
+                        w!("VOID · Уведомление"),
+                        WS_POPUP,
+                        0,
+                        0,
+                        1,
+                        1,
+                        None,
+                        None,
+                        Some(hinst.into()),
+                        None,
+                    )
+                } {
+                    // SAFETY: sets toast window opacity.
+                    if unsafe { SetLayeredWindowAttributes(t, COLORREF(0), 249, LWA_ALPHA) }.is_ok()
+                        // SAFETY: the application owns this native toast. Fail closed.
+                        && unsafe { SetWindowDisplayAffinity(t, WDA_EXCLUDEFROMCAPTURE) }.is_ok()
+                    {
+                        toast = Some(t);
+                    } else {
+                        // SAFETY: don't keep an unprotected toast.
+                        let _ = unsafe { DestroyWindow(t) };
+                    }
+                }
+            }
+            if !diagnostic {
+                if !panel.0.is_null() {
+                    // SAFETY: the panel belongs to this thread; the overlay is separate.
+                    let _ = unsafe { SetWindowDisplayAffinity(panel, WDA_EXCLUDEFROMCAPTURE) };
+                }
+                ni.hWnd = host;
+                ni.uID = 1;
+                ni.uFlags = NIF_ICON | NIF_TIP | NIF_MESSAGE;
+                ni.uCallbackMessage = TRAY_CALLBACK_MSG;
+                // SAFETY: loads shared default application icon (must NOT be destroyed).
+                if let Ok(icon) = unsafe { LoadIconW(None, IDI_APPLICATION) } {
+                    ni.hIcon = icon;
+                }
+                copy_wide_fixed(&mut ni.szTip, "VOID//REPLAY");
+                // SAFETY: adds the tray icon.
+                let _ = unsafe { Shell_NotifyIconW(NIM_ADD, &raw const ni) };
+            }
+
+            DESKTOP.with(|cell| {
+                *cell.borrow_mut() = Some(DesktopState {
+                    host,
+                    panel,
+                    main_panel: panel,
+                    previous: None,
+                    next_monitor: None,
+                    notice_until: None,
+                    toast,
+                    notice: String::new(),
+                    actions: VecDeque::new(),
+                    wanted: [0; 5],
+                    registered: [0; 5],
+                    blocked: 0,
+                    selected: HWND::default(),
+                    active_global: false,
+                    editing: false,
+                    ni,
+                    custom_icon: false,
+                    state: -1,
+                    taskbar_msg,
+                    diagnostic,
+                    wake_ui: Some(wake),
+                });
+            });
+            Ok(Self { _thread_affine: PhantomData })
+        }
+    }
+
+    impl Drop for DesktopGuard {
+        fn drop(&mut self) {
+            DESKTOP.with(|cell| {
+                let Some(mut st) = cell.borrow_mut().take() else {
+                    return;
+                };
+                st.wake_ui = None;
+                // SAFETY: stops host timer.
+                let _ = unsafe { KillTimer(Some(st.host), HOST_TIMER_ID) };
+                if !st.diagnostic {
+                    for idx in 0..5_i32 {
+                        // SAFETY: unregisters any active global hotkey on teardown.
+                        let _ = unsafe { UnregisterHotKey(Some(st.host), HOTKEY_BASE_ID + idx) };
+                    }
+                    // SAFETY: removes tray icon.
+                    let _ = unsafe { Shell_NotifyIconW(NIM_DELETE, &raw const st.ni) };
+                    if st.custom_icon && !st.ni.hIcon.is_invalid() {
+                        // SAFETY: destroys only custom icons created by `CreateIcon`, never `IDI_APPLICATION`.
+                        let _ = unsafe { DestroyIcon(st.ni.hIcon) };
+                    }
+                }
+                if let Some(toast) = st.toast {
+                    // SAFETY: cancels any pending message before destruction.
+                    let _ = unsafe { KillTimer(Some(toast), TOAST_TIMER_ID) };
+                    // SAFETY: destroys toast popup window, including in diagnostics.
+                    let _ = unsafe { DestroyWindow(toast) };
+                }
+                // SAFETY: destroys host window.
+                let _ = unsafe { DestroyWindow(st.host) };
+            });
+        }
+    }
+
+    #[must_use]
+    pub(super) fn now() -> i64 {
+        let mut count = 0_i64;
+        let mut freq = 1_i64;
+        // SAFETY: reads process-independent monotonic QPC counter.
+        let _ = unsafe { QueryPerformanceCounter(&raw mut count) };
+        // SAFETY: reads constant QPC frequency.
+        let _ = unsafe { QueryPerformanceFrequency(&raw mut freq) };
+        if freq <= 0 {
+            return 0;
+        }
+        let sec = count / freq;
+        let rem = count % freq;
+        sec.saturating_mul(1_000_000).saturating_add(rem.saturating_mul(1_000_000) / freq)
+    }
+
+    #[must_use]
+    pub(super) fn free_space(path: &Path) -> Option<u64> {
+        let dir = path.ancestors().find(|p| p.is_dir())?;
+        let wide_dir = wide(&dir.to_string_lossy());
+        let mut free_bytes = 0_u64;
+        // SAFETY: `wide_dir` is NUL-terminated and outlives the synchronous OS call.
+        unsafe {
+            GetDiskFreeSpaceExW(PCWSTR(wide_dir.as_ptr()), Some(&raw mut free_bytes), None, None)
+        }
+        .ok()?;
+        Some(free_bytes)
+    }
+
+    pub(super) fn move_file_no_replace(from: &Path, to: &Path) -> Result<(), PlatformError> {
+        let w_from = wide(&from.to_string_lossy());
+        let w_to = wide(&to.to_string_lossy());
+        // SAFETY: `MoveFileW` refuses to replace an existing destination and copies both paths synchronously.
+        unsafe { MoveFileW(PCWSTR(w_from.as_ptr()), PCWSTR(w_to.as_ptr())) }
+            .map_err(|e| PlatformError::Win32 { action: "MoveFileW", detail: e.to_string() })
+    }
+
+    #[must_use]
+    pub(super) fn foreground() -> bool {
+        DESKTOP.with(|cell| {
+            let guard = cell.borrow();
+            let Some(st) = guard.as_ref() else {
+                return false;
+            };
+            // SAFETY: compares current foreground window to our panel HWND.
+            unsafe { GetForegroundWindow() == st.panel }
+        })
+    }
+
+    #[must_use]
+    pub(super) fn alive(pid: ProcessId) -> bool {
+        // SAFETY: opens process handle solely to poll exit status.
+        let Ok(handle) = (unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, pid.0) }) else {
+            // SAFETY: inspects error immediately after `OpenProcess`.
+            return unsafe { GetLastError() } == ERROR_ACCESS_DENIED;
+        };
+        let owned = OwnedHandle(handle);
+        // SAFETY: zero-timeout wait checks whether the process is still running.
+        unsafe { WaitForSingleObject(owned.0, 0) == WAIT_TIMEOUT }
+    }
+
+    pub(super) fn activate_panel() {
+        DESKTOP.with(|cell| {
+            let guard = cell.borrow();
+            let Some(st) = guard.as_ref() else {
+                return;
+            };
+            let (host, panel, diagnostic) = (st.host, st.panel, st.diagnostic);
+            drop(guard);
+            // SAFETY: queries current mouse capture owner on UI thread.
+            let capture = unsafe { GetCapture() };
+            if !capture.0.is_null()
+                && (capture == host
+                    || capture == panel
+                    // SAFETY: checks whether capture belongs to a child control of our panel.
+                    || unsafe { IsChild(panel, capture) }.as_bool())
+            {
+                // SAFETY: releases capture on our own controls only.
+                let _ = unsafe { ReleaseCapture() };
+            }
+            if !diagnostic {
+                // SAFETY: checks current foreground window.
+                if unsafe { GetForegroundWindow() } != panel {
+                    // SAFETY: brings panel to foreground.
+                    let _ = unsafe { SetForegroundWindow(panel) };
+                }
+            }
+        });
+        maintain_notice();
+        DESKTOP.with(|cell| {
+            if let Ok(mut guard) = cell.try_borrow_mut()
+                && let Some(st) = guard.as_mut()
+            {
+                sync_bindings(st);
+            }
+        });
+    }
+
+    #[must_use]
+    pub(super) fn monitor_for_target(target: WindowHandle, is_monitor: bool) -> isize {
+        if target.0 != 0 && is_monitor {
+            return isize::try_from(target.0).unwrap_or(0);
+        }
+        DESKTOP.with(|cell| {
+            let guard = cell.borrow();
+            let panel = guard.as_ref().map_or_else(HWND::default, |st| st.panel);
+            let active = if target.0 != 0 {
+                HWND(target.0 as *mut c_void)
+            } else {
+                // SAFETY: reads foreground window handle.
+                unsafe { GetForegroundWindow() }
+            };
+            let fallback = if active.0.is_null() { panel } else { active };
+            // SAFETY: resolves nearest monitor handle without dereferencing the window.
+            unsafe { MonitorFromWindow(fallback, MONITOR_DEFAULTTONEAREST) }.0 as isize
+        })
+    }
+
+    pub(super) fn set_hide_from_capture(hidden: bool) {
+        let affinity = if hidden { WDA_EXCLUDEFROMCAPTURE } else { WDA_NONE };
+        if let Some(panel) =
+            DESKTOP.with(|cell| cell.try_borrow().ok()?.as_ref().map(|st| st.main_panel))
+            && !panel.0.is_null()
+        {
+            // SAFETY: only the application's original top-level panel is affected.
+            let _ = unsafe { SetWindowDisplayAffinity(panel, affinity) };
+        }
+    }
+
+    fn own_window(hwnd: HWND) -> bool {
+        if hwnd.0.is_null() {
+            return false;
+        }
+        let mut pid = 0;
+        // SAFETY: queries the owning thread and process by handle.
+        let thread = unsafe { GetWindowThreadProcessId(hwnd, Some(&raw mut pid)) };
+        // SAFETY: returns current thread ID.
+        let this_thread = unsafe { GetCurrentThreadId() };
+        // SAFETY: returns current process ID.
+        thread == this_thread && pid == unsafe { GetCurrentProcessId() }
+    }
+
+    fn visible(hwnd: HWND) -> bool {
+        // SAFETY: queries a live or recently destroyed window, without dereferencing the handle.
+        unsafe { IsWindowVisible(hwnd) }.as_bool()
+    }
+
+    fn minimized(hwnd: HWND) -> bool {
+        // SAFETY: reads the window's current minimized state.
+        unsafe { IsIconic(hwnd) }.as_bool()
+    }
+
+    struct OverlaySearch {
+        visible_only: bool,
+        found: Option<WindowHandle>,
+    }
+
+    unsafe extern "system" fn match_overlay(hwnd: HWND, data: LPARAM) -> BOOL {
+        // SAFETY: EnumThreadWindows receives an exclusive pointer to this
+        // stack value; the synchronous callback does not retain it.
+        let query = unsafe { &mut *(data.0 as *mut OverlaySearch) };
+        if !own_window(hwnd) || (query.visible_only && !visible(hwnd)) {
+            return BOOL(1);
+        }
+        let mut text = [0_u16; 64];
+        // SAFETY: the binding passes the capacity of this UTF-16 buffer.
+        let length = unsafe { GetWindowTextW(hwnd, &mut text) };
+        if length > 0 && from_wide_nul(&text) == "VOID · Оверлей" {
+            query.found = Some(WindowHandle(hwnd.0 as usize));
+            return BOOL(0);
+        }
+        BOOL(1)
+    }
+
+    fn locate_overlay(visible_only: bool) -> Option<WindowHandle> {
+        let mut query = OverlaySearch { visible_only, found: None };
+        // SAFETY: current thread is the eframe UI thread.
+        let thread = unsafe { GetCurrentThreadId() };
+        // SAFETY: synchronous enumeration of this thread's top-level windows.
+        let _ = unsafe {
+            EnumThreadWindows(thread, Some(match_overlay), LPARAM((&raw mut query) as isize))
+        };
+        query.found
+    }
+
+    /// Find the visible egui overlay owned by this GUI thread.
+    #[must_use]
+    pub fn find_overlay() -> Option<WindowHandle> {
+        locate_overlay(true)
+    }
+
+    /// Locate a viewport before its first frame, including while hidden.
+    #[must_use]
+    pub fn find_overlay_hidden() -> Option<WindowHandle> {
+        locate_overlay(false)
+    }
+
+    /// Change the active input root without showing the other window.
+    pub fn set_root(handle: WindowHandle) {
+        let next = HWND(handle.0 as *mut c_void);
+        if !own_window(next) {
+            return;
+        }
+        let Some((old, main)) = DESKTOP.with(|cell| {
+            let mut guard = cell.try_borrow_mut().ok()?;
+            let st = guard.as_mut()?;
+            if next == st.host || Some(next) == st.toast {
+                return None;
+            }
+            if next == st.main_panel {
+                st.previous = None;
+            } else if next != st.panel && !st.diagnostic {
+                // SAFETY: remember the foreground app only while entering the overlay.
+                let mut previous = unsafe { GetForegroundWindow() };
+                if previous.0.is_null()
+                    || previous == next
+                    || previous == st.main_panel
+                    || previous == st.host
+                    || Some(previous) == st.toast
+                {
+                    previous = st.selected;
+                }
+                let mut pid = 0;
+                if !previous.0.is_null() {
+                    // SAFETY: store the PID so we can reject stale HWNDs on return.
+                    let _ = unsafe { GetWindowThreadProcessId(previous, Some(&raw mut pid)) };
+                }
+                st.previous = (pid != 0).then_some((previous, pid));
+            }
+            let old = std::mem::replace(&mut st.panel, next);
+            sync_bindings(st);
+            Some((old, st.main_panel))
+        }) else {
+            return;
+        };
+        if next != main {
+            // SAFETY: this is our UI thread's overlay viewport.
+            let ex = unsafe { GetWindowLongPtrW(next, GWL_EXSTYLE) };
+            let style = (ex | WS_EX_TOOLWINDOW.0 as isize) & !(WS_EX_APPWINDOW.0 as isize);
+            if style != ex {
+                // SAFETY: remove the overlay's taskbar entry, without changing visibility.
+                let _ = unsafe { SetWindowLongPtrW(next, GWL_EXSTYLE, style) };
+                // SAFETY: apply the style to this HWND without activating or moving it.
+                let _ = unsafe {
+                    SetWindowPos(
+                        next,
+                        None,
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                    )
+                };
+            }
+        }
+        // SAFETY: checks the current mouse capture owner on this UI thread.
+        let capture = unsafe { GetCapture() };
+        if old != next && !old.0.is_null() && !capture.0.is_null()
+            // SAFETY: release only this application's previous input root.
+            && (capture == old || unsafe { IsChild(old, capture) }.as_bool())
+        {
+            // SAFETY: capture belongs to the old root, as verified above.
+            let _ = unsafe { ReleaseCapture() };
+        }
+    }
+
+    /// Return focus only if the user has not switched away from the overlay.
+    pub fn restore_focus() {
+        let Some((target, expected, panel)) = DESKTOP.with(|cell| {
+            let mut guard = cell.try_borrow_mut().ok()?;
+            let st = guard.as_mut()?;
+            let (target, pid) = st.previous.take()?;
+            (!st.diagnostic && st.panel != st.main_panel).then_some((target, pid, st.panel))
+        }) else {
+            return;
+        };
+        let mut pid = 0;
+        // SAFETY: only use the remembered HWND if it still belongs to the same app.
+        let _ = unsafe { GetWindowThreadProcessId(target, Some(&raw mut pid)) };
+        if expected == pid
+            // SAFETY: only reactivate a different application.
+            && pid != unsafe { GetCurrentProcessId() }
+            && visible(target) && !minimized(target)
+            // SAFETY: verify that the target accepts focus before restoring it.
+            && unsafe { IsWindowEnabled(target) }.as_bool()
+            // SAFETY: ensure the overlay still owns the foreground.
+            && unsafe { GetForegroundWindow() } == panel
+        {
+            // SAFETY: uses the verified former foreground HWND.
+            let _ = unsafe { SetForegroundWindow(target) };
+        }
+    }
+
+    /// Size the borderless egui viewport to the target monitor in physical
+    /// pixels. Preserve visibility while Windows handles the DPI transition.
+    #[must_use]
+    pub fn position_overlay(handle: WindowHandle, target: WindowHandle, is_monitor: bool) -> bool {
+        let hwnd = HWND(handle.0 as *mut c_void);
+        if !own_window(hwnd)
+            || DESKTOP.with(|cell| {
+                let Ok(guard) = cell.try_borrow() else {
+                    return true;
+                };
+                guard.as_ref().is_none_or(|st| {
+                    hwnd == st.main_panel || hwnd == st.host || Some(hwnd) == st.toast
+                })
+            })
+        {
+            return false;
+        }
+        let display = HMONITOR(monitor_for_target(target, is_monitor) as *mut c_void);
+        let Some(area) = monitor_info(display)
+            .or_else(|| {
+                monitor_info(HMONITOR(monitor_for_target(WindowHandle(0), false) as *mut c_void))
+            })
+            .map(|info| info.rcMonitor)
+        else {
+            return false;
+        };
+        let width = area.right.saturating_sub(area.left);
+        let height = area.bottom.saturating_sub(area.top);
+        if width <= 0 || height <= 0 {
+            return false;
+        }
+        // SAFETY: own top-level viewport, never show or activate it here.
+        unsafe {
+            SetWindowPos(
+                hwnd,
+                Some(HWND_TOPMOST),
+                area.left,
+                area.top,
+                width,
+                height,
+                SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+            )
+        }
+        .is_ok()
+    }
+
+    /// Set only the child viewport's sharing policy. Zero indicates success.
+    #[must_use]
+    pub fn overlay_affinity(handle: WindowHandle, share: bool) -> u32 {
+        let hwnd = HWND(handle.0 as *mut c_void);
+        let allowed = DESKTOP.with(|cell| {
+            let guard = cell.try_borrow().ok()?;
+            let st = guard.as_ref()?;
+            Some(hwnd != st.main_panel && hwnd != st.host && st.toast != Some(hwnd))
+        });
+        if allowed != Some(true) || !own_window(hwnd)
+            // SAFETY: window display affinity is supported for top-level windows only.
+            || unsafe { GetAncestor(hwnd, GA_ROOT) } != hwnd
+        {
+            return ERROR_INVALID_WINDOW_HANDLE.0;
+        }
+        let desired = if share { WDA_NONE } else { WDA_EXCLUDEFROMCAPTURE };
+        // SAFETY: synchronizes the compositor before publishing a visible overlay.
+        if share && visible(hwnd) && unsafe { DwmFlush() }.is_err() {
+            return ERROR_GEN_FAILURE.0;
+        }
+        // SAFETY: checked top-level window owned by this process and UI thread.
+        if let Err(e) = unsafe { SetWindowDisplayAffinity(hwnd, desired) } {
+            let code = e.code().0.unsigned_abs();
+            let win32 = u32::from(e.code().0 as u16);
+            return if code == 0 || win32 == 0 { ERROR_GEN_FAILURE.0 } else { win32 };
+        }
+        let mut actual = 0;
+        // SAFETY: reads back the state where the compositor supports this query.
+        if unsafe { GetWindowDisplayAffinity(hwnd, &raw mut actual) }.is_ok() && actual != desired.0
+        {
+            return ERROR_INVALID_DATA.0;
+        }
+        // SAFETY: drain any outstanding work after removing a visible overlay.
+        if !share && visible(hwnd) && unsafe { DwmFlush() }.is_err() {
+            return ERROR_GEN_FAILURE.0;
+        }
+        0
+    }
+
+    pub fn test_open() {
+        if let Some(host) = DESKTOP.with(|cell| {
+            let guard = cell.try_borrow().ok()?;
+            let st = guard.as_ref()?;
+            st.diagnostic.then_some(st.host)
+        }) {
+            // SAFETY: queues a simulated left click to our diagnostic host only.
+            let _ = unsafe {
+                PostMessageW(
+                    Some(host),
+                    TRAY_CALLBACK_MSG,
+                    WPARAM(1),
+                    LPARAM(WM_LBUTTONUP as isize),
+                )
+            };
+        }
+    }
+
+    pub(super) fn set_tray_mode(mode: i32) {
+        DESKTOP.with(|cell| {
+            let Ok(mut guard) = cell.try_borrow_mut() else { return };
+            let Some(st) = guard.as_mut() else {
+                return;
+            };
+            if st.diagnostic || st.state == mode {
+                return;
+            }
+            st.state = mode;
+            sync_bindings(st);
+            let mut pixels = [0_u32; 32 * 32];
+            let mask = [0_u8; 128];
+            let color = if (mode & 2) != 0 {
+                0xFFEF_4366_u32
+            } else if (mode & 1) != 0 {
+                0xFF10_A88A_u32
+            } else {
+                0xFF78_57DE_u32
+            };
+            for y in 0..32_i32 {
+                for x in 0..32_i32 {
+                    let dx = x - 16;
+                    let dy = y - 16;
+                    let idx = usize::try_from(y * 32 + x).unwrap_or(0);
+                    if let Some(px) = pixels.get_mut(idx) {
+                        if dx * dx + dy * dy < 225 {
+                            *px = color;
+                        }
+                        if (9..24).contains(&y) && (dx.abs() - (24 - y) / 2).abs() <= 2 {
+                            *px = 0xFFFF_FFFF;
+                        }
+                    }
+                }
+            }
+            // SAFETY: gets current module handle for `CreateIcon`.
+            let hinst = unsafe { GetModuleHandleW(None) }.ok();
+            // SAFETY: creates a 32x32 ARGB tray icon from stack buffers.
+            let new_icon = unsafe {
+                CreateIcon(
+                    hinst.map(Into::into),
+                    32,
+                    32,
+                    1,
+                    32,
+                    mask.as_ptr(),
+                    pixels.as_ptr().cast::<u8>(),
+                )
+            };
+            if let Ok(icon) = new_icon {
+                let prev = st.ni.hIcon;
+                let was_custom = st.custom_icon;
+                st.ni.hIcon = icon;
+                st.custom_icon = true;
+                let tip = if (mode & 4) != 0 {
+                    "VOID · Пауза записи"
+                } else if mode == 3 {
+                    "VOID · Повтор и запись"
+                } else if (mode & 2) != 0 {
+                    "VOID · Запись"
+                } else if mode == 1 {
+                    "VOID · Мгновенный повтор"
+                } else {
+                    "VOID · Захват выключен"
+                };
+                copy_wide_fixed(&mut st.ni.szTip, tip);
+                let ni = st.ni;
+                drop(guard);
+                let _ = refresh_icon(&ni);
+                if was_custom && !prev.is_invalid() {
+                    // SAFETY: destroys only previously allocated custom icons.
+                    let _ = unsafe { DestroyIcon(prev) };
+                }
+            }
+        });
+    }
+
+    fn active_monitor(st: &DesktopState) -> HMONITOR {
+        // SAFETY: selects the application currently owning focus.
+        let fg = unsafe { GetForegroundWindow() };
+        let window =
+            if fg.0.is_null() || fg == st.host || Some(fg) == st.toast { st.panel } else { fg };
+        // SAFETY: resolves by handle even if the foreground window just disappeared.
+        unsafe { MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST) }
+    }
+
+    fn monitor_of(hwnd: HWND) -> HMONITOR {
+        // SAFETY: a stale or missing window returns a null monitor.
+        unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONULL) }
+    }
+
+    /// Set a one-shot display hint. The current replay may still be using a
+    /// different source from the one highlighted by the settings panel.
+    pub fn notice_target(target: WindowHandle, is_monitor: bool) {
+        DESKTOP.with(|cell| {
+            let Ok(mut guard) = cell.try_borrow_mut() else {
+                return;
+            };
+            let Some(st) = guard.as_mut() else {
+                return;
+            };
+            let monitor = if target.0 != 0 {
+                if is_monitor {
+                    HMONITOR(target.0 as *mut c_void)
+                } else {
+                    monitor_of(HWND(target.0 as *mut c_void))
+                }
+            } else if visible(st.panel) && !minimized(st.panel) {
+                monitor_of(st.panel)
+            } else {
+                active_monitor(st)
+            };
+            st.next_monitor = (!monitor.0.is_null()).then_some(monitor);
+        });
+    }
+
+    pub fn hide_notice() {
+        let Some(toast) = DESKTOP.with(|cell| {
+            let mut guard = cell.try_borrow_mut().ok()?;
+            let st = guard.as_mut()?;
+            st.notice_until = None;
+            st.next_monitor = None;
+            st.toast
+        }) else {
+            return;
+        };
+        // SAFETY: cancel only the timer on our notification window.
+        let _ = unsafe { KillTimer(Some(toast), TOAST_TIMER_ID) };
+        // SAFETY: no RefCell borrow crosses ShowWindow, which can re-enter wnd_proc.
+        let _ = unsafe { ShowWindow(toast, SW_HIDE) };
+    }
+
+    fn bounds(hwnd: HWND) -> Option<RECT> {
+        let mut rect = RECT::default();
+        // SAFETY: the caller owns a writable RECT for the duration of the call.
+        unsafe { GetWindowRect(hwnd, &raw mut rect) }.ok()?;
+        Some(rect)
+    }
+
+    fn maintain_notice() {
+        let Some((toast, until)) = DESKTOP.with(|cell| {
+            let guard = cell.try_borrow().ok()?;
+            let st = guard.as_ref()?;
+            Some((st.toast?, st.notice_until?))
+        }) else {
+            return;
+        };
+        if Instant::now() >= until || !visible(toast) {
+            hide_notice();
+            return;
+        }
+        let Some(area) = bounds(toast) else {
+            return;
+        };
+        // A fullscreen game can re-enter the topmost group after us. Limit the
+        // scan and only raise our window if another visible window overlaps.
+        let mut current = toast;
+        for _ in 0..128 {
+            // SAFETY: inspect the next window above ours in z-order.
+            let Ok(other) = (unsafe { GetWindow(current, GW_HWNDPREV) }) else {
+                break;
+            };
+            current = other;
+            if other == toast || !visible(other) || minimized(other) {
+                continue;
+            }
+            let Some(rect) = bounds(other) else {
+                continue;
+            };
+            let mut overlap = RECT::default();
+            // SAFETY: all three rectangles live on the current stack.
+            if unsafe { IntersectRect(&raw mut overlap, &raw const area, &raw const rect) }
+                .as_bool()
+            {
+                // SAFETY: restore z-order without moving the notification or activating it.
+                let _ = unsafe {
+                    SetWindowPos(
+                        toast,
+                        Some(HWND_TOPMOST),
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOMOVE | SWP_NOSIZE,
+                    )
+                };
+                break;
+            }
+        }
+    }
+
+    fn dpi_scale(hwnd: HWND) -> impl Fn(i32) -> i32 {
+        // SAFETY: obtains the current DPI of the target toast window.
+        let dpi = i32::try_from(unsafe { GetDpiForWindow(hwnd) }).unwrap_or(96);
+        let dpi = if dpi == 0 { 96 } else { dpi };
+        move |n| (n * dpi + 48) / 96
+    }
+
+    fn monitor_info(monitor: HMONITOR) -> Option<MONITORINFO> {
+        let mut info = MONITORINFO {
+            cbSize: u32::try_from(size_of::<MONITORINFO>()).unwrap_or(0),
+            ..Default::default()
+        };
+        // SAFETY: Windows checks monitor validity and writes to initialized MONITORINFO.
+        unsafe { GetMonitorInfoW(monitor, &raw mut info) }.as_bool().then_some(info)
+    }
+
+    fn position_notice(toast: HWND, monitor: HMONITOR, work: RECT) -> bool {
+        if monitor_of(toast) != monitor {
+            hide_notice();
+            // SAFETY: the target monitor's DPI is available after this hidden move.
+            if unsafe {
+                SetWindowPos(toast, None, work.left, work.top, 1, 1, SWP_NOACTIVATE | SWP_NOZORDER)
+            }
+            .is_err()
+            {
+                return false;
+            }
+        }
+        let scale = dpi_scale(toast);
+        let pad = scale(20);
+        let width = scale(376).min(work.right - work.left - 2 * pad);
+        let height = scale(80);
+        if width <= scale(100) || height > work.bottom - work.top - pad {
+            return false;
+        }
+        // SAFETY: create a fresh rounded region for this DPI and work area.
+        let region: HRGN =
+            unsafe { CreateRoundRectRgn(0, 0, width + 1, height + 1, scale(34), scale(34)) };
+        if region.is_invalid()
+            // SAFETY: on success the OS takes ownership of the region.
+            || unsafe { SetWindowRgn(toast, Some(region), false) } == 0
+        {
+            if !region.is_invalid() {
+                // SAFETY: on failure we still own the region and must free it.
+                let _ = unsafe { DeleteObject(region.into()) };
+            }
+            // SAFETY: clear any prior region if the DPI changed.
+            let _ = unsafe { SetWindowRgn(toast, None, false) };
+        }
+        let armed = DESKTOP.with(|cell| {
+            let Ok(mut guard) = cell.try_borrow_mut() else {
+                return false;
+            };
+            let Some(st) = guard.as_mut().filter(|st| st.toast == Some(toast)) else {
+                return false;
+            };
+            st.notice_until = Some(Instant::now() + Duration::from_secs(3));
+            true
+        });
+        // SAFETY: scoped timer on our notification window, refreshed on every replacement.
+        if !armed || unsafe { SetTimer(Some(toast), TOAST_TIMER_ID, 250, None) } == 0 {
+            return false;
+        }
+        // SAFETY: position above all windows without taking focus or ownership.
+        if unsafe {
+            SetWindowPos(
+                toast,
+                Some(HWND_TOPMOST),
+                work.right - pad - width,
+                work.top + pad,
+                width,
+                height,
+                SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_SHOWWINDOW,
+            )
+        }
+        .is_err()
+        {
+            return false;
+        }
+        // SAFETY: paint after all thread-local references have been released.
+        let drawn =
+            unsafe { RedrawWindow(Some(toast), None, None, RDW_INVALIDATE | RDW_UPDATENOW) }
+                .as_bool();
+        // SAFETY: verify the toast left keyboard focus unchanged.
+        drawn && visible(toast) && unsafe { GetForegroundWindow() } != toast
+    }
+
+    pub(super) fn show_notice(text: &str) -> bool {
+        if text.is_empty() {
+            hide_notice();
+            return true;
+        }
+        let Some((toast, preferred, fallback)) = DESKTOP.with(|cell| {
+            let mut guard = cell.try_borrow_mut().ok()?;
+            let st = guard.as_mut()?;
+            let monitor = st.next_monitor.take().unwrap_or_else(|| monitor_of(st.selected));
+            st.notice = text.chars().take(511).collect();
+            Some((st.toast?, monitor, active_monitor(st)))
+        }) else {
+            return false;
+        };
+        let ok = [preferred, fallback]
+            .into_iter()
+            .find_map(|m| monitor_info(m).map(|info| (m, info.rcWork)))
+            .is_some_and(|(m, work)| position_notice(toast, m, work));
+        if !ok {
+            hide_notice();
+        }
+        ok
+    }
+
+    fn gdi_count() -> u32 {
+        // SAFETY: flush local pending GDI operations before measuring.
+        let _ = unsafe { GdiFlush() };
+        // SAFETY: borrowed pseudo-handle for this process.
+        let process = unsafe { GetCurrentProcess() };
+        // SAFETY: read only this process's GDI object count.
+        unsafe { GetGuiResources(process, GR_GDIOBJECTS) }
+    }
+
+    /// Exercise the actual notification window only on an isolated diagnostic host.
+    #[must_use]
+    pub fn test_notice() -> bool {
+        let Some(toast) = DESKTOP.with(|cell| {
+            let guard = cell.try_borrow().ok()?;
+            let st = guard.as_ref()?;
+            st.diagnostic.then_some(st.toast?)
+        }) else {
+            return false;
+        };
+        notice_target(WindowHandle(0), false);
+        let expected = DESKTOP.with(|cell| cell.try_borrow().ok()?.as_ref()?.next_monitor);
+        let result = check_notice(toast, expected);
+        hide_notice();
+        result
+    }
+
+    fn check_notice(toast: HWND, expected: Option<HMONITOR>) -> bool {
+        if !show_notice("Сохраняю клип…") || expected != Some(monitor_of(toast)) {
+            return false;
+        }
+        let before = gdi_count();
+        let styles = (WS_EX_TOPMOST
+            | WS_EX_LAYERED
+            | WS_EX_NOACTIVATE
+            | WS_EX_TRANSPARENT
+            | WS_EX_TOOLWINDOW)
+            .0 as isize;
+        for sample in
+            ["Сохраняю клип…", "Клип сохранён · 30,0 с", "Уведомления включены", "Запись включена"]
+                .into_iter()
+                .cycle()
+                .take(16)
+        {
+            if !show_notice(sample) {
+                return false;
+            }
+            // SAFETY: query the owned diagnostic window's extended styles.
+            if unsafe { GetWindowLongPtrW(toast, GWL_EXSTYLE) } & styles != styles {
+                return false;
+            }
+            let mut affinity = 0;
+            // SAFETY: capture exclusion is required even in diagnostic mode.
+            if unsafe { GetWindowDisplayAffinity(toast, &raw mut affinity) }.is_err()
+                || affinity != WDA_EXCLUDEFROMCAPTURE.0
+            {
+                return false;
+            }
+            hide_notice();
+            if visible(toast) {
+                return false;
+            }
+        }
+        let after = gdi_count();
+        before != 0 && after != 0 && after <= before.saturating_add(2)
+    }
+
+    pub(super) fn bind_hotkeys(
+        keys: &[HotkeyCode; 5],
+        game: WindowHandle,
+        global: bool,
+        editing: bool,
+        test: bool,
+    ) -> u32 {
+        DESKTOP.with(|cell| {
+            let mut guard = cell.borrow_mut();
+            let Some(st) = guard.as_mut() else {
+                return 0;
+            };
+            if st.diagnostic {
+                return 0;
+            }
+            for idx in 0..5_usize {
+                if st.registered.get(idx).copied().unwrap_or(0) != 0 {
+                    // SAFETY: unregisters old binding before testing/applying new ones.
+                    let _ = unsafe {
+                        UnregisterHotKey(
+                            Some(st.host),
+                            HOTKEY_BASE_ID + i32::try_from(idx).unwrap_or(0),
+                        )
+                    };
+                    if let Some(slot) = st.registered.get_mut(idx) {
+                        *slot = 0;
+                    }
+                }
+            }
+            let mut fail = 0_u32;
+            if test {
+                for (idx, code) in keys.iter().enumerate() {
+                    let id = HOTKEY_BASE_ID + i32::try_from(idx).unwrap_or(0);
+                    let mods = HOT_KEY_MODIFIERS(code.modifiers() | MOD_NOREPEAT.0);
+                    // SAFETY: probes whether hotkey is available.
+                    if unsafe { RegisterHotKey(Some(st.host), id, mods, code.virtual_key()) }
+                        .is_ok()
+                    {
+                        // SAFETY: immediately releases the probe registration.
+                        let _ = unsafe { UnregisterHotKey(Some(st.host), id) };
+                    } else {
+                        fail |= 1_u32 << idx;
+                    }
+                }
+            }
+            if test {
+                // Validation must restore the previously committed configuration.
+                sync_bindings(st);
+                return fail;
+            }
+            for (slot, code) in st.wanted.iter_mut().zip(keys.iter()) {
+                *slot = code.raw();
+            }
+            st.blocked = 0;
+            st.selected = HWND(game.0 as *mut c_void);
+            st.active_global = global;
+            st.editing = editing;
+            sync_bindings(st);
+            fail | st.blocked
+        })
+    }
+
+    #[must_use]
+    pub(super) fn poll_action() -> Option<(i32, i64)> {
+        DESKTOP.with(|cell| cell.try_borrow_mut().ok()?.as_mut()?.actions.pop_front())
+    }
+
+    #[must_use]
+    pub(super) fn sources() -> Vec<Source> {
+        let mut out = Vec::new();
+        let data = (&raw mut out) as isize;
+        // SAFETY: synchronous `EnumWindows` keeps `out` exclusively borrowed for the entire call.
+        let _ = unsafe { EnumWindows(Some(enum_window), LPARAM(data)) };
+        // SAFETY: synchronous `EnumDisplayMonitors` keeps `out` exclusively borrowed for the entire call.
+        let _ = unsafe { EnumDisplayMonitors(None, None, Some(enum_monitor), LPARAM(data)) };
+        out
+    }
+
+    unsafe extern "system" fn enum_window(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        let mut pid = 0_u32;
+        // SAFETY: reads owning process ID of enumerated window.
+        let _ = unsafe { GetWindowThreadProcessId(hwnd, Some(&raw mut pid)) };
+        // SAFETY: reads current process ID.
+        let self_pid = unsafe { GetCurrentProcessId() };
+        if pid == 0
+            || pid == self_pid
+            // SAFETY: checks visibility of enumerated window.
+            || !unsafe { IsWindowVisible(hwnd) }.as_bool()
+            // SAFETY: excludes tool windows.
+            || (unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) } & 0x0000_0080) != 0
+        {
+            return BOOL(1);
+        }
+        let mut cloaked = 0_u32;
+        // SAFETY: queries DWM cloaked attribute.
+        let _ = unsafe {
+            DwmGetWindowAttribute(
+                hwnd,
+                DWMWA_CLOAKED,
+                (&raw mut cloaked).cast::<c_void>(),
+                u32::try_from(size_of::<u32>()).unwrap_or(4),
+            )
+        };
+        if cloaked != 0 {
+            return BOOL(1);
+        }
+        let mut title_buf = [0_u16; 512];
+        // SAFETY: copies window title into stack buffer.
+        if unsafe { GetWindowTextW(hwnd, &mut title_buf) } == 0 {
+            return BOOL(1);
+        }
+        let mut path_buf = [0_u16; 2048];
+        let mut path_str = String::new();
+        // SAFETY: opens process with limited query permission to read executable path.
+        let proc_res = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) };
+        if let Ok(proc_handle) = proc_res {
+            let owned = OwnedHandle(proc_handle);
+            let mut len = u32::try_from(path_buf.len()).unwrap_or(0);
+            // SAFETY: retrieves full image path into stack buffer.
+            if unsafe {
+                QueryFullProcessImageNameW(
+                    owned.0,
+                    PROCESS_NAME_FORMAT(0),
+                    PWSTR(path_buf.as_mut_ptr()),
+                    &raw mut len,
+                )
+            }
+            .is_ok()
+            {
+                let end = usize::try_from(len).unwrap_or(0).min(path_buf.len());
+                path_str = String::from_utf16_lossy(path_buf.get(..end).unwrap_or(&[]));
+            }
+        }
+        let exe = PathBuf::from(&path_str)
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let hwnd_val = hwnd.0 as usize;
+        // SAFETY: `lparam` points to the live `Vec<Source>` on `sources()`'s stack.
+        let list = unsafe { &mut *(lparam.0 as *mut Vec<Source>) };
+        list.push(Source {
+            id: format!("w:{pid}:{hwnd_val}"),
+            pid,
+            name: from_wide_nul(&title_buf),
+            monitor: false,
+            exe,
+            path: path_str,
+            hwnd: hwnd_val,
+        });
+        BOOL(1)
+    }
+
+    unsafe extern "system" fn enum_monitor(
+        monitor: HMONITOR,
+        _dc: HDC,
+        _rect: *mut RECT,
+        lparam: LPARAM,
+    ) -> BOOL {
+        let mut info = MONITORINFOEXW::default();
+        info.monitorInfo.cbSize = u32::try_from(size_of::<MONITORINFOEXW>()).unwrap_or(0);
+        // SAFETY: queries display monitor geometry and device name.
+        if unsafe { GetMonitorInfoW(monitor, (&raw mut info).cast::<MONITORINFO>()) }.as_bool() {
+            let r = info.monitorInfo.rcMonitor;
+            let device = from_wide_nul(&info.szDevice);
+            let name = format!("Монитор {device} · {}×{}", r.right - r.left, r.bottom - r.top);
+            let handle = monitor.0 as usize;
+            // SAFETY: `lparam` points to the live `Vec<Source>` on `sources()`'s stack.
+            let list = unsafe { &mut *(lparam.0 as *mut Vec<Source>) };
+            list.push(Source {
+                id: format!("m:{handle}"),
+                pid: 0,
+                name,
+                monitor: true,
+                exe: String::new(),
+                path: String::new(),
+                hwnd: handle,
+            });
+        }
+        BOOL(1)
+    }
+}
+
+#[cfg(not(windows))]
+mod imp {
+    use std::path::Path;
+
+    use void_core::{HotkeyCode, ProcessId, Source, WindowHandle};
+
+    use crate::error::PlatformError;
+
+    #[derive(Debug)]
+    pub struct SingleInstanceGuard;
+
+    impl SingleInstanceGuard {
+        #[must_use]
+        pub const fn acquire(_open_overlay: bool) -> Option<Self> {
+            Some(Self)
+        }
+    }
+
+    #[derive(Debug)]
+    pub struct DesktopGuard;
+
+    impl DesktopGuard {
+        #[must_use]
+        pub const fn ensure_tray(&self) -> bool {
+            false
+        }
+
+        pub const fn init(
+            _panel_hwnd: WindowHandle,
+            _diagnostic: bool,
+            _wake: fn(),
+        ) -> Result<Self, PlatformError> {
+            Err(PlatformError::UnsupportedPlatform)
+        }
+    }
+
+    #[must_use]
+    pub(super) const fn now() -> i64 {
+        0
+    }
+
+    #[must_use]
+    pub(super) const fn free_space(_path: &Path) -> Option<u64> {
+        None
+    }
+
+    pub(super) const fn move_file_no_replace(
+        _from: &Path,
+        _to: &Path,
+    ) -> Result<(), PlatformError> {
+        Err(PlatformError::UnsupportedPlatform)
+    }
+
+    #[must_use]
+    pub(super) const fn foreground() -> bool {
+        false
+    }
+
+    #[must_use]
+    pub(super) const fn alive(_pid: ProcessId) -> bool {
+        false
+    }
+
+    pub(super) const fn activate_panel() {}
+
+    #[must_use]
+    pub(super) const fn monitor_for_target(_target: WindowHandle, _is_monitor: bool) -> isize {
+        0
+    }
+
+    pub(super) const fn set_hide_from_capture(_hidden: bool) {}
+    pub const fn find_overlay() -> Option<WindowHandle> {
+        None
+    }
+    pub const fn find_overlay_hidden() -> Option<WindowHandle> {
+        None
+    }
+    pub const fn set_root(_handle: WindowHandle) {}
+    pub const fn overlay_affinity(_handle: WindowHandle, _share: bool) -> u32 {
+        1
+    }
+    pub const fn position_overlay(
+        _handle: WindowHandle,
+        _target: WindowHandle,
+        _is_monitor: bool,
+    ) -> bool {
+        false
+    }
+    pub const fn restore_focus() {}
+    pub const fn test_open() {}
+    pub const fn test_notice() -> bool {
+        false
+    }
+    pub const fn notice_target(_handle: WindowHandle, _is_monitor: bool) {}
+    pub const fn hide_notice() {}
+
+    pub(super) const fn set_tray_mode(_mode: i32) {}
+
+    pub(super) const fn show_notice(_text: &str) -> bool {
+        false
+    }
+
+    #[must_use]
+    pub(super) const fn bind_hotkeys(
+        _keys: &[HotkeyCode; 5],
+        _game: WindowHandle,
+        _global: bool,
+        _editing: bool,
+        _test: bool,
+    ) -> u32 {
+        0
+    }
+
+    #[must_use]
+    pub(super) const fn poll_action() -> Option<(i32, i64)> {
+        None
+    }
+
+    #[must_use]
+    pub(super) const fn sources() -> Vec<Source> {
+        Vec::new()
+    }
+}
+
+pub use imp::{
+    DesktopGuard, SingleInstanceGuard, find_overlay, find_overlay_hidden, hide_notice,
+    notice_target, overlay_affinity, position_overlay, restore_focus, set_root, test_notice,
+    test_open,
+};
+
+#[must_use]
+#[allow(clippy::missing_const_for_fn)]
+pub fn now() -> i64 {
+    imp::now()
+}
+
+#[must_use]
+#[allow(clippy::missing_const_for_fn)]
+pub fn free_space(path: &Path) -> Option<u64> {
+    imp::free_space(path)
+}
+
+#[allow(clippy::missing_const_for_fn)]
+pub fn move_file_no_replace(from: &Path, to: &Path) -> Result<(), PlatformError> {
+    imp::move_file_no_replace(from, to)
+}
+
+#[must_use]
+#[allow(clippy::missing_const_for_fn)]
+pub fn foreground() -> bool {
+    imp::foreground()
+}
+
+#[must_use]
+#[allow(clippy::missing_const_for_fn)]
+pub fn alive(pid: ProcessId) -> bool {
+    imp::alive(pid)
+}
+
+#[allow(clippy::missing_const_for_fn)]
+pub fn activate_panel() {
+    imp::activate_panel();
+}
+
+#[must_use]
+#[allow(clippy::missing_const_for_fn)]
+pub fn monitor_for_target(target: WindowHandle, is_monitor: bool) -> isize {
+    imp::monitor_for_target(target, is_monitor)
+}
+
+#[allow(clippy::missing_const_for_fn)]
+pub fn set_hide_from_capture(hidden: bool) {
+    imp::set_hide_from_capture(hidden);
+}
+
+#[allow(clippy::missing_const_for_fn)]
+pub fn set_tray_mode(mode: i32) {
+    imp::set_tray_mode(mode);
+}
+
+#[allow(clippy::missing_const_for_fn)]
+pub fn show_notice(text: &str) -> bool {
+    imp::show_notice(text)
+}
+
+#[must_use]
+#[allow(clippy::missing_const_for_fn)]
+pub fn bind_hotkeys(
+    keys: &[HotkeyCode; 5],
+    game: WindowHandle,
+    global: bool,
+    editing: bool,
+    test: bool,
+) -> u32 {
+    imp::bind_hotkeys(keys, game, global, editing, test)
+}
+
+#[must_use]
+#[allow(clippy::missing_const_for_fn)]
+pub fn poll_action() -> Option<(i32, i64)> {
+    imp::poll_action()
+}
+
+#[must_use]
+#[allow(clippy::missing_const_for_fn)]
+pub fn sources() -> Vec<Source> {
+    imp::sources()
+}

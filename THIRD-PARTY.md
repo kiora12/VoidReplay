@@ -2,7 +2,7 @@
 
 ## Сборка в Windows 11 x64
 
-Понадобятся Rust с целевой платформой `x86_64-pc-windows-msvc`, Cargo, Visual Studio Build Tools с компонентами C++ x64, Windows SDK и комплект библиотек VC Redist. Для интерфейса установите [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/).
+Понадобятся Rust с целевой платформой `x86_64-pc-windows-msvc`, Cargo, Visual Studio Build Tools с компонентами C++ x64, Windows SDK и комплект библиотек VC Redist. Для генерации привязок FFmpeg установите LLVM с libclang.dll. Интерфейс работает на egui, eframe и wgpu.
 
 Откройте PowerShell в каталоге проекта. Команда `.\build.ps1` вызывает `cargo build --release --locked` и собирает комплект в `dist`. Запускайте `VoidReplay.exe` из этой папки. При переносе копируйте весь каталог, включая DLL, утилиты и уведомления. Для повторной упаковки существующей Release-сборки без запуска Cargo используйте `.\build.ps1 -SkipBuild -OutDir D:\Release\VoidReplay`. Выберите отдельную папку, поскольку одноимённые файлы в ней будут обновлены.
 
@@ -23,41 +23,11 @@
 
 ## Rust и интерфейс
 
-Версии и контрольные суммы зависимостей проекта зафиксированы в `Cargo.lock`. В их числе Wry, Tao, rfd, serde, serde_json, crossbeam-channel, chrono, dirs, anyhow и cc. Скрипт переносит в `licenses/crates` доступные в локальном реестре Cargo тексты лицензий и уведомления пакетов из файла блокировки. В `licenses/cargo-licenses.txt` перечислены их версии и обозначения лицензий из манифестов. Список может включать зависимости сборки и других платформ. При сборке из альтернативного реестра или при отсутствии локального кеша проверьте комплект уведомлений отдельно.
-
-Для библиотек Rust `webview2-com`, `webview2-com-macros` и `webview2-com-sys` ниже приведена [лицензия репозитория webview2-rs](https://github.com/wravery/webview2-rs/blob/edc2caf886175ccaebe86078c9cfe1ae2a187328/LICENSE).
+Версии и контрольные суммы зависимостей проекта зафиксированы в `Cargo.lock`. В их числе egui, eframe, wgpu, windows, rfd, serde, serde_json, crossbeam-channel, chrono, dirs, anyhow и bindgen. Скрипт переносит в `licenses/crates` доступные в локальном реестре Cargo тексты лицензий и уведомления пакетов из файла блокировки. В `licenses/cargo-licenses.txt` перечислены их версии и обозначения лицензий из манифестов. Список может включать зависимости сборки и других платформ. При сборке из альтернативного реестра или при отсутствии локального кеша проверьте комплект уведомлений отдельно.
 
 ## Microsoft и NVIDIA
 
-В комплект входят библиотеки среды выполнения C++ x64 из каталога Redist установленного инструментария Microsoft. Перед распространением проверьте [условия распространения компонентов Microsoft Visual C++](https://learn.microsoft.com/en-us/cpp/windows/redistributing-visual-cpp-files?view=msvc-170). [Среда WebView2](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/distribution) устанавливается отдельно. Для аппаратного кодирования используется NVENC через установленный [драйвер NVIDIA](https://www.nvidia.com/download/index.aspx). Драйвер в поставку не входит.
-
-## webview2-rs · MIT
-
-
-
-~~~text
-MIT License
-
-Copyright (c) 2021 Bill Avery
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-~~~
+В комплект входят библиотеки среды выполнения C++ x64 из каталога Redist установленного инструментария Microsoft. Перед распространением проверьте [условия распространения компонентов Microsoft Visual C++](https://learn.microsoft.com/en-us/cpp/windows/redistributing-visual-cpp-files?view=msvc-170). Для аппаратного кодирования используется NVENC через установленный [драйвер NVIDIA](https://www.nvidia.com/download/index.aspx). Драйвер в поставку не входит.
 
 ## GNU General Public License · Version 3
 

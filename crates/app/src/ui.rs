@@ -1,0 +1,1052 @@
+// Module: void-replay::ui
+// Purpose: Native eframe/wgpu desktop host bridging void-ui commands to void-engine Session, void-platform-win Win32 services, and background workers.
+// Key items: Scan, VoidApp, extract_window_handle, launch.
+// Notes: Runs background threads for window/mic/gallery/disk/preview polling, keeps logic() ticking when hidden in tray, manages live WDA_EXCLUDEFROMCAPTURE toggling via settings.share_overlay, and drains exports cleanly on shutdown.
+
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+    sync::{Arc, Mutex, OnceLock},
+    time::{Duration, Instant},
+};
+
+use anyhow::{Context, Result, ensure};
+use crossbeam_channel::{Receiver, Sender, bounded};
+use egui::{ViewportCommand, WindowLevel};
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use serde_json::json;
+use void_core::{
+    Budget, CaptureCommand, ClipInfo, MicDevice, ProcessId, Settings, Source, WindowHandle,
+    validate_keys,
+};
+use void_engine::{Session, Status, Update};
+use void_platform_win::{self as win, DesktopGuard, SingleInstanceGuard};
+use void_storage::{self as files, StorageError};
+use void_ui::{PreviewFrame, UiCommand, UiState, VoidUi};
+
+use crate::{TEST_DATA, data_dir, default_output_dir, log};
+mod diagnostic;
+fn overlay_id() -> egui::ViewportId {
+    egui::ViewportId::from_hash_of("void-floating-tools")
+}
+#[derive(Default)]
+struct OverlayView {
+    ui: VoidUi,
+    snapshot: UiState,
+    active: bool,
+}
+
+const PREVIEW_WIDTH: u32 = 560;
+const PREVIEW_HEIGHT: u32 = 315;
+const TRAY_COMMANDS: [Option<UiCommand>; 10] = [
+    Some(UiCommand::Capture(CaptureCommand::Clip)),
+    Some(UiCommand::Capture(CaptureCommand::Record)),
+    Some(UiCommand::Capture(CaptureCommand::Pause)),
+    Some(UiCommand::Capture(CaptureCommand::Mark)),
+    None,
+    None,
+    None,
+    Some(UiCommand::Quit),
+    Some(UiCommand::Capture(CaptureCommand::Replay)),
+    None,
+];
+
+static EGUI_CTX: OnceLock<egui::Context> = OnceLock::new();
+
+fn wake() {
+    if let Some(ctx) = EGUI_CTX.get() {
+        ctx.request_repaint();
+    }
+}
+
+fn past_instant(secs: u64) -> Instant {
+    let now = Instant::now();
+    now.checked_sub(Duration::from_secs(secs)).unwrap_or(now)
+}
+
+fn config_path() -> PathBuf {
+    data_dir().join("settings.json")
+}
+
+fn save_settings(settings: &Settings) -> Result<()> {
+    fs::create_dir_all(data_dir())?;
+    let tmp = config_path().with_extension("new");
+    fs::write(&tmp, serde_json::to_vec_pretty(settings)?)?;
+    if let Err(err) = fs::rename(&tmp, config_path()) {
+        let _ = fs::remove_file(&tmp);
+        return Err(err.into());
+    }
+    Ok(())
+}
+
+fn bind(settings: &Settings, game: WindowHandle, editing: bool, test: bool) -> Result<()> {
+    let keys = validate_keys(&settings.keys)?;
+    let fail_mask = win::bind_hotkeys(
+        &keys,
+        game,
+        settings.global && !settings.source.is_empty(),
+        editing,
+        test,
+    );
+    if fail_mask != 0 {
+        let idx = usize::try_from(fail_mask.trailing_zeros().min(4)).unwrap_or(0);
+        let label = settings.keys.get(idx).map_or("", String::as_str);
+        anyhow::bail!("Не получается зарегистрировать {label}. Выберите другую клавишу");
+    }
+    Ok(())
+}
+
+struct Scan<I, O> {
+    input: Sender<I>,
+    output: Receiver<O>,
+    busy: bool,
+    next: Option<I>,
+}
+
+impl<I: Send + 'static, O: Send + 'static> Scan<I, O> {
+    fn new(read: impl Fn(I) -> O + Send + 'static) -> Self {
+        let (input, rx) = bounded(1);
+        let (tx, output) = bounded(1);
+        std::thread::spawn(move || {
+            for arg in rx {
+                if tx.send(read(arg)).is_err() {
+                    break;
+                }
+            }
+        });
+        Self { input, output, busy: false, next: None }
+    }
+
+    fn request(&mut self, arg: I) {
+        if self.busy {
+            self.next = Some(arg);
+        } else {
+            self.busy = self.input.try_send(arg).is_ok();
+        }
+    }
+
+    fn result(&mut self) -> Option<O> {
+        let out = self.output.try_recv().ok()?;
+        self.busy = false;
+        if let Some(arg) = self.next.take() {
+            self.request(arg);
+        }
+        Some(out)
+    }
+}
+
+struct Catalog {
+    dir: String,
+    clips: Vec<ClipInfo>,
+    partials: Vec<PathBuf>,
+}
+
+#[allow(clippy::struct_excessive_bools)]
+struct VoidApp {
+    ui: VoidUi,
+    settings: Settings,
+    live: Option<Settings>,
+    sources: Vec<Source>,
+    mics: Vec<MicDevice>,
+    clips: Vec<ClipInfo>,
+    partials: Vec<PathBuf>,
+    session: Option<Session>,
+    status: Status,
+    message: String,
+    editing: bool,
+    tx: Option<Sender<Result<String, StorageError>>>,
+    results: Receiver<Result<String, StorageError>>,
+    budget: Budget,
+    auto_seen: u32,
+    auto_path: String,
+    scan: Instant,
+    exporting: bool,
+    panel: WindowHandle,
+    overlay_window: WindowHandle,
+    overlay_view: Arc<Mutex<OverlayView>>,
+    from_overlay: Receiver<(UiCommand, void_ui::Tab)>,
+    to_host: Sender<(UiCommand, void_ui::Tab)>,
+    monitor_session: bool,
+    filter_request: i32,
+    sharing_active: bool,
+    pending_activation: bool,
+    pending_open: Option<bool>,
+    notification_target: (WindowHandle, bool),
+    save_after: Option<Instant>,
+    diagnostic: Option<diagnostic::Check>,
+    overlay: bool,
+    visible: bool,
+    quitting: bool,
+    windows: Scan<(), Vec<Source>>,
+    inputs: Scan<(), Vec<MicDevice>>,
+    library: Scan<String, Catalog>,
+    disk: Scan<String, (String, Option<u64>)>,
+    preview: Scan<(PathBuf, f64), Option<PreviewFrame>>,
+    free: Option<u64>,
+    last_free: Instant,
+    _single_guard: Option<SingleInstanceGuard>,
+    desktop_guard: Option<DesktopGuard>,
+}
+
+impl VoidApp {
+    fn new(
+        single_guard: Option<SingleInstanceGuard>,
+        desktop_guard: Option<DesktopGuard>,
+        panel: WindowHandle,
+        start: Option<bool>,
+    ) -> Self {
+        let (to_host, from_overlay) = bounded(64);
+        let diagnostic = TEST_DATA.get().map(|_| diagnostic::Check::new());
+        let mut settings: Settings = fs::read(config_path())
+            .ok()
+            .and_then(|s| {
+                Settings::from_profile(&s)
+                    .map(|(prefs, _)| prefs)
+                    .map_err(|err| log(&format!("Профиль не прочитан · {err}")))
+                    .ok()
+            })
+            .unwrap_or_else(|| Settings::with_default_dir(default_output_dir()));
+        if settings.dir.is_empty() {
+            settings.dir = default_output_dir();
+        }
+        if diagnostic.is_some() {
+            settings =
+                Settings::with_default_dir(data_dir().join("clips").to_string_lossy().into_owned());
+        }
+        settings.source.clear();
+        settings.chat = 0;
+        let auto_path = settings
+            .other
+            .remove("approvedAppPath")
+            .and_then(|x| x.as_str().map(String::from))
+            .unwrap_or_default();
+        let (tx, results) = bounded(128);
+        let mut app = Self {
+            ui: VoidUi::new(),
+            settings,
+            live: None,
+            sources: Vec::new(),
+            mics: Vec::new(),
+            clips: Vec::new(),
+            partials: Vec::new(),
+            session: None,
+            status: Status::default(),
+            message: String::new(),
+            editing: false,
+            tx: Some(tx),
+            results,
+            budget: Budget::default(),
+            auto_seen: 0,
+            auto_path,
+            scan: past_instant(3),
+            exporting: false,
+            panel,
+            overlay_window: WindowHandle(0),
+            overlay_view: Arc::default(),
+            from_overlay,
+            to_host,
+            monitor_session: false,
+            filter_request: 0,
+            sharing_active: false,
+            pending_activation: false,
+            pending_open: start,
+            notification_target: (WindowHandle(0), false),
+            save_after: None,
+            diagnostic,
+            overlay: false,
+            visible: true,
+            quitting: false,
+            windows: Scan::new(|()| win::sources()),
+            inputs: Scan::new(|()| win::audio::mics()),
+            library: Scan::new(|dir: String| {
+                let (clips, partials) = files::gallery(Path::new(&dir));
+                Catalog { dir, clips, partials }
+            }),
+            disk: Scan::new(|dir: String| {
+                let free = win::free_space(Path::new(&dir));
+                (dir, free)
+            }),
+            preview: Scan::new(|(path, at_secs): (PathBuf, f64)| {
+                let rgba =
+                    files::extract_preview_frame(&path, at_secs, PREVIEW_WIDTH, PREVIEW_HEIGHT)
+                        .ok()?;
+                Some(PreviewFrame {
+                    path,
+                    at_secs,
+                    width: usize::try_from(PREVIEW_WIDTH).unwrap_or(0),
+                    height: usize::try_from(PREVIEW_HEIGHT).unwrap_or(0),
+                    rgba,
+                })
+            }),
+            free: None,
+            last_free: Instant::now(),
+            _single_guard: single_guard,
+            desktop_guard,
+        };
+        if app.diagnostic.is_none() {
+            app.refresh();
+        }
+        win::set_hide_from_capture(true);
+        if let Err(err) = app.shortcuts(false) {
+            app.say(err.to_string());
+        }
+        app
+    }
+
+    fn persist(&self) -> Result<()> {
+        if TEST_DATA.get().is_some() {
+            return Ok(());
+        }
+        let mut config = self.settings.clone();
+        config.other.insert("approvedAppPath".into(), json!(&self.auto_path));
+        save_settings(&config)
+    }
+
+    fn say(&mut self, text: impl Into<String>) {
+        let line = text.into();
+        win::notice_target(self.notification_target.0, self.notification_target.1);
+        if self.settings.notifications && win::show_notice(&line) {
+            self.message.clear();
+        } else {
+            self.message = line;
+        }
+    }
+
+    fn refresh(&mut self) {
+        if TEST_DATA.get().is_some() {
+            return;
+        }
+        self.windows.request(());
+        self.inputs.request(());
+        self.gallery();
+    }
+
+    fn gallery(&mut self) {
+        self.library.request(self.settings.dir.clone());
+        self.last_free = Instant::now();
+        self.disk.request(self.settings.dir.clone());
+    }
+
+    fn game_handle(&self) -> WindowHandle {
+        let id = &self.live.as_ref().unwrap_or(&self.settings).source;
+        self.sources
+            .iter()
+            .find(|s| !s.monitor && s.id == *id)
+            .map_or(WindowHandle(0), Source::window_handle)
+    }
+
+    fn shortcuts(&self, test: bool) -> Result<()> {
+        bind(&self.settings, self.game_handle(), self.editing, test)
+    }
+
+    fn export_tx(&self) -> Result<Sender<Result<String, StorageError>>> {
+        self.tx.clone().context("Канал экспорта закрыт")
+    }
+
+    fn start_capture(&mut self, cmd: CaptureCommand, timestamp_us: i64) -> Result<()> {
+        if let Some(session) = self.session.as_ref() {
+            ensure!(session.send(cmd, timestamp_us), "Не удалось отправить команду захвата");
+            return Ok(());
+        }
+        ensure!(
+            matches!(cmd, CaptureCommand::Record | CaptureCommand::Replay),
+            "Сначала включите запись или повтор"
+        );
+        let target = win::sources()
+            .into_iter()
+            .find(|x| x.id == self.settings.source)
+            .context("Выберите доступное окно игры")?;
+        self.settings.validate(&target, |pid| win::sources().iter().any(|x| x.pid == pid))?;
+        fs::create_dir_all(&self.settings.dir).context("Не удалось открыть папку записей")?;
+        let out_tx = self.export_tx()?;
+        if target.monitor && self.overlay {
+            ensure!(
+                win::overlay_affinity(self.overlay_window, false) == 0,
+                "Не удалось скрыть оверлей перед захватом монитора"
+            );
+            self.sharing_active = false;
+        }
+        self.monitor_session = target.monitor;
+        self.reset_filter();
+        self.notification_target = (target.window_handle(), target.monitor);
+        self.live = Some(self.settings.clone());
+        self.status.active = true;
+        self.status.replay = matches!(cmd, CaptureCommand::Replay);
+        self.status.recording = matches!(cmd, CaptureCommand::Record);
+        self.session =
+            Some(Session::start(self.settings.clone(), target, cmd, out_tx, self.budget.clone()));
+        Ok(())
+    }
+
+    fn change_settings(&mut self, mut cfg: Settings) -> Result<()> {
+        if cfg.source != self.settings.source {
+            cfg.auto = false;
+            if self.settings.source.starts_with("m:")
+                && cfg.source.starts_with("w:")
+                && cfg.audio == "system"
+            {
+                cfg.audio = "game".into();
+            }
+        }
+        cfg.dir.clone_from(&self.settings.dir);
+        cfg.other.remove("approvedAppPath");
+        if cfg.keys != self.settings.keys {
+            bind(&cfg, self.game_handle(), false, true)?;
+        }
+        if cfg.auto && (!self.settings.auto || self.settings.source != cfg.source) {
+            let item = self
+                .sources
+                .iter()
+                .find(|s| s.id == cfg.source && !s.monitor && !s.path.is_empty())
+                .context("Для автозаписи нужно выбрать окно игры с доступным путём")?;
+            self.auto_path.clone_from(&item.path);
+            self.auto_seen = item.pid;
+            cfg.auto_exe.clone_from(&item.exe);
+        } else if !cfg.auto {
+            self.auto_path.clear();
+            self.auto_seen = 0;
+            cfg.auto_exe.clear();
+        }
+        if self.overlay && self.settings.share_overlay && !cfg.share_overlay {
+            ensure!(
+                win::overlay_affinity(self.overlay_window, false) == 0,
+                "Не удалось скрыть оверлей от захвата"
+            );
+            self.sharing_active = false;
+        }
+        if self.settings.notifications != cfg.notifications {
+            if cfg.notifications {
+                win::notice_target(WindowHandle(0), false);
+                let _ = win::show_notice("Уведомления включены");
+            } else {
+                win::hide_notice();
+            }
+        }
+        let update_keys = cfg.keys != self.settings.keys
+            || cfg.global != self.settings.global
+            || cfg.source != self.settings.source;
+        self.settings = cfg;
+        if self.overlay && !update_keys {
+            self.save_after = Some(Instant::now() + Duration::from_millis(220));
+        } else {
+            self.persist()?;
+            self.save_after = None;
+        }
+        if update_keys {
+            self.shortcuts(false)?;
+        }
+        Ok(())
+    }
+
+    fn reset_filter(&mut self) {
+        self.status.overlay_filter = 0;
+        self.filter_request = win::request_overlay_filter(WindowHandle(0));
+    }
+    fn sync_overlay(&mut self, ctx: &egui::Context) {
+        if !self.overlay {
+            return;
+        }
+        let Some(hwnd) = win::find_overlay() else {
+            return;
+        };
+        if hwnd != self.overlay_window {
+            self.set_visible(ctx, false, false);
+            self.say("Окно оверлея изменилось. Откройте его ещё раз.");
+            return;
+        }
+        if self.pending_activation {
+            self.pending_activation = false;
+            win::activate_panel();
+        }
+        if self.monitor_session && self.filter_request == 0 {
+            self.filter_request = win::request_overlay_filter(hwnd);
+        }
+        let allowed = self.settings.share_overlay
+            && (!self.monitor_session
+                || (self.filter_request > 0 && self.status.overlay_filter == self.filter_request));
+        if allowed != self.sharing_active {
+            let err = win::overlay_affinity(hwnd, allowed);
+            if err == 0 {
+                self.sharing_active = allowed;
+            } else {
+                self.set_visible(ctx, false, false);
+                self.say(format!("Не удалось настроить защиту оверлея · код {err}"));
+                return;
+            }
+        }
+        let snap = self.snapshot(true);
+        if let Ok(mut view) = self.overlay_view.lock() {
+            view.active = true;
+            view.snapshot = snap;
+        }
+        ctx.request_repaint_of(overlay_id());
+    }
+    fn set_visible(&mut self, ctx: &egui::Context, visible: bool, overlay: bool) {
+        if self.editing {
+            self.editing = false;
+            let _ = self.shortcuts(false);
+        }
+        self.ui.reset_transient();
+        if self.overlay {
+            let _ = win::overlay_affinity(self.overlay_window, false);
+            ctx.send_viewport_cmd_to(overlay_id(), ViewportCommand::Visible(false));
+            if let Ok(mut view) = self.overlay_view.lock() {
+                view.active = false;
+                view.ui.reset_transient();
+            }
+            if !visible {
+                win::restore_focus();
+            }
+            win::set_root(self.panel);
+            self.overlay = false;
+            self.sharing_active = false;
+            self.reset_filter();
+        }
+        self.pending_activation = false;
+        if visible && overlay {
+            let Some(hwnd) = win::find_overlay_hidden() else {
+                self.say("Окно оверлея ещё не готово. Повторите вызов.");
+                return;
+            };
+            if win::overlay_affinity(hwnd, false) != 0 {
+                self.say("Windows не смогла защитить оверлей от записи.");
+                return;
+            }
+            self.overlay_window = hwnd;
+            win::set_root(hwnd);
+            let target = self.live.as_ref().unwrap_or(&self.settings);
+            let (id, monitor) = self
+                .sources
+                .iter()
+                .find(|s| s.id == target.source)
+                .map_or((WindowHandle(0), false), |s| (s.window_handle(), s.monitor));
+            if !win::position_overlay(hwnd, id, monitor) {
+                win::set_root(self.panel);
+                self.say("Не удалось определить монитор оверлея");
+                return;
+            }
+            self.overlay = true;
+            self.visible = true;
+            self.pending_activation = true;
+            self.message.clear();
+            if let Ok(mut view) = self.overlay_view.lock() {
+                view.active = true;
+                view.snapshot = self.snapshot(true);
+                view.ui = VoidUi::new();
+            }
+            ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+            ctx.send_viewport_cmd_to(overlay_id(), ViewportCommand::Visible(true));
+            ctx.send_viewport_cmd_to(overlay_id(), ViewportCommand::Focus);
+            ctx.request_repaint_of(overlay_id());
+            ctx.request_repaint();
+            self.refresh();
+        } else if visible {
+            self.visible = true;
+            self.message.clear();
+            ctx.send_viewport_cmd(ViewportCommand::Visible(true));
+            ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
+            ctx.send_viewport_cmd(ViewportCommand::Focus);
+            ctx.request_repaint();
+            self.pending_activation = true;
+            self.refresh();
+        } else {
+            let fallback = TEST_DATA.get().is_none()
+                && !self.desktop_guard.as_ref().is_some_and(DesktopGuard::ensure_tray);
+            self.visible = fallback;
+            ctx.send_viewport_cmd(ViewportCommand::Visible(fallback));
+            if fallback {
+                self.message =
+                    "Не удалось показать значок в трее. VOID свёрнут на панель задач.".into();
+                ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+            }
+        }
+    }
+
+    fn handle_command(&mut self, ctx: &egui::Context, cmd: UiCommand, ts: i64) -> Result<()> {
+        match cmd {
+            UiCommand::TestNotice => {
+                ensure!(self.settings.notifications, "Сначала включите уведомления");
+                win::notice_target(WindowHandle(0), false);
+                ensure!(
+                    win::show_notice("Уведомления включены"),
+                    "Не удалось показать уведомление"
+                );
+            }
+            UiCommand::Refresh => self.refresh(),
+            UiCommand::UpdateSettings(cfg) => self.change_settings(*cfg)?,
+            UiCommand::SetEditingHotkeys(editing) => {
+                self.editing = editing;
+                self.shortcuts(false)?;
+            }
+            UiCommand::PickFolder => {
+                if let Some(dir) = rfd::FileDialog::new()
+                    .set_title("Папка записей VOID")
+                    .set_directory(&self.settings.dir)
+                    .pick_folder()
+                {
+                    self.settings.dir = dir.to_string_lossy().into_owned();
+                    self.persist()?;
+                    self.clips.clear();
+                    self.partials.clear();
+                    self.free = None;
+                    self.gallery();
+                }
+            }
+            UiCommand::Capture(cap) => self.start_capture(cap, ts)?,
+            UiCommand::OpenFolder => {
+                fs::create_dir_all(&self.settings.dir)?;
+                if self.overlay {
+                    self.set_visible(ctx, false, false);
+                }
+                let _ = Command::new("explorer.exe").arg(&self.settings.dir).spawn()?;
+            }
+            UiCommand::PlayExternal(path) => {
+                if self.overlay {
+                    self.set_visible(ctx, false, false);
+                }
+                let _ = Command::new("explorer.exe").arg(path).spawn()?;
+            }
+            UiCommand::ShowInFolder(path) => {
+                if self.overlay {
+                    self.set_visible(ctx, false, false);
+                }
+                let _ = Command::new("explorer.exe").arg("/select,").arg(path).spawn()?;
+            }
+            UiCommand::TrimClip { path, start, end } => {
+                let tx = self.export_tx()?;
+                std::thread::spawn(move || {
+                    let _ = tx.send(files::remux(&path, Some((start, end))));
+                });
+                self.say("Сохраняю копию");
+            }
+            UiCommand::RequestPreview { path, at_secs } => {
+                self.preview.request((path, at_secs));
+            }
+            UiCommand::RecoverPartials => {
+                ensure!(!self.status.active, "Для восстановления остановите захват");
+                ensure!(!self.exporting, "Восстановление уже запущено");
+                self.exporting = true;
+                let list = self.partials.clone();
+                let tx = self.export_tx()?;
+                std::thread::spawn(move || {
+                    for path in list {
+                        let _ = tx.send(files::remux(&path, None));
+                    }
+                    let _ = tx.send(Ok("Восстановление завершено".to_owned()));
+                });
+            }
+            UiCommand::SetOverlay(enabled) => self.set_visible(ctx, true, enabled),
+            UiCommand::HideToTray => self.set_visible(ctx, false, false),
+            UiCommand::Quit => {
+                self.quitting = true;
+                ctx.send_viewport_cmd(ViewportCommand::Close);
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn poll_background(&mut self, ctx: &egui::Context) {
+        if self.save_after.is_some_and(|at| at <= Instant::now()) {
+            self.save_after = None;
+            if let Err(err) = self.persist() {
+                self.say(format!("Настройки не сохранены · {err}"));
+            }
+        }
+        self.poll_workers(ctx);
+        self.poll_session_and_auto();
+        let mode = i32::from(self.status.replay)
+            + 2 * i32::from(self.status.recording)
+            + 4 * i32::from(self.status.paused);
+        win::set_tray_mode(mode);
+        self.poll_tray_actions(ctx);
+        for _ in 0..64 {
+            let Ok((cmd, tab)) = self.from_overlay.try_recv() else { break };
+            if !self.overlay {
+                continue;
+            }
+            if matches!(cmd, UiCommand::SetOverlay(false)) {
+                self.ui.tab = tab;
+            }
+            if let Err(err) = self.handle_command(ctx, cmd, win::now()) {
+                self.say(err.to_string());
+            }
+        }
+        self.sync_overlay(ctx);
+    }
+
+    fn poll_workers(&mut self, ctx: &egui::Context) {
+        if let Some(mics) = self.inputs.result() {
+            self.mics = mics;
+        }
+        if let Some(catalog) = self.library.result()
+            && catalog.dir == self.settings.dir
+        {
+            self.clips = catalog.clips;
+            self.partials = catalog.partials;
+        }
+        if let Some((dir, free)) = self.disk.result()
+            && dir == self.settings.dir
+        {
+            self.free = free;
+        }
+        if let Some(Some(frame)) = self.preview.result() {
+            if self.overlay {
+                if let Ok(mut v) = self.overlay_view.lock() {
+                    v.ui.set_preview(ctx, &frame);
+                }
+            } else {
+                self.ui.set_preview(ctx, &frame);
+            }
+        }
+        if self.visible && self.last_free.elapsed() >= Duration::from_secs(8) {
+            self.last_free = Instant::now();
+            self.disk.request(self.settings.dir.clone());
+        }
+        while let Ok(res) = self.results.try_recv() {
+            match res {
+                Ok(text) => {
+                    if text == "Восстановление завершено" {
+                        self.exporting = false;
+                    }
+                    log(&text);
+                    self.say(text);
+                }
+                Err(err) => {
+                    log(&format!("Ошибка сохранения {err:#}"));
+                    self.say(format!("Ошибка сохранения · {err}"));
+                }
+            }
+            self.gallery();
+        }
+    }
+
+    fn poll_session_and_auto(&mut self) {
+        let updates: Vec<Update> =
+            self.session.as_ref().map_or_else(Vec::new, |s| s.rx.try_iter().collect());
+        for update in updates {
+            match update {
+                Update::State(st) => self.status = st,
+                Update::Info(msg) => self.say(msg),
+                Update::Log(msg) => log(&msg),
+                Update::Done => {
+                    self.session = None;
+                    self.live = None;
+                    self.monitor_session = false;
+                    self.reset_filter();
+                    self.status = Status::default();
+                    self.gallery();
+                    let _ = self.shortcuts(false);
+                }
+            }
+        }
+        if self.scan.elapsed() > Duration::from_secs(2)
+            && self.settings.auto
+            && !self.auto_path.is_empty()
+            && self.session.is_none()
+        {
+            self.scan = Instant::now();
+            self.windows.request(());
+        }
+        if let Some(list) = self.windows.result() {
+            let old_game = self.game_handle();
+            self.sources = list;
+            if self.game_handle() != old_game {
+                let _ = self.shortcuts(false);
+            }
+            if self.settings.auto && !self.auto_path.is_empty() && self.session.is_none() {
+                let mut matching = self
+                    .sources
+                    .iter()
+                    .filter(|x| !x.monitor && x.path.eq_ignore_ascii_case(&self.auto_path));
+                if let Some(found) = matching.next() {
+                    if found.pid != self.auto_seen {
+                        self.auto_seen = found.pid;
+                        if matching.next().is_some() {
+                            self.say(
+                                "У игры несколько окон. Выберите нужное и начните запись вручную",
+                            );
+                        } else {
+                            self.settings.source.clone_from(&found.id);
+                            let _ = self.shortcuts(false);
+                            if let Err(err) = self.start_capture(CaptureCommand::Record, win::now())
+                            {
+                                self.say(err.to_string());
+                            }
+                        }
+                    }
+                } else if self.auto_seen != 0 && !win::alive(ProcessId(self.auto_seen)) {
+                    self.auto_seen = 0;
+                }
+            }
+        }
+    }
+
+    fn poll_tray_actions(&mut self, ctx: &egui::Context) {
+        while let Some((index, timestamp_us)) = win::poll_action() {
+            if index == 16 {
+                self.set_visible(ctx, true, true);
+                continue;
+            }
+            if (10..15).contains(&index) {
+                let key_idx = usize::try_from(index - 10).unwrap_or(0);
+                let key_name = self.settings.keys.get(key_idx).map_or("", String::as_str);
+                self.say(format!("Сочетание {key_name} занято. Измените его в разделе «Клавиши»"));
+                continue;
+            }
+            if index == 4 {
+                if self.overlay && self.visible {
+                    self.set_visible(ctx, false, false);
+                } else {
+                    self.set_visible(ctx, true, true);
+                }
+                continue;
+            }
+            if index == 6 || index == 9 {
+                if index == 9 {
+                    self.ui = VoidUi::new();
+                    if self.editing {
+                        self.editing = false;
+                        if let Err(err) = self.shortcuts(false) {
+                            self.say(err.to_string());
+                        }
+                    }
+                }
+                self.set_visible(ctx, true, false);
+                continue;
+            }
+            if let Ok(idx) = usize::try_from(index)
+                && let Some(Some(cmd)) = TRAY_COMMANDS.get(idx).cloned()
+                && let Err(err) = self.handle_command(ctx, cmd, timestamp_us)
+            {
+                self.say(err.to_string());
+            }
+        }
+    }
+
+    fn snapshot(&self, overlay: bool) -> UiState {
+        UiState {
+            settings: self.settings.clone(),
+            live: self.live.clone(),
+            sources: self.sources.clone(),
+            mics: self.mics.clone(),
+            clips: if overlay {
+                self.clips.iter().take(3).cloned().collect()
+            } else if self.ui.tab == void_ui::Tab::Gallery {
+                self.clips.clone()
+            } else {
+                Vec::new()
+            },
+            total_clips: self.clips.len(),
+            partials_count: if self.status.active { 0 } else { self.partials.len() },
+            status: self.status.clone(),
+            message: self.message.clone(),
+            free_bytes: self.free,
+            overlay,
+            exporting: self.exporting,
+            sharing_active: self.sharing_active,
+        }
+    }
+    fn shutdown(&mut self) {
+        if self.save_after.take().is_some()
+            && let Err(err) = self.persist()
+        {
+            log(&format!("Настройки не сохранены · {err}"));
+        }
+        if let Some(mut session) = self.session.take() {
+            session.stop();
+        }
+        self.tx = None;
+        while let Ok(res) = self.results.recv_timeout(Duration::from_secs(60)) {
+            match res {
+                Ok(msg) => log(&msg),
+                Err(err) => log(&format!("Ошибка завершения: {err:#}")),
+            }
+        }
+    }
+}
+
+impl eframe::App for VoidApp {
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        [0.; 4]
+    }
+
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if self.quitting {
+            return;
+        }
+        if ctx.input(|i| i.viewport().close_requested()) {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            self.set_visible(ctx, false, false);
+        }
+        if self.pending_activation && !self.overlay && self.visible {
+            self.pending_activation = false;
+            win::activate_panel();
+        }
+        if self.pending_open.is_some() && win::find_overlay_hidden().is_some() {
+            let overlay = self.pending_open.take().unwrap_or(false);
+            self.set_visible(ctx, overlay, overlay);
+        }
+        self.poll_background(ctx);
+        if let Some(mut check) = self.diagnostic.take() {
+            check.tick(self, ctx);
+            self.diagnostic = Some(check);
+        }
+        let interval = if self.save_after.is_some() {
+            100
+        } else if TEST_DATA.get().is_some()
+            || self.pending_open.is_some()
+            || self.pending_activation
+        {
+            45
+        } else if self.status.active && self.visible {
+            125
+        } else if self.status.active {
+            220
+        } else if self.visible {
+            500
+        } else {
+            1000
+        };
+        ctx.request_repaint_after(Duration::from_millis(interval));
+    }
+    fn ui(&mut self, root: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = root.ctx().clone();
+        // Keep the child HWND available for hotkeys when the root has no paint pass.
+        let shared = Arc::clone(&self.overlay_view);
+        let tx = self.to_host.clone();
+        let builder = egui::ViewportBuilder::default()
+            .with_title("VOID · Оверлей")
+            .with_transparent(true)
+            .with_decorations(false)
+            .with_resizable(false)
+            .with_taskbar(false)
+            .with_active(false)
+            .with_window_level(WindowLevel::AlwaysOnTop)
+            .with_visible(self.overlay);
+        ctx.show_viewport_deferred(overlay_id(), builder, move |child, _| {
+            let ctx = child.ctx().clone();
+            if let Ok(mut view) = shared.lock()
+                && view.active
+            {
+                let OverlayView { ui, snapshot, .. } = &mut *view;
+                let actions = if ctx.input(|i| i.viewport().close_requested()) {
+                    ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+                    vec![UiCommand::HideToTray]
+                } else {
+                    ui.render(child, snapshot)
+                };
+                if !actions.is_empty() {
+                    for cmd in actions {
+                        let _ = tx.try_send((cmd, ui.tab));
+                    }
+                    ctx.request_repaint_of(egui::ViewportId::ROOT);
+                }
+            }
+        });
+        if !self.visible || self.overlay || self.pending_open.is_some() {
+            return;
+        }
+        let snapshot = self.snapshot(false);
+        let cmds = self.ui.render(root, &snapshot);
+        for cmd in cmds {
+            if let Err(err) = self.handle_command(&ctx, cmd, win::now()) {
+                self.say(err.to_string());
+            }
+        }
+    }
+    fn on_exit(&mut self) {
+        self.shutdown();
+    }
+}
+
+fn extract_window_handle(cc: &eframe::CreationContext<'_>) -> WindowHandle {
+    if let Ok(handle) = cc.window_handle()
+        && let RawWindowHandle::Win32(win32) = handle.as_raw()
+    {
+        return WindowHandle(usize::try_from(win32.hwnd.get()).unwrap_or(0));
+    }
+    WindowHandle(0)
+}
+
+#[allow(clippy::redundant_pub_crate)]
+pub(crate) fn launch() -> Result<()> {
+    let args = std::env::args().collect::<Vec<_>>();
+    let diagnostic = args.get(1).is_some_and(|a| a == "--check-ui");
+    if diagnostic {
+        let dir = PathBuf::from(args.get(2).context("Нужна папка проверки")?)
+            .canonicalize()?
+            .join(".void-ui-test");
+        fs::create_dir_all(&dir)?;
+        let _ = TEST_DATA.set(dir);
+    }
+    let start = match args.get(1).map(String::as_str) {
+        Some("--tray") => Some(false),
+        Some("--overlay") => Some(true),
+        _ => None,
+    };
+    let single_guard =
+        if diagnostic { None } else { SingleInstanceGuard::acquire(start == Some(true)) };
+    if cfg!(windows) && !diagnostic && single_guard.is_none() {
+        return Ok(());
+    }
+    let mut options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title(if diagnostic {
+                "VOID · Проверка интерфейса"
+            } else {
+                "VOID//REPLAY · 0.1.8"
+            })
+            .with_active(!diagnostic && start.is_none())
+            .with_inner_size([960.0, 690.0])
+            .with_min_inner_size([800.0, 520.0])
+            .with_transparent(true),
+        renderer: eframe::Renderer::Wgpu,
+        ..Default::default()
+    };
+    #[cfg(windows)]
+    if let eframe::egui_wgpu::WgpuSetup::CreateNew(setup) = &mut options.wgpu_options.wgpu_setup {
+        setup.instance_descriptor.backends = eframe::wgpu::Backends::DX12;
+        setup.instance_descriptor.backend_options.dx12.presentation_system =
+            eframe::wgpu::Dx12SwapchainKind::DxgiFromVisual;
+    }
+    if diagnostic {
+        log("UI start");
+    }
+    eframe::run_native(
+        "VOID//REPLAY",
+        options,
+        Box::new(move |cc| {
+            if diagnostic {
+                log("UI init");
+            }
+            let _ = EGUI_CTX.set(cc.egui_ctx.clone());
+            void_ui::theme::windows_fonts(&cc.egui_ctx);
+            let hwnd = extract_window_handle(cc);
+            let desktop_guard = if cfg!(windows) && hwnd.0 != 0 {
+                match DesktopGuard::init(hwnd, diagnostic, wake) {
+                    Ok(guard) => Some(guard),
+                    Err(err) => {
+                        log(&format!("DesktopGuard init failed: {err}"));
+                        None
+                    }
+                }
+            } else {
+                None
+            };
+            let app = VoidApp::new(single_guard, desktop_guard, hwnd, start);
+            void_ui::theme::apply_theme(&cc.egui_ctx, &app.settings.theme, &app.settings.accent);
+            if diagnostic {
+                log("UI ready");
+            }
+            Ok(Box::new(app))
+        }),
+    )
+    .map_err(|err| anyhow::anyhow!("Ошибка графического интерфейса: {err}"))?;
+    ensure!(
+        !diagnostic || diagnostic::PASSED.load(std::sync::atomic::Ordering::Acquire),
+        "Проверка интерфейса не завершилась"
+    );
+    Ok(())
+}

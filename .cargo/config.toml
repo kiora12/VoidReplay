@@ -1,0 +1,15 @@
+# Optional fast linkers and compiler cache.
+# Keep these commented by default so builds succeed on machines without mold/lld/sccache.
+
+# Linux (fast linker: mold)
+# [target.x86_64-unknown-linux-gnu]
+# linker = "clang"
+# rustflags = ["-C", "link-arg=-fuse-ld=mold"]
+
+# Windows (fast linker: lld-link)
+# [target.x86_64-pc-windows-msvc]
+# linker = "lld-link"
+
+# Compiler cache across branches and projects
+# [build]
+# rustc-wrapper = "sccache"
