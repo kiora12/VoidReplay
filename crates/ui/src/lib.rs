@@ -19,7 +19,7 @@ pub mod views;
 use std::{collections::HashMap, path::PathBuf, sync::Arc};
 
 use egui::Context;
-use void_core::{CaptureCommand, ClipInfo, MicDevice, Settings, Source};
+use void_core::{CaptureCommand, ClipInfo, Encoder, MicDevice, Settings, Source};
 use void_engine::Status;
 
 use crate::views::{gallery::ClipPlayer, hotkeys::HotkeyEditor, overlay::OverlayLayout};
@@ -88,6 +88,8 @@ pub struct UiState {
     pub live: Option<Settings>,
     pub sources: Vec<Source>,
     pub mics: Vec<MicDevice>,
+    /// Candidate encoders. Successful initialization is reported separately in status.
+    pub encoders: Vec<Encoder>,
     pub clips: Arc<Vec<ClipInfo>>,
     pub thumbnails: Arc<HashMap<PathBuf, egui::TextureId>>,
     pub total_clips: usize,
@@ -523,6 +525,8 @@ fn render_page(
             || prev.fps != s.fps
             || prev.mbps != s.mbps
             || prev.fast_nvenc != s.fast_nvenc
+            || prev.encoder != s.encoder
+            || prev.format != s.format
             || prev.before != s.before
             || prev.mic != s.mic
             || prev.audio != s.audio
@@ -699,6 +703,7 @@ mod tests {
                     hwnd: 1,
                 },
             ],
+            encoders: Encoder::ALL.to_vec(),
             mics: vec![MicDevice { id: "mic-1".into(), name: "Maono".into() }],
             clips: vec![ClipInfo {
                 id: "VOID_1".into(),

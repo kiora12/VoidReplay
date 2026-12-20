@@ -3,6 +3,8 @@
 // Key items: audio_dsp, frame_clock, hotkeys, mp4, nal, ring, settings, types.
 // Notes: Zero OS or async dependencies; contains reusable capture math, validation, ring-buffer budgeting, and shared DTOs.
 
+pub mod encoder;
+pub use encoder::Encoder;
 pub mod audio_dsp;
 pub mod frame_clock;
 pub mod hotkeys;

@@ -43,5 +43,8 @@ module_name_repetitions = "allow"
 thiserror = { workspace = true }
 void-core = { workspace = true }
 
+[target.'cfg(windows)'.dependencies]
+windows-core = { workspace = true }
+
 [build-dependencies]
 bindgen = "0.71"

@@ -19,5 +19,5 @@ if not exist "%OUT%\." mkdir "%OUT%"
 if not exist "%OUT%\." exit /b 1
 set "TMP=%OUT%"
 set "TEMP=%OUT%"
-cl.exe /nologo /std:c++20 /EHsc /MD /utf-8 /permissive- /W4 /O2 /Fo"%OUT%\fixture.obj" /Fe"%OUT%\fixture.exe" "%~dp0fixture.cpp" /link /SUBSYSTEM:WINDOWS /INCREMENTAL:NO
+cl.exe /nologo /std:c++20 /EHsc /MT /utf-8 /permissive- /W4 /O2 /Fo"%OUT%\fixture.obj" /Fe"%OUT%\fixture.exe" "%~dp0fixture.cpp" /link /SUBSYSTEM:WINDOWS /INCREMENTAL:NO
 exit /b %errorlevel%

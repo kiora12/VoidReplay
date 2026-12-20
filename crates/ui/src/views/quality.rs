@@ -1,6 +1,7 @@
 //! Video presets and recording settings. The host owns folder selection and
 //! approval of the executable used for automatic recording.
 
+use super::encoder;
 use egui::{
     Align, Button, ComboBox, Label, Layout, RichText, Slider, Stroke, TextWrapMode, Ui, vec2,
 };
@@ -164,7 +165,7 @@ fn per_hour(cfg: &Settings) -> String {
     format!("{},{} ГБ/ч", tenths / 10, tenths % 10)
 }
 
-fn modes(ui: &mut Ui, c: Colors, cfg: &mut Settings) -> bool {
+fn modes(ui: &mut Ui, c: Colors, cfg: &mut Settings, state: &UiState) -> bool {
     let mut changed = false;
     ui.horizontal(|ui| {
         let width = (-2_f32).mul_add(ui.spacing().item_spacing.x, ui.available_width()) / 3.;
@@ -176,7 +177,11 @@ fn modes(ui: &mut Ui, c: Colors, cfg: &mut Settings) -> bool {
                 && cfg.fps == fps
                 && cfg.fast_nvenc == fast
                 && (!fast || cfg.mbps == 25);
-            let label = format!("{name}\n1080p{fps} · {}", if fast { "P2" } else { "P4" });
+            let label = if width >= 184. {
+                format!("{name}\n1080p{fps} · {}", cfg.encoder.preset(fast))
+            } else {
+                format!("{name}\n1080p{fps}")
+            };
             if choice(ui, c, &label, selected, width, 54.) {
                 choose_video(cfg, fps, fast);
                 changed = true;
@@ -188,7 +193,9 @@ fn modes(ui: &mut Ui, c: Colors, cfg: &mut Settings) -> bool {
         c,
         "«Лёгкий 60» ускоряет кодирование. При 25 вместо 20 Мбит/с видео занимает примерно на 25% больше места. В сложных сценах качество может отличаться.",
     );
-    ui.add_space(4.);
+    ui.add_space(3.);
+    changed |= encoder::picker(ui, c, state, cfg);
+    ui.add_space(3.);
     card(ui, c, |ui| {
         row(
             ui,
@@ -198,7 +205,10 @@ fn modes(ui: &mut Ui, c: Colors, cfg: &mut Settings) -> bool {
                 hint(
                     ui,
                     c,
-                    "720p30 · 8 Мбит/с · NVENC P2. Без автозаписи, анимаций и размытия. Звук и длина клипа сохраняются.",
+                    &format!(
+                        "720p30 · 8 Мбит/с · {}. Без автозаписи, анимаций и размытия. Звук и длина клипа сохраняются.",
+                        encoder::preset(cfg.encoder, true)
+                    ),
                 );
             },
             |ui| {
@@ -221,10 +231,11 @@ fn modes(ui: &mut Ui, c: Colors, cfg: &mut Settings) -> bool {
     ui.painter().rect_stroke(r, c.radius, Stroke::new(1., c.line), egui::StrokeKind::Inside);
     let button = egui::Rect::from_center_size(r.right_center() - vec2(109., 0.), vec2(178., 38.));
     let usage = format!("Около {} с выбранными дорожками", per_hour(&preset));
+    let video = format!("{} · 20 Мбит/с", encoder::preset(cfg.encoder, false));
     for (offset, text, size, heading, fg) in [
         (27., "Стандартный профиль · 1080p60", 16., true, c.fg),
-        (50., "NVENC P4 · 20 Мбит/с · AAC 320 / 128 / 192 кбит/с", 13., false, c.sub),
-        (72., "Клип за последние 30 секунд", 13., false, c.sub),
+        (50., video.as_str(), 13., false, c.sub),
+        (72., "Клип 30 с · AAC 320 / 128 / 192 кбит/с", 13., false, c.sub),
         (94., usage.as_str(), 13., false, c.accent),
     ] {
         let rect = egui::Rect::from_min_size(
@@ -300,8 +311,17 @@ fn video_controls(ui: &mut Ui, c: Colors, cfg: &mut Settings, changed: &mut bool
             ui,
             43.,
             |ui| {
-                ui.label(RichText::new("Ускоренный режим NVENC P2").monospace());
-                hint(ui, c, "При отключении вернётся P4 с текущим битрейтом и разрешением.");
+                ui.label(RichText::new("Ускоренное кодирование").monospace());
+                hint(
+                    ui,
+                    c,
+                    &format!(
+                        "{} · {} вместо {}. Битрейт и разрешение сохраняются.",
+                        cfg.encoder.label(),
+                        cfg.encoder.preset(true),
+                        cfg.encoder.preset(false)
+                    ),
+                );
             },
             |ui| {
                 *changed |= toggle(ui, &mut cfg.fast_nvenc, c.accent);
@@ -365,11 +385,8 @@ fn format_choice(ui: &mut Ui, c: Colors, cfg: &mut Settings) -> bool {
 pub fn render(ui: &mut Ui, state: &UiState, commands: &mut Vec<UiCommand>) {
     let mut cfg = state.settings.clone();
     let c = theme::colors(&cfg.theme, &cfg.accent);
-    let mut changed = modes(ui, c, &mut cfg);
+    let mut changed = modes(ui, c, &mut cfg, state);
     changed |= format_choice(ui, c, &mut cfg);
-    if state.status.active {
-        hint(ui, c, "Изменения профиля и формата применятся при следующем запуске захвата.");
-    }
     if !cfg.potato {
         video_controls(ui, c, &mut cfg, &mut changed, state);
     }
@@ -524,6 +541,7 @@ mod tests {
     #[test]
     fn video_shortcuts_preserve_separate_audio_and_custom_recording_settings() {
         let mut cfg = Settings {
+            encoder: void_core::Encoder::Amf,
             bitrates: [192, 96, 160],
             mic: "maono".into(),
             chat: 11,
@@ -543,6 +561,9 @@ mod tests {
         choose_video(&mut cfg, 60, false);
         assert_eq!(cfg.mbps, 20);
         profile(&mut cfg);
+        assert_eq!(cfg.encoder, void_core::Encoder::Amf);
+        cfg.potato = true;
+        assert_eq!(cfg.effective_capture().encoder, cfg.encoder);
         assert_eq!(cfg.before, 30);
         assert!(cfg.separate);
         assert_eq!(per_hour(&cfg), "9,4 ГБ/ч");

@@ -72,6 +72,8 @@ pub struct Status {
     pub overlay_filter: i32,
     #[serde(rename = "clipCooldownMs")]
     pub clip_cooldown_ms: u64,
+    #[serde(default)]
+    pub encoder: Option<void_core::Encoder>,
     pub active: bool,
     pub replay: bool,
     #[serde(default)]
@@ -785,6 +787,13 @@ impl Controller {
                         }
                         CaptureEvent::OverlayFilter(id) if monitor && id > 0 => {
                             self.status.overlay_filter = id;
+                            self.publish_state(self.clock.at(now()));
+                        }
+                        CaptureEvent::EncoderSelected(encoder) => {
+                            self.status.encoder = Some(encoder);
+                            if self.cfg.encoder == void_core::Encoder::Auto && encoder == void_core::Encoder::Cpu {
+                                self.note("Аппаратный кодировщик недоступен. VOID использует процессор. Для снижения нагрузки включите Potato Mode.");
+                            }
                             self.publish_state(self.clock.at(now()));
                         }
                         CaptureEvent::VideoDrops(count) => {

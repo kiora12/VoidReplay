@@ -1,10 +1,11 @@
-<#
+﻿<#
     .\tests\integration.ps1 -Bin .\dist
     .\tests\integration.ps1 -Bin .\dist -Stress
     .\tests\integration.ps1 -Bin .\dist -VideoProfile fast60
+    .\tests\integration.ps1 -Bin .\dist -Encoder amf
     .\tests\integration.ps1 -Bin .\dist -SoakMinutes 30 -OutputRoot D:\VoidTests
 
-    Требуются Windows 11, NVIDIA NVENC, устройство вывода звука, Python 3.10+,
+    Требуются Windows 11, выбранный H.264-кодировщик, устройство вывода звука, Python 3.10+,
     MSVC x64 и Windows SDK. Не сворачивайте тестовое окно. Оно воспроизводит
     негромкие импульсы. При -Stress вместе с -SoakMinutes запись Session идёт
     всё время. При 20 Мбит/с за 30 минут нужно около 5 ГБ.
@@ -18,7 +19,9 @@ param(
     [ValidateScript({$_ -eq 0 -or ($_ -ge 2 -and $_ -le 350)})]
     [int] $SoakMinutes = 0,
     [string] $OutputRoot,
-    [string] $Python = 'python.exe'
+    [string] $Python = 'python.exe',
+    [ValidateSet('auto','nvenc','amf','qsv','cpu')]
+    [string] $Encoder = 'auto'
 )
 Set-StrictMode -Version Latest
 if ($Stress -and $VideoProfile -ne 'normal') {throw 'Для Stress используется стандартный профиль.'}
@@ -136,8 +139,8 @@ try {
         if ($fixture.HasExited) { throw 'Тестовое окно преждевременно закрылось.' }
         if ($clock.Elapsed.TotalSeconds -gt 10) { throw 'Тестовое окно не найдено за 10 секунд.' }
     } until ($fixture.MainWindowHandle -ne [IntPtr]::Zero -and $fixture.MainWindowTitle -eq 'VOID Test Pattern')
-    $params = '--test-fixture "{0}" {1} {2} {3}' -f $run, $fixture.Id, $mode, ($SoakMinutes * 60)
-    Write-Host "Захват тестового окна PID $($fixture.Id), режим $mode, $duration с."
+    $params = '--test-fixture "{0}" {1} {2} {3} {4}' -f $run, $fixture.Id, $mode, ($SoakMinutes * 60), $Encoder
+    Write-Host "Захват тестового окна PID $($fixture.Id), режим $mode, кодировщик $Encoder, $duration с."
     $recorder = Start-TestChild $app $params
     if (-not $recorder.WaitForExit(($duration + 120) * 1000)) {
         Add-TestFailure 'Превышено время ожидания завершения записи.'
@@ -159,6 +162,15 @@ if ($recorderCode -ne 0) {
 }
 
 $notices = @(Get-Content -LiteralPath "$run\.void-test\void.log" -Encoding UTF8)
+$activeEncoder = $null
+foreach ($line in $notices) {
+    if ($line -match 'TEST encoder requested=(auto|nvenc|amf|qsv|cpu) actual=(nvenc|amf|qsv|cpu) ') {
+        if ($Matches[1] -eq $Encoder) { $activeEncoder = $Matches[2] }
+    }
+}
+if (!$activeEncoder -or ($Encoder -ne 'auto' -and $Encoder -ne $activeEncoder)) {
+    Add-TestFailure 'Фактический кодировщик не подтверждён или не совпадает с выбранным.'
+}
 foreach ($notice in 'Запись включена','Запись выключена','Видео сохранено','Сохраняю клип…','Клип сохранён') {
     $expectedCount = if ($notice -in 'Клип сохранён','Сохраняю клип…') { $expectedClips } else { 1 }
     if (@($notices | Where-Object { $_.Contains($notice) }).Count -ne $expectedCount) {
@@ -244,6 +256,7 @@ foreach ($video in ($files | Where-Object Name -NotLike '*.partial.mp4')) {
 }
 $report = [ordered]@{
     mode = $mode; seconds = $duration; fixtureExit = $fixtureCode; appExit = $recorderCode
+    requestedEncoder = $Encoder; actualEncoder = $activeEncoder
     fixtureTrace = 'fixture-trace.csv'
     files = $checks.ToArray(); errors = $failures.ToArray(); passed = ($failures.Count -eq 0)
 }

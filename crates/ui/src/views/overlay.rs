@@ -461,10 +461,10 @@ fn quality_rows(ui: &Ui, bounds: Rect, palette: Colors, state: &UiState) {
     for (j, ((title, value), x)) in [
         ("Профиль", format!("{}p{}", settings.height, settings.fps)),
         ("Мбит/с", settings.mbps.to_string()),
-        ("NVENC", if settings.fast_nvenc { "P2" } else { "P4" }.into()),
+        (if st.active { "Сейчас" } else { "Кодировщик" }, super::encoder::summary(state)),
     ]
     .iter()
-    .zip([18., 162., 266.])
+    .zip([18., 138., 220.])
     .enumerate()
     {
         if j > 0 {
@@ -480,7 +480,7 @@ fn quality_rows(ui: &Ui, bounds: Rect, palette: Colors, state: &UiState) {
             at(x, 98.),
             Align2::LEFT_CENTER,
             value,
-            18.,
+            if j == 2 { 14. } else { 18. },
             true,
             if j == 0 { palette.accent } else { palette.fg },
         );

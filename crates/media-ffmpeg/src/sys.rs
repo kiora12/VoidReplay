@@ -163,6 +163,8 @@ mod inner {
 
     #[repr(C)]
     pub struct AVFrame {
+        pub width: c_int,
+        pub height: c_int,
         pub data: [*mut u8; 8],
         pub nb_samples: c_int,
         pub format: c_int,
@@ -211,6 +213,7 @@ mod inner {
 
     #[repr(C)]
     pub struct AVCodecContext {
+        pub thread_count: c_int,
         pub priv_data: *mut c_void,
         pub bit_rate: i64,
         pub width: c_int,
@@ -344,6 +347,17 @@ mod inner {
         std::ptr::null_mut()
     }
     pub unsafe fn av_hwframe_ctx_init(_ref: *mut AVBufferRef) -> c_int {
+        -1
+    }
+    pub unsafe fn av_hwframe_transfer_data(_: *mut AVFrame, _: *const AVFrame, _: c_int) -> c_int {
+        -1
+    }
+    pub enum SwsContext {}
+    pub unsafe fn sws_alloc_context() -> *mut SwsContext {
+        std::ptr::null_mut()
+    }
+    pub unsafe fn sws_free_context(_: *mut *mut SwsContext) {}
+    pub unsafe fn sws_scale_frame(_: *mut SwsContext, _: *mut AVFrame, _: *const AVFrame) -> c_int {
         -1
     }
     pub unsafe fn av_hwframe_get_buffer(

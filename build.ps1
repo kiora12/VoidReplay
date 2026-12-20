@@ -31,7 +31,7 @@ function Assert-VoidMediaKit([string]$Root) {
     $required = @(
         'include\libavcodec\avcodec.h', 'include\libavformat\avformat.h', 'include\libavutil\avutil.h',
         'include\libswresample\swresample.h', 'lib\avcodec.lib', 'lib\avformat.lib', 'lib\avutil.lib',
-        'lib\swresample.lib', 'bin\ffmpeg.exe', 'bin\ffprobe.exe', 'bin\avcodec-62.dll',
+        'lib\swresample.lib', 'include\libswscale\swscale.h', 'lib\swscale.lib', 'bin\swscale-9.dll', 'bin\ffmpeg.exe', 'bin\ffprobe.exe', 'bin\avcodec-62.dll',
         'bin\avformat-62.dll', 'bin\avutil-60.dll', 'bin\swresample-6.dll', 'LICENSE.txt'
     )
     foreach ($name in $required) {

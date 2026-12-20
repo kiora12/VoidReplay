@@ -10,7 +10,7 @@ mod ui;
 use std::{io::Write, path::PathBuf, sync::OnceLock, time::Duration};
 
 use anyhow::{Context, Result, bail, ensure};
-use void_core::{Budget, CaptureCommand, Settings, Source, US};
+use void_core::{Budget, CaptureCommand, Encoder, Settings, Source, US};
 use void_engine::{Session, Status, Update};
 use void_platform_win as win;
 
@@ -41,32 +41,65 @@ pub(crate) fn fixture(pid: u32) -> Result<Source> {
     win::sources()
         .into_iter()
         .find(|s| {
-            s.pid == pid
+            !s.monitor
+                && pid != 0
+                && s.pid == pid
                 && s.name == "VOID Test Pattern"
                 && s.exe.eq_ignore_ascii_case("fixture.exe")
         })
         .context("Тестовое окно не найдено")
 }
 
+fn fixture_encoder(args: &[String]) -> Result<Encoder> {
+    let id = args.get(6).map_or("auto", String::as_str);
+    Encoder::from_id(id).context("Неизвестный кодировщик для теста")
+}
+
+fn check_test_encoder(requested: Encoder, actual: Option<Encoder>) -> Result<()> {
+    let active = actual.context("Кодировщик не удалось запустить")?;
+    ensure!(
+        active != Encoder::Auto && (requested == Encoder::Auto || active == requested),
+        "Выбран {}, но работает {}",
+        requested.id(),
+        active.id()
+    );
+    Ok(())
+}
+
 #[allow(clippy::too_many_lines)]
 fn self_test(args: &[String]) -> Result<()> {
     let dir = PathBuf::from(args.get(2).context("Укажите папку теста")?).canonicalize()?;
+    let mode = args.get(4).map_or("normal", String::as_str);
+    let smoke = matches!(mode, "smoke" | "smoke60");
+    if smoke {
+        ensure!(dir.read_dir()?.next().is_none(), "Для проверки нужна новая пустая папка");
+        std::fs::create_dir(dir.join(".void-test"))?;
+    }
     let _ = TEST_DATA.set(dir.join(".void-test"));
+    let requested = fixture_encoder(args)?;
     let pid = args.get(3).context("Нужен PID fixture.exe")?.parse::<u32>()?;
     let src = fixture(pid)?;
     let mut settings = Settings {
         dir: dir.to_string_lossy().into_owned(),
         source: src.id.clone(),
-        separate: true,
+        encoder: requested,
+        separate: !smoke,
+        audio: if smoke { "off" } else { "game" }.into(),
+        mic: String::new(),
+        chat: 0,
         before: 4,
-        ..Settings::with_default_dir(default_output_dir())
+        ..Settings::default()
     };
-    let mode = args.get(4).map_or("normal", String::as_str);
     let stress = mode == "stress";
     let standard = mode == "default";
     let long_fast = mode == "fast60-long";
     let render_bench = matches!(mode, "bench-p4" | "bench-p2");
-    if mode == "eco" {
+    if mode == "smoke" {
+        settings.width = 1280;
+        settings.height = 720;
+        settings.mbps = 8;
+    }
+    if matches!(mode, "eco" | "smoke") {
         settings.fps = 30;
     }
     if matches!(mode, "fast60" | "fast60-long" | "bench-p2") {
@@ -78,7 +111,7 @@ fn self_test(args: &[String]) -> Result<()> {
         settings.separate = false;
     }
 
-    settings.validate(&src, |chat_pid| win::sources().iter().any(|x| x.pid == chat_pid))?;
+    settings.validate(&src, |_| false)?;
 
     let (rtx, results) = crossbeam_channel::bounded(128);
     let mut session =
@@ -86,7 +119,9 @@ fn self_test(args: &[String]) -> Result<()> {
     let start = win::now();
     let mut done = 0_usize;
     let mut status = Status::default();
-    let mut actions = if render_bench {
+    let mut actions = if smoke {
+        vec![(0, CaptureCommand::Clip)]
+    } else if render_bench {
         Vec::new()
     } else if long_fast {
         vec![(32_i64, CaptureCommand::Clip), (94, CaptureCommand::Clip)]
@@ -124,14 +159,15 @@ fn self_test(args: &[String]) -> Result<()> {
         0_usize
     } else if long_fast {
         2
-    } else if standard {
+    } else if standard || smoke {
         1
     } else if stress {
         21
     } else {
         3
     };
-    if !render_bench
+    if !smoke
+        && !render_bench
         && !long_fast
         && let Some(t) = args.get(5).and_then(|v| v.parse::<i64>().ok()).filter(|&t| t > 60)
     {
@@ -143,16 +179,27 @@ fn self_test(args: &[String]) -> Result<()> {
     while win::now().saturating_sub(start) < final_at.saturating_mul(US) {
         if let Ok(update) = session.rx.recv_timeout(Duration::from_millis(100)) {
             match update {
-                Update::State(st) => status = st,
+                Update::State(st) => {
+                    if let Some(active) = st.encoder {
+                        if status.encoder.is_none() {
+                            log(&format!("TEST started encoder={}", active.id()));
+                        }
+                        check_test_encoder(requested, Some(active))?;
+                    }
+                    status = st;
+                }
                 Update::Done => break,
                 // The engine emits the same text once for presentation and once for the log.
                 Update::Info(_) => {}
                 Update::Log(msg) => log(&msg),
             }
         }
-        if actions
-            .first()
-            .is_some_and(|&(at, _)| win::now().saturating_sub(start) >= at.saturating_mul(US))
+        // The probe may need several seconds for driver initialization. Count
+        // actual replay history, not time since the process was started.
+        if (!smoke || status.seconds >= 4.0)
+            && actions
+                .first()
+                .is_some_and(|&(at, _)| win::now().saturating_sub(start) >= at.saturating_mul(US))
         {
             let (_, cmd) = actions.remove(0);
             log(&format!(
@@ -170,8 +217,19 @@ fn self_test(args: &[String]) -> Result<()> {
                 Err(err) => log(&format!("TEST export: {err:#}")),
             }
         }
+        if smoke && done != 0 {
+            break;
+        }
     }
     session.stop();
+    log(&format!(
+        "TEST encoder requested={} actual={} drops={} version={}",
+        requested.id(),
+        status.encoder.map_or("none", Encoder::id),
+        status.drops,
+        env!("CARGO_PKG_VERSION")
+    ));
+    check_test_encoder(requested, status.encoder)?;
     log(&format!(
         "TEST replay {:.3}s, {} bytes, {} drops",
         status.seconds, status.memory, status.drops
@@ -220,13 +278,37 @@ fn main() {
         }
         return;
     }
-    let result = if args.get(1).is_some_and(|s| s == "--test-fixture") {
-        self_test(&args)
-    } else {
-        ui::launch()
-    };
+    let test = args.get(1).is_some_and(|s| s == "--test-fixture");
+    let result = if test { self_test(&args) } else { ui::launch() };
     if let Err(err) = result {
-        log(&format!("Ошибка запуска: {err:#}"));
+        // Invalid test arguments must never redirect output into a user's log.
+        if !test || TEST_DATA.get().is_some() {
+            log(&format!("Ошибка запуска: {err:#}"));
+        }
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fixture_preserves_old_arguments_and_rejects_silent_fallback() -> Result<()> {
+        let mut args =
+            ["app", "--test-fixture", "dir", "42", "normal", "0"].map(String::from).to_vec();
+        assert!(matches!(fixture_encoder(&args)?, Encoder::Auto));
+        args.push("AMF".to_owned());
+        let requested = fixture_encoder(&args)?;
+        assert!(matches!(requested, Encoder::Amf));
+        check_test_encoder(requested, Some(Encoder::Amf))?;
+        check_test_encoder(Encoder::Auto, Some(Encoder::Cpu))?;
+        assert!(check_test_encoder(requested, Some(Encoder::Cpu)).is_err());
+        assert!(check_test_encoder(Encoder::Auto, Some(Encoder::Auto)).is_err());
+        assert!(check_test_encoder(Encoder::Auto, None).is_err());
+        let _ = args.pop();
+        args.push("other".to_owned());
+        assert!(fixture_encoder(&args).is_err());
+        Ok(())
     }
 }

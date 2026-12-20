@@ -1,9 +1,14 @@
 // Module: void-platform-win::video
-// Purpose: Windows.Graphics.Capture (WGC) frame acquisition, DXGI SDR/HDR check, D3D11 VideoProcessor BGRA-to-NV12 scaling, and NVENC encoding loop.
+// Purpose: Windows.Graphics.Capture (WGC) frame acquisition, DXGI SDR/HDR check, D3D11 VideoProcessor BGRA-to-NV12 scaling, and H.264 encoding loop.
 // Key items: run_video.
 // Notes: Uses RAII guards for WinRT apartment, event handles, and D3D11 VideoProcessor stream arrays; handles window resize recreation and emits compressed H.264 packets with monotonic QPC timestamps.
 
-use void_core::{Settings, Source, WindowHandle};
+use void_core::{Encoder, Settings, Source, WindowHandle};
+
+#[cfg(windows)]
+mod adapters;
+#[cfg(any(windows, test))]
+mod selection;
 
 use crate::{capture::WorkerSink, error::PlatformError};
 
@@ -18,8 +23,10 @@ mod imp {
         },
     };
 
-    use void_core::{CaptureEvent, FrameClock, Settings, Source, Track, TrackId, WindowHandle};
-    use void_media::{NvencEncoder, VideoEncoderConfig, version_info};
+    use void_core::{
+        CaptureEvent, Encoder, FrameClock, Settings, Source, Track, TrackId, WindowHandle,
+    };
+    use void_media::{VideoEncoder, VideoEncoderConfig, encoder_present, version_info};
     use windows::{
         Foundation::TypedEventHandler,
         Graphics::{
@@ -47,10 +54,10 @@ mod imp {
                     D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC_0, D3D11_VIDEO_PROCESSOR_STREAM,
                     D3D11_VIDEO_USAGE_PLAYBACK_NORMAL, D3D11_VPIV_DIMENSION_TEXTURE2D,
                     D3D11_VPOV_DIMENSION_TEXTURE2D, D3D11CreateDevice, ID3D11Device,
-                    ID3D11DeviceContext, ID3D11Multithread, ID3D11Resource, ID3D11Texture2D,
-                    ID3D11VideoContext1, ID3D11VideoDevice, ID3D11VideoProcessor,
-                    ID3D11VideoProcessorEnumerator, ID3D11VideoProcessorEnumerator1,
-                    ID3D11VideoProcessorInputView, ID3D11VideoProcessorOutputView,
+                    ID3D11DeviceContext, ID3D11Multithread, ID3D11Texture2D, ID3D11VideoContext1,
+                    ID3D11VideoDevice, ID3D11VideoProcessor, ID3D11VideoProcessorEnumerator,
+                    ID3D11VideoProcessorEnumerator1, ID3D11VideoProcessorInputView,
+                    ID3D11VideoProcessorOutputView,
                 },
                 Dwm::DwmFlush,
                 Dxgi::{
@@ -60,8 +67,7 @@ mod imp {
                         DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709, DXGI_FORMAT_B8G8R8A8_UNORM,
                         DXGI_FORMAT_NV12, DXGI_RATIONAL, DXGI_SAMPLE_DESC,
                     },
-                    CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, IDXGIDevice, IDXGIFactory1,
-                    IDXGIOutput6,
+                    CreateDXGIFactory1, IDXGIAdapter1, IDXGIDevice, IDXGIFactory1, IDXGIOutput6,
                 },
                 Gdi::{HMONITOR, MONITOR_DEFAULTTONULL, MonitorFromWindow},
             },
@@ -85,6 +91,7 @@ mod imp {
     };
     use windows_collections::{IIterable, IVectorView};
 
+    use super::{adapters, selection};
     use crate::{capture::WorkerSink, error::PlatformError};
 
     // Windows.Graphics.winmd, UniversalApiContract 19. These two optional
@@ -484,63 +491,24 @@ mod imp {
     }
 
     impl Gpu {
-        fn init(dxgi: &IDXGIFactory1, sink: Option<&WorkerSink>) -> Result<Self, PlatformError> {
-            let mut chosen = None;
-            let mut desc = windows::Win32::Graphics::Dxgi::DXGI_ADAPTER_DESC1::default();
-            for idx in 0_u32.. {
-                // SAFETY: enumerates DXGI adapters starting at 0.
-                let Ok(adapter) = (unsafe { dxgi.EnumAdapters1(idx) }) else {
-                    break;
-                };
-                // SAFETY: reads adapter description.
-                desc = unsafe { adapter.GetDesc1() }.map_err(|e| PlatformError::Win32 {
-                    action: "IDXGIAdapter1::GetDesc1",
-                    detail: e.to_string(),
-                })?;
-                if desc.VendorId == 0x10de
-                    && (desc.Flags & u32::try_from(DXGI_ADAPTER_FLAG_SOFTWARE.0).unwrap_or(0)) == 0
-                {
-                    chosen = Some(adapter);
-                    break;
-                }
+        fn create_device(
+            adapter: &IDXGIAdapter1,
+            video: bool,
+        ) -> Result<(ID3D11Device, ID3D11DeviceContext), PlatformError> {
+            let mut flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
+            if video {
+                flags |= D3D11_CREATE_DEVICE_VIDEO_SUPPORT;
             }
-            let Some(adapter) = chosen else {
-                return Err(PlatformError::msg(
-                    "Адаптер NVIDIA не найден. Для захвата требуется GeForce с NVENC и актуальный драйвер.",
-                ));
-            };
-            let len =
-                desc.Description.iter().position(|&c| c == 0).unwrap_or(desc.Description.len());
-            let name = String::from_utf16_lossy(desc.Description.get(..len).unwrap_or(&[]));
-            // SAFETY: checks driver version via `IDXGIDevice` support query.
-            let umd_res = unsafe { adapter.CheckInterfaceSupport(&IDXGIDevice::IID) };
-            let (known, umd) = umd_res.map_or((false, 0), |v| (true, v));
-            let hi = u32::try_from((umd >> 32) & 0xFFFF_FFFF).unwrap_or(0);
-            let lo = u32::try_from(umd & 0xFFFF_FFFF).unwrap_or(0);
-            let info = format!(
-                "{name}, LUID {:08X}:{:08X}, DXGI UMD {}{}.{}.{}.{}, FFmpeg {}",
-                desc.AdapterLuid.HighPart,
-                desc.AdapterLuid.LowPart,
-                if known { "" } else { "н/д " },
-                hi >> 16,
-                hi & 0xFFFF,
-                lo >> 16,
-                lo & 0xFFFF,
-                version_info()
-            );
-            if let Some(sink) = sink {
-                sink.emit_event(CaptureEvent::Log(info));
-            }
-
             let mut device = None;
             let mut context = None;
-            // SAFETY: creates D3D11 device with BGRA and video processor support on the NVIDIA adapter.
+            // SAFETY: adapter is a borrowed live COM object. UNKNOWN is required
+            // for explicit adapters, and both output slots live through this call.
             unsafe {
                 D3D11CreateDevice(
-                    &adapter,
+                    adapter,
                     D3D_DRIVER_TYPE_UNKNOWN,
                     HMODULE::default(),
-                    D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
+                    flags,
                     None,
                     D3D11_SDK_VERSION,
                     Some(&raw mut device),
@@ -558,8 +526,13 @@ mod imp {
             let multithread: ID3D11Multithread = context.cast().map_err(|e| {
                 PlatformError::Win32 { action: "ID3D11Multithread", detail: e.to_string() }
             })?;
-            // SAFETY: enables thread-safe D3D11 immediate context access shared with NVENC.
+            // SAFETY: set protection on the live context before sharing it with WGC and FFmpeg.
             let _ = unsafe { multithread.SetMultithreadProtected(true) };
+            Ok((device, context))
+        }
+
+        fn init(adapter: &IDXGIAdapter1) -> Result<Self, PlatformError> {
+            let (device, context) = Self::create_device(adapter, true)?;
             let video: ID3D11VideoDevice = device.cast().map_err(|e| PlatformError::Win32 {
                 action: "ID3D11VideoDevice",
                 detail: e.to_string(),
@@ -570,8 +543,8 @@ mod imp {
             Ok(Self { device, context, video, processor })
         }
 
-        fn wgc_device(&self) -> Result<IDirect3DDevice, PlatformError> {
-            let dxgi: IDXGIDevice = self.device.cast().map_err(|e| PlatformError::Win32 {
+        fn wgc_device(device: &ID3D11Device) -> Result<IDirect3DDevice, PlatformError> {
+            let dxgi: IDXGIDevice = device.cast().map_err(|e| PlatformError::Win32 {
                 action: "IDXGIDevice",
                 detail: e.to_string(),
             })?;
@@ -596,6 +569,13 @@ mod imp {
             action: "CreateDXGIFactory1",
             detail: e.to_string(),
         })
+    }
+
+    pub(super) fn available_encoders() -> Vec<Encoder> {
+        let cards = create_factory()
+            .map(|factory| adapters::enumerate(&factory, |_| {}))
+            .unwrap_or_default();
+        selection::available(&cards, encoder_present)
     }
 
     fn check_sdr(dxgi: &IDXGIFactory1, display: HMONITOR) -> Result<(), PlatformError> {
@@ -808,21 +788,70 @@ mod imp {
             Ok(())
         }
 
+        fn acquire_output(
+            &mut self,
+            gpu: &Gpu,
+            encoder: &mut VideoEncoder,
+            size: SizeInt32,
+        ) -> Result<Option<usize>, PlatformError> {
+            if size.Width != self.size.Width || size.Height != self.size.Height {
+                self.resize(gpu, size)?;
+            }
+            let Some((slot, texture)) = encoder.acquire_surface() else {
+                return Ok(None);
+            };
+            if texture.is_null() {
+                return Err(PlatformError::msg("Пустая выходная текстура NV12"));
+            }
+            let Some(view) = self.output_views.get_mut(slot) else {
+                return Err(PlatformError::msg("Неверный слот текстуры NV12"));
+            };
+            if view.is_some() {
+                return Ok(Some(slot));
+            }
+            let Some(formats) = &self.formats else {
+                return Err(PlatformError::msg("Видеопроцессор D3D11 не инициализирован"));
+            };
+            // SAFETY: acquire_surface returns the ID3D11Texture2D owned by
+            // this encoder's slot. The encoder stays borrowed, and the view
+            // takes its own reference before this resource borrow ends.
+            let resource = unsafe { ID3D11Texture2D::from_raw_borrowed(&texture) }
+                .ok_or_else(|| PlatformError::msg("Не удалось получить ID3D11Texture2D"))?;
+            let desc = D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC {
+                ViewDimension: D3D11_VPOV_DIMENSION_TEXTURE2D,
+                Anonymous: D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC_0 {
+                    Texture2D: windows::Win32::Graphics::Direct3D11::D3D11_TEX2D_VPOV {
+                        MipSlice: 0,
+                    },
+                },
+            };
+            // SAFETY: resource and formats refer to this GPU. The output
+            // slot is empty, exclusively borrowed and valid through the call.
+            unsafe {
+                gpu.video.CreateVideoProcessorOutputView(
+                    resource,
+                    formats,
+                    &raw const desc,
+                    Some(&raw mut *view),
+                )
+            }
+            .map_err(|e| PlatformError::Win32 {
+                action: "CreateVideoProcessorOutputView",
+                detail: e.to_string(),
+            })?;
+            if view.is_none() {
+                return Err(PlatformError::msg("Не создана выходная поверхность NV12"));
+            }
+            Ok(Some(slot))
+        }
+
         #[allow(clippy::too_many_lines)]
         fn convert(
             &mut self,
             gpu: &Gpu,
             frame: &Direct3D11CaptureFrame,
             slot: usize,
-            target_tex_raw: *mut c_void,
         ) -> Result<(), PlatformError> {
-            let src = frame.ContentSize().map_err(|e| PlatformError::Win32 {
-                action: "ContentSize",
-                detail: e.to_string(),
-            })?;
-            if src.Width != self.size.Width || src.Height != self.size.Height {
-                self.resize(gpu, src)?;
-            }
             let (Some(formats), Some(vp)) = (self.formats.as_ref(), self.processor.as_ref()) else {
                 return Err(PlatformError::msg("Видеопроцессор D3D11 не инициализирован"));
             };
@@ -839,41 +868,6 @@ mod imp {
                 PlatformError::Win32 { action: "GetInterface", detail: e.to_string() }
             })?;
 
-            if self.output_views.get(slot).is_some_and(Option::is_none) {
-                if target_tex_raw.is_null() {
-                    return Err(PlatformError::msg("Пустая выходная текстура NV12"));
-                }
-                // SAFETY: `target_tex_raw` is a live borrowed `ID3D11Texture2D*` from FFmpeg's frame pool.
-                let out_res = unsafe { ID3D11Resource::from_raw_borrowed(&target_tex_raw) };
-                let Some(out_res) = out_res else {
-                    return Err(PlatformError::msg("Не удалось получить ID3D11Resource для NV12"));
-                };
-                let out_desc = D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC {
-                    ViewDimension: D3D11_VPOV_DIMENSION_TEXTURE2D,
-                    Anonymous: D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC_0 {
-                        Texture2D: windows::Win32::Graphics::Direct3D11::D3D11_TEX2D_VPOV {
-                            MipSlice: 0,
-                        },
-                    },
-                };
-                let mut view_out = None;
-                // SAFETY: creates output view targeting the NVENC texture.
-                unsafe {
-                    gpu.video.CreateVideoProcessorOutputView(
-                        out_res,
-                        formats,
-                        &raw const out_desc,
-                        Some(&raw mut view_out),
-                    )
-                }
-                .map_err(|e| PlatformError::Win32 {
-                    action: "CreateVideoProcessorOutputView",
-                    detail: e.to_string(),
-                })?;
-                if let Some(cell) = self.output_views.get_mut(slot) {
-                    *cell = view_out;
-                }
-            }
             let Some(out_view) = self.output_views.get(slot).and_then(Option::as_ref) else {
                 return Err(PlatformError::msg("Нет выходного view NV12"));
             };
@@ -1014,6 +1008,39 @@ mod imp {
         }
     }
 
+    // Local to the video worker. Release processor views before the FFmpeg
+    // surfaces they reference, and drop the D3D device last on early return.
+    struct Pipeline {
+        converter: Converter,
+        encoder: VideoEncoder,
+        wgc_device: IDirect3DDevice,
+        gpu: Gpu,
+    }
+
+    impl Pipeline {
+        fn open(
+            card: &adapters::GraphicsAdapter,
+            size: SizeInt32,
+            config: VideoEncoderConfig,
+        ) -> Result<Self, PlatformError> {
+            let gpu = Gpu::init(&card.handle)?;
+            let wgc_device = Gpu::wgc_device(&gpu.device)?;
+            // Reject unsupported BGRA -> NV12 paths while another device can
+            // still be selected, not after the first frame reaches the session.
+            let mut converter = Converter::new(config.width, config.height, config.fps);
+            converter.resize(&gpu, size)?;
+            // SAFETY: gpu owns the live ID3D11Device for the entire call.
+            // VideoEncoder borrows it here, acquiring its own reference if retained.
+            let mut encoder = unsafe { VideoEncoder::new(gpu.device.as_raw(), config) }?;
+            // Check a real pool texture before WGC starts. Merely acquiring a
+            // slot advances the cursor without submitting or holding a frame.
+            if converter.acquire_output(&gpu, &mut encoder, size)?.is_none() {
+                return Err(PlatformError::msg("Нет доступной поверхности NV12"));
+            }
+            Ok(Self { converter, encoder, wgc_device, gpu })
+        }
+    }
+
     struct CaptureGuard {
         pool: Option<Direct3D11CaptureFramePool>,
         session: Option<GraphicsCaptureSession>,
@@ -1045,8 +1072,12 @@ mod imp {
         let interop = factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>().ok()?;
         // SAFETY: display is a borrowed HMONITOR on the same desktop.
         let item: GraphicsCaptureItem = unsafe { interop.CreateForMonitor(display) }.ok()?;
-        let gpu = Gpu::init(&create_factory().ok()?, None).ok()?;
-        let dev = gpu.wgc_device().ok()?;
+        // The exclusion probe needs only a BGRA capture device. No video
+        // processor, vendor-specific driver or FFmpeg encoder is required.
+        let dev = adapters::enumerate(&create_factory().ok()?, |_| {}).iter().find_map(|card| {
+            let (device, _context) = Gpu::create_device(&card.device.handle, false).ok()?;
+            Gpu::wgc_device(&device).ok()
+        })?;
         let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(
             &dev,
             DirectXPixelFormat::B8G8R8A8UIntNormalized,
@@ -1170,6 +1201,36 @@ mod imp {
         if !source.monitor && !same_window() {
             return Err(PlatformError::msg("Окно игры сменилось. Выберите источник заново."));
         }
+        let mut pool_size = item.Size().map_err(|e| PlatformError::Win32 {
+            action: "GraphicsCaptureItem::Size",
+            detail: e.to_string(),
+        })?;
+        if pool_size.Width <= 0 || pool_size.Height <= 0 {
+            return Err(PlatformError::msg("Разверните окно игры перед началом захвата."));
+        }
+        let log = |msg| sink.emit_event(CaptureEvent::Log(msg));
+        let opened = selection::open(
+            &adapters::enumerate(&dxgi, log),
+            settings.encoder,
+            encoder_present,
+            |card, encoder| {
+                if sink.is_stopped() {
+                    return Err(PlatformError::msg("Запуск захвата отменён."));
+                }
+                let config = VideoEncoderConfig { encoder, width, height, fps, bitrate, fast };
+                let pipeline = Pipeline::open(card, pool_size, config)?;
+                log(format!("{}, FFmpeg {}", card.driver_info(), version_info()));
+                Ok(pipeline)
+            },
+            log,
+        );
+        if sink.is_stopped() {
+            return Ok(());
+        }
+        let (selected, Pipeline { gpu, wgc_device, mut encoder, mut converter }) = opened?;
+        if !source.monitor && !same_window() {
+            return Err(PlatformError::msg("Окно игры сменилось. Выберите источник заново."));
+        }
         let wake = Arc::new(WakeEvent::new()?);
         let wake_close = Arc::clone(&wake);
         let close_token = item
@@ -1183,37 +1244,6 @@ mod imp {
                 detail: e.to_string(),
             })?;
 
-        let gpu = Gpu::init(&dxgi, Some(sink))?;
-        let addref_dev = gpu.device.clone().into_raw();
-        // SAFETY: `into_raw()` transfers one live `AddRef` of `ID3D11Device*` to `NvencEncoder`.
-        let mut encoder = unsafe {
-            NvencEncoder::new(addref_dev, VideoEncoderConfig { width, height, fps, bitrate, fast })
-        }?;
-        sink.emit_track(Track {
-            id: TrackId::Video,
-            width_or_rate: width,
-            height_or_channels: height,
-            extra: encoder.extradata().to_vec(),
-        });
-        sink.emit_event(CaptureEvent::Log(format!(
-            "NVENC H.264 {} {}x{} {} fps {} kbps",
-            if fast { "P2" } else { "P4" },
-            width,
-            height,
-            fps,
-            bitrate / 1000
-        )));
-
-        let mut converter = Converter::new(width, height, fps);
-        let wgc_device = gpu.wgc_device()?;
-        let mut pool_size = item.Size().map_err(|e| PlatformError::Win32 {
-            action: "GraphicsCaptureItem::Size",
-            detail: e.to_string(),
-        })?;
-        if pool_size.Width <= 0 || pool_size.Height <= 0 {
-            let _ = item.RemoveClosed(close_token);
-            return Err(PlatformError::msg("Разверните окно игры перед началом захвата."));
-        }
         let format = DirectXPixelFormat::B8G8R8A8UIntNormalized;
         let depth = 4_i32;
         let pool =
@@ -1247,6 +1277,19 @@ mod imp {
             .StartCapture()
             .map_err(|e| PlatformError::Win32 { action: "StartCapture", detail: e.to_string() })?;
 
+        sink.emit_event(CaptureEvent::EncoderSelected(selected));
+        sink.emit_track(Track {
+            id: TrackId::Video,
+            width_or_rate: width,
+            height_or_channels: height,
+            extra: encoder.extradata().to_vec(),
+        });
+        let label = selected.label();
+        log(format!(
+            "{label} H.264 {} {width}x{height} {fps} fps {} kbps",
+            selected.preset(fast),
+            bitrate / 1000
+        ));
         let borderless = requested && matches!(session.IsBorderRequired(), Ok(false));
         sink.emit_event(CaptureEvent::Log(if borderless {
             "WGC · сеанс без системной рамки".into()
@@ -1283,9 +1326,9 @@ mod imp {
                 // capture item alive even if the game started minimized.
                 if submitted >= 4 && !encoder.has_output() && now_ms.saturating_sub(started) > 8000
                 {
-                    return Err(PlatformError::msg(
-                        "Нет видеопакетов. Разверните игру и проверьте захват и NVENC.",
-                    ));
+                    return Err(PlatformError::msg(format!(
+                        "Нет видеопакетов. Разверните игру и проверьте захват и кодировщик {label}."
+                    )));
                 }
                 let screen = get_display();
                 // SAFETY: checks whether DXGI factory still matches monitor topology.
@@ -1348,12 +1391,12 @@ mod imp {
                 let _ = frame.Close();
                 continue;
             }
-            let Some((slot, tex_raw)) = encoder.acquire_surface() else {
+            let Some(slot) = converter.acquire_output(&gpu, &mut encoder, size)? else {
                 let _ = frame.Close();
                 sink.emit_event(CaptureEvent::VideoDrops(1));
                 continue;
             };
-            converter.convert(&gpu, &frame, slot, tex_raw)?;
+            converter.convert(&gpu, &frame, slot)?;
             let _ = frame.Close();
             encoder.submit(slot, pts_us, &mut |pkt| {
                 sink.emit_packet(TrackId::Video, pkt.pts_us, pkt.duration_us, pkt.is_idr, pkt.data);
@@ -1369,7 +1412,7 @@ mod imp {
         encoder.finish(&mut |pkt| {
             sink.emit_packet(TrackId::Video, pkt.pts_us, pkt.duration_us, pkt.is_idr, pkt.data);
         })?;
-        sink.emit_event(CaptureEvent::Log(format!("WGC {captured}, NVENC {submitted}")));
+        log(format!("WGC {captured}, {label} {submitted}"));
         if wake.closed.load(Ordering::Acquire) {
             sink.emit_event(CaptureEvent::SourceClosed("Источник видео закрыт".into()));
         }
@@ -1423,6 +1466,20 @@ mod imp {
             };
             assert!(!mixed.authorized(None));
         }
+    }
+}
+
+/// Return the configured choices in automatic selection order. DXGI and
+/// FFmpeg can advertise a codec that the driver refuses at session startup.
+#[must_use]
+pub fn available_encoders() -> Vec<Encoder> {
+    #[cfg(windows)]
+    {
+        imp::available_encoders()
+    }
+    #[cfg(not(windows))]
+    {
+        vec![Encoder::Auto, Encoder::Cpu]
     }
 }
 

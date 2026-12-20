@@ -4,6 +4,7 @@
 // Notes: Keeps each view focused on rendering its section from UiState and emitting UiCommand updates.
 
 pub mod audio;
+mod encoder;
 pub mod gallery;
 pub mod home;
 pub mod hotkeys;

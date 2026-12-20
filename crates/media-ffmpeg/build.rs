@@ -36,6 +36,10 @@ const FUNCTIONS: &[&str] = &[
     "av_hwframe_ctx_alloc",
     "av_hwframe_ctx_init",
     "av_hwframe_get_buffer",
+    "av_hwframe_transfer_data",
+    "sws_alloc_context",
+    "sws_free_context",
+    "sws_scale_frame",
     "av_buffer_unref",
     "avcodec_find_encoder_by_name",
     "avcodec_get_hw_config",
@@ -75,6 +79,7 @@ const TYPES: &[&str] = &[
     "AVRational",
     "AVChannelLayout",
     "SwrContext",
+    "SwsContext",
 ];
 
 const VARS: &[&str] = &[
@@ -138,6 +143,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         .generate_comments(false)
         .prepend_enum_name(false)
         .opaque_type("ID3D11.*")
+        .opaque_type("SwsContext")
         // FFmpeg uses these COM interfaces only by pointer. Never emit their vtables.
         .raw_line("#[derive(Debug)] pub enum ID3D11Device {}")
         .raw_line("#[derive(Debug)] pub enum ID3D11DeviceContext {}")
@@ -165,7 +171,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     bindings.write_to_file(out_dir.join("ffmpeg_bindings.rs"))?;
 
     println!("cargo:rustc-link-search=native={}", ff.join("lib").display());
-    for lib in ["avformat", "avcodec", "avutil", "swresample"] {
+    for lib in ["avformat", "avcodec", "avutil", "swresample", "swscale"] {
         println!("cargo:rustc-link-lib={lib}");
     }
     Ok(())

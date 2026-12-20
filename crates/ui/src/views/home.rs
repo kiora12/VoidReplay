@@ -351,6 +351,9 @@ pub fn render(
                 true,
                 c.fg,
             );
+            if super::encoder::home_badge(ui, pos2(right, top), c, state) {
+                app.tab = Tab::Quality;
+            }
             let pos = pos2(left, bounds.top() + if small { 74. } else { 98. });
             let timer = label(
                 ui,
@@ -414,14 +417,15 @@ pub fn render(
             clip_action(ui, secondary_button, c, state, out);
             let line = if st.waiting {
                 "Повтор ждёт активности и продолжится автоматически.".to_owned()
+            } else if on && super::encoder::cpu_fallback(state) {
+                format!("Запись на CPU может снизить FPS игры. Клип · {}", settings.keys[0])
             } else if on {
                 format!(
                     "Повтор включён. Клавиша {} сохранит последние {} с игры.",
                     settings.keys[0], cfg.before
                 )
             } else {
-                "Пока повтор включён, NVENC работает в фоне. При 30 кадр/с нагрузка ниже."
-                    .to_owned()
+                "Повтор кодирует видео в фоне. При 30 кадр/с нагрузка ниже.".to_owned()
             };
             design::clipped(
                 ui,

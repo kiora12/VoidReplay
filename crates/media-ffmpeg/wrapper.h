@@ -9,6 +9,7 @@
 #include <libavutil/mem.h>
 #include <libavutil/opt.h>
 #include <libswresample/swresample.h>
+#include <libswscale/swscale.h>
 
 static const int VR_AVERROR_EAGAIN = AVERROR(EAGAIN);
 static const int VR_AVERROR_EINVAL = AVERROR(EINVAL);

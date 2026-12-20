@@ -139,6 +139,7 @@ impl CaptureCommand {
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CaptureEvent {
+    EncoderSelected(crate::Encoder),
     Fatal(String),
     Log(String),
     SourceClosed(String),

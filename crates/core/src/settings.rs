@@ -47,7 +47,9 @@ pub struct Settings {
     pub height: i32,
     pub fps: i32,
     pub mbps: i32,
+    /// Stored as fastNvenc for compatibility with existing quality profiles.
     pub fast_nvenc: bool,
+    pub encoder: crate::Encoder,
     pub format: String,
     pub potato: bool,
     pub before: i64,
@@ -90,6 +92,7 @@ impl Settings {
             fps: 60,
             mbps: 20,
             fast_nvenc: false,
+            encoder: crate::Encoder::Auto,
             format: "mp4".into(),
             potato: false,
             before: 30,
@@ -116,7 +119,13 @@ impl Settings {
         use serde_json::{Map, Value};
 
         let mut obj: Map<String, Value> = serde_json::from_slice(bytes)?;
-        let mut changed = obj.remove("long").is_some();
+        let invalid = obj
+            .get("encoder")
+            .is_some_and(|v| !crate::Encoder::ALL.iter().any(|e| Some(e.id()) == v.as_str()));
+        if invalid {
+            obj.remove("encoder");
+        }
+        let mut changed = obj.remove("long").is_some() || invalid;
         changed |= obj.remove("after").is_some();
         changed |= !obj.contains_key("notifications");
         if let Some(hide) = obj.remove("hideFromCapture") {

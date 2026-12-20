@@ -210,6 +210,7 @@ struct Catalog {
 #[allow(clippy::struct_excessive_bools)]
 struct VoidApp {
     ui: VoidUi,
+    encoders: Vec<void_core::Encoder>,
     settings: Settings,
     live: Option<Settings>,
     sources: Vec<Source>,
@@ -272,6 +273,7 @@ impl VoidApp {
         let (tx, results) = bounded(128);
         let mut app = Self {
             ui: VoidUi::new(),
+            encoders: win::video::available_encoders(),
             settings,
             live: None,
             sources: Vec::new(),
@@ -1006,6 +1008,7 @@ impl VoidApp {
 
     fn snapshot(&self, overlay: bool) -> UiState {
         UiState {
+            encoders: self.encoders.clone(),
             settings: self.settings.clone(),
             live: self.live.clone(),
             sources: self.sources.clone(),
