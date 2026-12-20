@@ -11,6 +11,7 @@ use crate::{capture::WorkerSink, error::PlatformError};
 mod imp {
     use std::{
         ffi::c_void,
+        os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
         sync::{
             Arc, Mutex,
             atomic::{AtomicBool, Ordering},
@@ -32,7 +33,7 @@ mod imp {
         System::Profile::AnalyticsInfo,
         UI::WindowId,
         Win32::{
-            Foundation::{CloseHandle, HANDLE, HMODULE, HWND, RECT, WAIT_FAILED},
+            Foundation::{CloseHandle, HANDLE, HMODULE, HWND, RECT, WAIT_FAILED, WAIT_TIMEOUT},
             Graphics::{
                 Direct3D::D3D_DRIVER_TYPE_UNKNOWN,
                 Direct3D11::{
@@ -165,40 +166,185 @@ mod imp {
         Some(iteration)
     }
 
+    /// Keep a handle to the actual child. A numeric PID alone can be reused
+    /// between the asynchronous exclusion request and its acknowledgement.
+    struct UiProcess {
+        pid: u32,
+        handle: OwnedHandle,
+    }
+
+    impl UiProcess {
+        fn open(pid: u32) -> Option<Self> {
+            use windows::Win32::System::{
+                Diagnostics::ToolHelp::{
+                    CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
+                    TH32CS_SNAPPROCESS,
+                },
+                Threading::{OpenProcess, PROCESS_SYNCHRONIZE},
+            };
+            if pid == 0 || pid == std::process::id() {
+                return None;
+            }
+            // SAFETY: only request the right to poll termination. Never inherit it.
+            let raw = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, pid) }.ok()?;
+            // SAFETY: OpenProcess returned a fresh, uniquely-owned kernel handle.
+            let handle = unsafe { OwnedHandle::from_raw_handle(raw.0) };
+            // SAFETY: read-only process snapshot, no shared pointers.
+            let raw = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }.ok()?;
+            // SAFETY: a successful snapshot returns a unique CloseHandle resource.
+            let snapshot = unsafe { windows::core::Owned::new(raw) };
+            let mut entry = PROCESSENTRY32W {
+                dwSize: u32::try_from(size_of::<PROCESSENTRY32W>()).ok()?,
+                ..Default::default()
+            };
+            // SAFETY: initialized entry of the declared size and live snapshot.
+            unsafe { Process32FirstW(*snapshot, &raw mut entry) }.ok()?;
+            while entry.th32ProcessID != pid {
+                // SAFETY: entry and snapshot both outlive the enumeration.
+                unsafe { Process32NextW(*snapshot, &raw mut entry) }.ok()?;
+            }
+            let child = Self { pid, handle };
+            (entry.th32ParentProcessID == std::process::id() && child.alive()).then_some(child)
+        }
+
+        fn alive(&self) -> bool {
+            // SAFETY: borrowed, still-owned process handle, non-blocking wait.
+            unsafe { WaitForSingleObject(HANDLE(self.handle.as_raw_handle()), 0) == WAIT_TIMEOUT }
+        }
+    }
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    struct Owner {
+        pid: u32,
+        thread: u32,
+    }
+
+    impl Owner {
+        fn allowed(self, ui_pid: Option<u32>) -> bool {
+            self.thread != 0
+                && self.pid != 0
+                && (self.pid == std::process::id() || Some(self.pid) == ui_pid)
+        }
+
+        fn of(window: WindowHandle) -> Option<Self> {
+            let hwnd = HWND(window.0 as *mut c_void);
+            let mut pid = 0;
+            // SAFETY: ownership query writes only the PID. Hidden top-level
+            // windows must be eligible before they can be shown.
+            let thread = unsafe { GetWindowThreadProcessId(hwnd, Some(&raw mut pid)) };
+            if thread == 0 || pid == 0 {
+                return None;
+            }
+            // SAFETY: read-only hierarchy query on the borrowed HWND.
+            if unsafe { GetAncestor(hwnd, GA_ROOT) } != hwnd {
+                return None;
+            }
+            Some(Self { pid, thread })
+        }
+    }
+
     #[derive(Clone, Default, PartialEq, Eq)]
     struct FilterRequest {
         generation: i32,
         windows: Arc<[WindowHandle]>,
+        owners: Arc<[Owner]>,
     }
     impl FilterRequest {
-        fn replace(&mut self, windows: &[WindowHandle]) -> i32 {
-            self.generation = self.generation.checked_add(1).unwrap_or(1);
-            self.windows = windows.into();
-            if windows.is_empty() { 0 } else { self.generation }
+        fn invalidate(&mut self) -> i32 {
+            let generation = self.generation.checked_add(1).unwrap_or(1);
+            *self = Self { generation, ..Self::default() };
+            generation
         }
-        fn valid(&self) -> bool {
+
+        fn checked(
+            generation: i32,
+            windows: &[WindowHandle],
+            child: Option<&UiProcess>,
+        ) -> Option<Self> {
+            // A normal group is the panel, overlay, toast and up to 16 glass
+            // panes. Reject malformed or duplicate entries rather than silently
+            // omitting any of the requested protections.
+            if windows.is_empty() || windows.len() > 64 {
+                return None;
+            }
+            let mut owners = Vec::with_capacity(windows.len());
+            for (index, &window) in windows.iter().enumerate() {
+                if windows.get(..index)?.contains(&window) {
+                    return None;
+                }
+                owners.push(Owner::of(window)?);
+            }
+            let request = Self { generation, windows: windows.into(), owners: owners.into() };
+            request.authorized(child).then_some(request)
+        }
+
+        fn authorized(&self, child: Option<&UiProcess>) -> bool {
+            let ui_pid = child.filter(|c| c.alive()).map(|c| c.pid);
             !self.windows.is_empty()
-                && self.windows.iter().all(|w| {
-                    let hwnd = HWND(w.0 as *mut c_void);
-                    let mut pid = 0_u32;
-                    // SAFETY: HWND ownership is queried without dereferencing it.
-                    unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
-                    pid == std::process::id()
-                    // SAFETY: hidden windows (toast and the inactive viewport)
-                    // must be excluded before they can become visible.
-                    && unsafe { GetAncestor(hwnd, GA_ROOT) } == hwnd
-                })
+                && self.windows.len() == self.owners.len()
+                && self.owners.iter().all(|owner| owner.allowed(ui_pid))
+        }
+
+        fn valid(&self, child: Option<&UiProcess>) -> bool {
+            // Reject a reused HWND, including a change from the parent to its
+            // own child, and re-check process liveness after all HWND queries.
+            self.windows
+                .iter()
+                .zip(self.owners.iter())
+                .all(|(&window, &owner)| Owner::of(window) == Some(owner))
+                && self.authorized(child)
         }
     }
 
-    static FILTER: std::sync::LazyLock<Mutex<FilterRequest>> =
-        std::sync::LazyLock::new(|| Mutex::new(FilterRequest::default()));
+    #[derive(Clone, Default)]
+    struct Registry {
+        request: FilterRequest,
+        child: Option<Arc<UiProcess>>,
+    }
+
+    static FILTER: std::sync::LazyLock<Mutex<Registry>> =
+        std::sync::LazyLock::new(|| Mutex::new(Registry::default()));
+
+    pub(super) fn set_ui_process(pid: u32) {
+        // Only the parent registers children. Serialize process changes with
+        // request generation changes. The video thread never waits for this.
+        let Ok(mut state) = FILTER.lock() else { return };
+        if state.child.as_ref().is_some_and(|c| c.pid == pid && c.alive()) {
+            return;
+        }
+        state.request.invalidate();
+        state.child = UiProcess::open(pid).map(Arc::new);
+    }
+
+    pub(super) fn is_ui_process(pid: u32) -> bool {
+        let child = FILTER.lock().ok().and_then(|state| state.child.clone());
+        child.is_some_and(|c| c.pid == pid && c.alive())
+    }
 
     pub(super) fn request_overlay_filter(windows: &[WindowHandle]) -> i32 {
+        // Revoke any in-flight confirmation first. Neither DwmFlush nor HWND
+        // queries hold the registry lock. A later request or detach wins.
+        let (generation, child) = {
+            let Ok(mut state) = FILTER.lock() else {
+                return 0;
+            };
+            (state.request.invalidate(), state.child.clone())
+        };
+        let Some(request) = FilterRequest::checked(generation, windows, child.as_deref()) else {
+            return 0;
+        };
         // SAFETY: synchronize the compositor once when the list changes.
-        let windows =
-            if !windows.is_empty() && unsafe { DwmFlush() }.is_err() { &[] } else { windows };
-        FILTER.lock().map_or(0, |mut state| state.replace(windows))
+        if unsafe { DwmFlush() }.is_err() || !request.valid(child.as_deref()) {
+            return 0;
+        }
+        let Ok(mut state) = FILTER.lock() else {
+            return 0;
+        };
+        if state.request.generation != generation {
+            return 0;
+        }
+        state.request = request;
+        generation
     }
 
     #[derive(Default)]
@@ -216,16 +362,28 @@ mod imp {
         ) {
             // Take a snapshot without holding a lock across Windows calls,
             // message delivery or another frame. Retry contention next frame.
-            let Some(request) = FILTER.try_lock().ok().map(|guard| guard.clone()) else {
+            let Some(snapshot) = FILTER.try_lock().ok().map(|guard| guard.clone()) else {
                 return;
             };
+            let request = snapshot.request;
+            let child = snapshot.child.as_deref();
             if request != self.current {
-                self.current = request.clone();
-                self.pending = None;
                 if request.windows.is_empty() {
+                    // Cancellation revokes authorization. Do not remove the last
+                    // WGC protections in the middle of swapping two groups.
+                    self.current = request;
+                    self.pending = None;
                     return;
                 }
-                if request.valid() {
+                let valid = request.valid(child);
+                // Re-check the generation after native HWND queries. If a
+                // detach/replacement has started, retry from a fresh snapshot.
+                if !FILTER.try_lock().is_ok_and(|state| state.request == request) {
+                    return;
+                }
+                self.current = request.clone();
+                self.pending = None;
+                if valid {
                     self.pending = exclude_overlay(session, &request.windows);
                 }
                 if self.pending.is_some() {
@@ -238,10 +396,18 @@ mod imp {
                         self.pending = Some(needed);
                         return;
                     }
-                    if request.valid() {
+                    if request.valid(child) {
                         // Never confirm a stale request if the overlay was
                         // hidden or recreated while WGC applied the filter.
-                        if FILTER.try_lock().is_ok_and(|state| *state == request) {
+                        let Ok(state) = FILTER.try_lock() else {
+                            // Contention is not an acknowledgement. Retry on the
+                            // next frame unless the request has since changed.
+                            self.pending = Some(needed);
+                            return;
+                        };
+                        let current = state.request == request;
+                        drop(state);
+                        if current {
                             sink.emit_event(CaptureEvent::OverlayFilter(request.generation));
                         }
                         return;
@@ -258,33 +424,63 @@ mod imp {
 
     #[cfg(test)]
     mod overlay_tests {
-        use super::{FilterRequest, WindowHandle};
+        use super::{FilterRequest, Owner, UiProcess, WindowHandle};
 
         #[test]
         fn reopening_rejects_a_previous_confirmation_even_with_the_same_hwnd() {
             let mut request = FilterRequest::default();
-            let first = request.replace(&[WindowHandle(42)]);
+            let first = request.invalidate();
             assert!(first > 0);
-            assert_eq!(request.replace(&[]), 0);
-            let second = request.replace(&[WindowHandle(42)]);
+            request.windows = [WindowHandle(42)].into();
+            request.owners = [Owner { pid: std::process::id(), thread: 1 }].into();
+            assert!(request.authorized(None));
+            let old = request.clone();
+            request.invalidate();
+            assert!(request.windows.is_empty() && request.owners.is_empty());
+            let second = request.invalidate();
+            request.windows = old.windows.clone();
+            request.owners = old.owners.clone();
             assert!(second > 0);
             assert_ne!(first, second);
-            assert_ne!(request.replace(&[WindowHandle(42), WindowHandle(73)]), second);
+            assert!(old != request);
             request.generation = i32::MAX;
-            assert_eq!(request.replace(&[WindowHandle(42)]), 1);
+            assert_eq!(request.invalidate(), 1);
+        }
+
+        #[test]
+        fn owners_require_an_exact_process_and_live_thread() {
+            let host = std::process::id();
+            let ui = if host == 1 { 2 } else { 1 };
+            let other = if host == 3 { 4 } else { 3 };
+            assert!(Owner { pid: host, thread: 1 }.allowed(None));
+            assert!(!Owner { pid: 0, thread: 1 }.allowed(Some(0)));
+            assert!(!Owner { pid: host, thread: 0 }.allowed(Some(ui)));
+            assert!(Owner { pid: ui, thread: 2 }.allowed(Some(ui)));
+            assert!(!Owner { pid: ui, thread: 2 }.allowed(None));
+            assert!(!Owner { pid: other, thread: 3 }.allowed(Some(ui)));
+            assert!(UiProcess::open(0).is_none());
+            assert!(UiProcess::open(host).is_none());
+            assert!(FilterRequest::checked(1, &[], None).is_none());
+            assert!(FilterRequest::checked(1, &[WindowHandle(0)], None).is_none());
+            let mixed = FilterRequest {
+                generation: 1,
+                windows: [WindowHandle(10), WindowHandle(20)].into(),
+                owners: [Owner { pid: host, thread: 1 }, Owner { pid: other, thread: 2 }].into(),
+            };
+            assert!(!mixed.authorized(None));
         }
     }
 
-    struct WinRtApartment;
+    pub(super) struct WinRtApartment(std::marker::PhantomData<std::rc::Rc<()>>);
 
     impl WinRtApartment {
-        fn init() -> Result<Self, PlatformError> {
+        pub(super) fn init() -> Result<Self, PlatformError> {
             // SAFETY: initializes WinRT MTA on this dedicated capture worker thread.
             unsafe { RoInitialize(RO_INIT_MULTITHREADED) }.map_err(|e| PlatformError::Win32 {
                 action: "RoInitialize",
                 detail: e.to_string(),
             })?;
-            Ok(Self)
+            Ok(Self(std::marker::PhantomData))
         }
     }
 
@@ -887,9 +1083,9 @@ mod imp {
     /// code never requests the pixel surface and has no encoder or audio path.
     pub(super) fn probe_exclusions(windows: &[WindowHandle]) -> Option<(bool, bool)> {
         let _apartment = WinRtApartment::init().ok()?;
-        if !(FilterRequest { generation: 1, windows: windows.into() }).valid() {
-            return None;
-        }
+        // Test the same verified recorder and renderer windows as a live session.
+        let child = FILTER.lock().ok()?.child.clone();
+        let request = FilterRequest::checked(1, windows, child.as_deref())?;
         let panel = HWND(windows.first()?.0 as *mut c_void);
         // SAFETY: the target belongs to this process and was validated above.
         let display = unsafe {
@@ -912,6 +1108,9 @@ mod imp {
         let _ = session.SetIsBorderRequired(false);
         session.StartCapture().ok()?;
         let borderless = matches!(session.IsBorderRequired(), Ok(false));
+        if !request.valid(child.as_deref()) {
+            return None;
+        }
         let Some(expected) = exclude_overlay(&session, windows) else {
             return Some((borderless, false));
         };
@@ -920,7 +1119,7 @@ mod imp {
                 let applied = frame_iteration(&frame).is_some_and(|n| n >= expected);
                 let _ = frame.Close();
                 if applied {
-                    return Some((borderless, true));
+                    return Some((borderless, request.valid(child.as_deref())));
                 }
             }
             std::thread::sleep(std::time::Duration::from_millis(6));
@@ -1189,6 +1388,29 @@ mod imp {
         }
         Ok(())
     }
+}
+
+/// Keep WinRT initialized on the recorder thread between captures. If the
+/// last apartment is torn down when a worker exits, asynchronous WGC cleanup
+/// can outlive GraphicsCapture.dll. The thread-affine guard outlives all sessions.
+#[cfg(windows)]
+pub fn recorder_runtime() -> Result<impl Drop, PlatformError> {
+    imp::WinRtApartment::init()
+}
+
+/// Register the direct UI child launched by the recorder, or revoke it with 0.
+/// A change invalidates all pending WGC filter acknowledgements. Keep every
+/// window protected until the new group has been confirmed on this session.
+pub fn set_ui_process(pid: u32) {
+    #[cfg(windows)]
+    imp::set_ui_process(pid);
+    #[cfg(not(windows))]
+    let _ = pid;
+}
+
+#[cfg(windows)]
+pub(crate) fn is_ui_process(pid: u32) -> bool {
+    imp::is_ui_process(pid)
 }
 
 /// All owned top-level windows stay protected until WGC confirms the monitor

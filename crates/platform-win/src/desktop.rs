@@ -25,9 +25,10 @@ mod imp {
     use windows::{
         Win32::{
             Foundation::{
-                COLORREF, ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_GEN_FAILURE,
-                ERROR_INVALID_DATA, ERROR_INVALID_WINDOW_HANDLE, GetLastError, HANDLE, HMODULE,
-                HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WAIT_TIMEOUT, WPARAM,
+                COLORREF, ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_CLASS_ALREADY_EXISTS,
+                ERROR_GEN_FAILURE, ERROR_INVALID_DATA, ERROR_INVALID_WINDOW_HANDLE, GetLastError,
+                HANDLE, HMODULE, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WAIT_FAILED,
+                WAIT_TIMEOUT, WPARAM,
             },
             Graphics::{
                 Dwm::{
@@ -61,7 +62,10 @@ mod imp {
                 },
             },
             UI::{
-                HiDpi::GetDpiForWindow,
+                HiDpi::{
+                    DPI_AWARENESS_CONTEXT, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+                    GetDpiForWindow, SetThreadDpiAwarenessContext,
+                },
                 Input::KeyboardAndMouse::{
                     GetCapture, HOT_KEY_MODIFIERS, IsWindowEnabled, MOD_NOREPEAT, RegisterHotKey,
                     ReleaseCapture, UnregisterHotKey,
@@ -73,22 +77,23 @@ mod imp {
                 WindowsAndMessaging::{
                     AllowSetForegroundWindow, AppendMenuW, CreateIcon, CreatePopupMenu,
                     CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyMenu, DestroyWindow,
-                    EnumThreadWindows, EnumWindows, FindWindowW, GA_ROOT, GW_HWNDPREV, GWL_EXSTYLE,
-                    GetAncestor, GetClientRect, GetCursorPos, GetForegroundWindow, GetWindow,
-                    GetWindowDisplayAffinity, GetWindowLongPtrW, GetWindowRect, GetWindowTextW,
-                    GetWindowThreadProcessId, HTTRANSPARENT, HWND_TOPMOST, IDI_APPLICATION,
-                    IsChild, IsIconic, IsWindowVisible, KillTimer, LWA_ALPHA, LoadIconW,
-                    MA_NOACTIVATE, MB_ICONINFORMATION, MB_OK, MF_SEPARATOR, MF_STRING, MessageBoxW,
-                    PostMessageW, RegisterClassW, RegisterWindowMessageW, SW_HIDE,
-                    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOCOPYBITS, SWP_NOMOVE,
-                    SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
-                    SetForegroundWindow, SetLayeredWindowAttributes, SetTimer,
+                    DispatchMessageW, EnumThreadWindows, EnumWindows, FindWindowW, GA_ROOT,
+                    GW_HWNDPREV, GWL_EXSTYLE, GetAncestor, GetClientRect, GetCursorPos,
+                    GetForegroundWindow, GetWindow, GetWindowDisplayAffinity, GetWindowLongPtrW,
+                    GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, HTTRANSPARENT,
+                    HWND_TOPMOST, IDI_APPLICATION, IsChild, IsIconic, IsWindowVisible, KillTimer,
+                    LWA_ALPHA, LoadIconW, MA_NOACTIVATE, MB_ICONINFORMATION, MB_OK, MF_SEPARATOR,
+                    MF_STRING, MSG, MWMO_INPUTAVAILABLE, MessageBoxW, MsgWaitForMultipleObjectsEx,
+                    PM_REMOVE, PeekMessageW, PostMessageW, QS_ALLINPUT, RegisterClassW,
+                    RegisterWindowMessageW, SW_HIDE, SWP_FRAMECHANGED, SWP_NOACTIVATE,
+                    SWP_NOCOPYBITS, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER,
+                    SWP_SHOWWINDOW, SetForegroundWindow, SetLayeredWindowAttributes, SetTimer,
                     SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos, ShowWindow,
-                    TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, WDA_EXCLUDEFROMCAPTURE,
-                    WDA_NONE, WM_APP, WM_ERASEBKGND, WM_HOTKEY, WM_LBUTTONUP, WM_MOUSEACTIVATE,
-                    WM_NCHITTEST, WM_NULL, WM_PAINT, WM_RBUTTONUP, WM_TIMER, WNDCLASSW,
-                    WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-                    WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+                    TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage,
+                    WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WM_APP, WM_ERASEBKGND, WM_HOTKEY,
+                    WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_NCHITTEST, WM_NULL, WM_PAINT, WM_QUIT,
+                    WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_EX_APPWINDOW, WS_EX_LAYERED,
+                    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
                 },
             },
         },
@@ -98,7 +103,7 @@ mod imp {
     use crate::error::PlatformError;
 
     const HOST_CLASS: PCWSTR = w!("VoidReplayHostV1");
-    const HOST_TITLE: PCWSTR = w!("VoidReplay.Instance.0.1.12");
+    const HOST_TITLE: PCWSTR = w!("VoidReplay.Instance.0.1.13");
     const TRAY_CALLBACK_MSG: u32 = WM_APP + 10;
     const ACTIVATE_EXISTING_MSG: u32 = WM_APP + 11;
     const WAKE_MSG: u32 = WM_APP + 12;
@@ -142,6 +147,18 @@ mod imp {
     impl SingleInstanceGuard {
         #[must_use]
         pub fn acquire(open_overlay: bool) -> Option<Self> {
+            Self::claim(Some(open_overlay))
+        }
+
+        /// A duplicate --tray launch must leave the existing UI and focus alone.
+        #[must_use]
+        pub fn acquire_silent() -> Option<Self> {
+            Self::claim(None)
+        }
+
+        fn claim(request: Option<bool>) -> Option<Self> {
+            // Share the mutex with earlier 0.1 releases. Only the background
+            // process takes it, and only matching host versions accept messages.
             // SAFETY: creates a named session-local mutex with no security descriptor.
             let handle = unsafe {
                 windows::Win32::System::Threading::CreateMutexW(
@@ -155,15 +172,13 @@ mod imp {
             let last_err = unsafe { GetLastError() };
             let owned = OwnedHandle(handle);
             if last_err == ERROR_ALREADY_EXISTS {
+                let open_overlay = request?;
                 // SAFETY: searches for our own host window by class and title.
                 if let Ok(existing) = unsafe { FindWindowW(HOST_CLASS, HOST_TITLE) } {
                     let mut pid = 0_u32;
                     // SAFETY: queries owner PID of the existing host window.
                     let _ = unsafe { GetWindowThreadProcessId(existing, Some(&raw mut pid)) };
-                    if pid != 0 {
-                        // SAFETY: grants foreground activation rights to our running instance.
-                        let _ = unsafe { AllowSetForegroundWindow(pid) };
-                    }
+                    allow_foreground(pid);
                     // SAFETY: asks the running instance to show its main panel.
                     let _ = unsafe {
                         PostMessageW(
@@ -193,6 +208,54 @@ mod imp {
         }
     }
 
+    /// Give a known child process permission to activate its own UI, if
+    /// Windows granted us that right for this tray click or keyboard request.
+    pub fn allow_foreground(pid: u32) {
+        if pid != 0 && pid != u32::MAX {
+            // SAFETY: pass a specific PID; never grant ASFW_ANY.
+            let _ = unsafe { AllowSetForegroundWindow(pid) };
+        }
+    }
+
+    /// Wait once, then drain a bounded batch so IPC and capture events still
+    /// get serviced during a stream of window messages. Zero is nonblocking.
+    #[must_use]
+    pub fn pump_background(wait_ms: u32) -> bool {
+        if wait_ms != 0 {
+            // SAFETY: wait on this thread's message queue only, with no HANDLE array.
+            let status = unsafe {
+                MsgWaitForMultipleObjectsEx(
+                    None,
+                    wait_ms.min(u32::MAX - 1),
+                    QS_ALLINPUT,
+                    MWMO_INPUTAVAILABLE,
+                )
+            };
+            if status == WAIT_TIMEOUT {
+                return true;
+            }
+            if status == WAIT_FAILED {
+                return false;
+            }
+        }
+        let mut message = MSG::default();
+        for _ in 0..128 {
+            // SAFETY: the initialized MSG belongs to this thread and is writable.
+            if !unsafe { PeekMessageW(&raw mut message, None, 0, 0, PM_REMOVE) }.as_bool() {
+                break;
+            }
+            if message.message == WM_QUIT {
+                return false;
+            }
+            // SAFETY: translate and dispatch only a message removed from our queue.
+            let _ = unsafe { TranslateMessage(&raw const message) };
+            // SAFETY: message is live; no DESKTOP borrow crosses the callback.
+            unsafe { DispatchMessageW(&raw const message) };
+        }
+        true
+    }
+
+    #[derive(Default)]
     #[allow(clippy::struct_excessive_bools)]
     struct DesktopState {
         host: HWND,
@@ -209,6 +272,7 @@ mod imp {
         registered: [u32; 5],
         blocked: u32,
         selected: HWND,
+        ui_overlay: HWND,
         active_global: bool,
         editing: bool,
         ni: NOTIFYICONDATAW,
@@ -216,6 +280,7 @@ mod imp {
         state: i32,
         taskbar_msg: u32,
         diagnostic: bool,
+        frontend: bool,
         wake_ui: Option<fn()>,
     }
 
@@ -237,9 +302,27 @@ mod imp {
         if st.actions.len() < 64 {
             st.actions.push_back((index, now()));
         }
+        if st.wake_ui.is_none() {
+            // A standalone host consumes actions immediately after dispatch.
+            return;
+        }
         // eframe can run its update synchronously. Finish borrowing the queue first.
         // SAFETY: post a value-only message to the owning UI thread.
         let _ = unsafe { PostMessageW(Some(st.host), WAKE_MSG, WPARAM(0), LPARAM(0)) };
+    }
+
+    /// Remember the visible UI child's overlay only as a focus hint. The host
+    /// never mutates the child window or tries to own its lifetime.
+    pub fn set_ui_overlay(raw: WindowHandle) {
+        DESKTOP.with(|cell| {
+            let Ok(mut guard) = cell.try_borrow_mut() else { return };
+            let Some(st) = guard.as_mut() else { return };
+            let next = HWND(raw.0 as *mut c_void);
+            if st.wake_ui.is_none() && st.ui_overlay != next {
+                st.ui_overlay = next;
+                sync_bindings(st);
+            }
+        });
     }
 
     fn game_active(st: &DesktopState) -> bool {
@@ -250,7 +333,10 @@ mod imp {
         }
         // SAFETY: this only queries the current foreground window.
         let fg = unsafe { GetForegroundWindow() };
-        !fg.0.is_null() && (st.selected == fg || (fg == st.panel && st.panel != st.main_panel))
+        !fg.0.is_null()
+            && (st.selected == fg
+                || st.ui_overlay == fg
+                || (fg == st.panel && st.panel != st.main_panel))
     }
 
     const fn key_enabled(st: &DesktopState, idx: usize, game: bool) -> bool {
@@ -274,7 +360,7 @@ mod imp {
         let _ = unsafe { UnregisterHotKey(Some(host), id) };
     }
     fn sync_bindings(st: &mut DesktopState) {
-        if st.diagnostic {
+        if st.diagnostic || st.frontend {
             return;
         }
         let game = game_active(st);
@@ -652,6 +738,88 @@ mod imp {
             Ok(())
         }
 
+        #[test]
+        fn matching_executable_names_only() {
+            assert!(is_void_executable("VoidReplay.exe"));
+            assert!(is_void_executable("VOID-REPLAY.EXE"));
+            assert!(!is_void_executable("VoidReplay Editor.exe"));
+            assert!(!is_void_executable("void.exe"));
+            assert!(!is_void_executable(""));
+        }
+
+        #[test]
+        fn background_pumps_synthetic_actions_without_registration() -> Result<(), PlatformError> {
+            let desktop = DesktopGuard::background(true)?;
+            assert!(!desktop.ensure_tray());
+            assert!(!foreground());
+            set_tray_mode(1);
+            set_ui_overlay(WindowHandle(0));
+            assert!(DESKTOP.with(|cell| cell.borrow().as_ref().is_some_and(|st| {
+                st.panel.0.is_null()
+                    && st.wake_ui.is_none()
+                    && st.ni.hIcon.is_invalid()
+                    && st.registered == [0; 5]
+                    && st.taskbar_msg == 0
+            })));
+            test_open();
+            assert!(pump_background(100));
+            assert_eq!(poll_action().map(|(index, _)| index), Some(6));
+            assert!(poll_action().is_none());
+            // SAFETY: this test runs on its own thread and consumes the quit immediately.
+            unsafe { windows::Win32::UI::WindowsAndMessaging::PostQuitMessage(0) };
+            assert!(!pump_background(0));
+            drop(desktop);
+            assert!(DESKTOP.with(|cell| cell.borrow().is_none()));
+            Ok(())
+        }
+
+        #[test]
+        #[ignore = "requires interactive desktop and display affinity support"]
+        fn frontend_owns_no_host_tray_or_keys() -> Result<(), PlatformError> {
+            let main = HiddenWindow::new(w!("VOID · Отдельная панель"))?;
+            let desktop = DesktopGuard::frontend(main.handle(), wake)?;
+            assert!(!desktop.ensure_tray());
+            assert!(capture_windows().is_empty());
+            set_tray_mode(1);
+            assert!(!show_notice("Тест"));
+            assert!(DESKTOP.with(|cell| cell.borrow().as_ref().is_some_and(|st| {
+                st.panel == main.0
+                    && st.host.0.is_null()
+                    && st.ni.hIcon.is_invalid()
+                    && !st.diagnostic
+                    && st.toast.is_none()
+                    && st.registered == [0; 5]
+            })));
+            drop(desktop);
+            assert!(own_window(main.0));
+            Ok(())
+        }
+
+        #[test]
+        #[ignore = "requires interactive desktop and display affinity support"]
+        fn panel_show_block_is_scoped_to_frontend() -> Result<(), PlatformError> {
+            use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNOACTIVATE;
+            let main = HiddenWindow::new(w!("VOID · Скрытая панель"))?;
+            let overlay = HiddenWindow::new(w!("VOID · Оверлей"))?;
+            let desktop = DesktopGuard::frontend(main.handle(), wake)?;
+            set_root(overlay.handle());
+            block_panel_show(true);
+            block_panel_show(true);
+            assert!(panel_hidden());
+            // SAFETY: simulate a first reveal on the isolated panel without focus changes.
+            let _ = unsafe { ShowWindow(main.0, SW_SHOWNOACTIVATE) };
+            assert!(!visible(main.0));
+            block_panel_show(false);
+            assert!(!visible(main.0));
+            // SAFETY: exercise normal reveal on our isolated test panel, without activation.
+            let _ = unsafe { ShowWindow(main.0, SW_SHOWNOACTIVATE) };
+            assert!(visible(main.0));
+            block_panel_show(true);
+            drop(desktop);
+            assert!(!visible(main.0));
+            Ok(())
+        }
+
         fn synthetic_desktop() {
             DESKTOP.with(|cell| {
                 *cell.borrow_mut() = Some(DesktopState {
@@ -669,6 +837,7 @@ mod imp {
                     registered: [0, 0, 0, 0, 1],
                     blocked: 0,
                     selected: HWND::default(),
+                    ui_overlay: HWND::default(),
                     active_global: false,
                     editing: false,
                     ni: NOTIFYICONDATAW::default(),
@@ -676,6 +845,7 @@ mod imp {
                     state: 0,
                     taskbar_msg: 0,
                     diagnostic: false,
+                    frontend: false,
                     wake_ui: Some(wake),
                 })
             });
@@ -994,12 +1164,90 @@ mod imp {
         let _ = unsafe { EndPaint(hwnd, &raw const ps) };
     }
 
+    // Both processes need this class. In the frontend only the local glass
+    // backdrops use it, so no extra host window or tray is necessary.
+    fn register_desktop_class() -> Result<HMODULE, PlatformError> {
+        // SAFETY: retrieve a borrowed handle to the current process module.
+        let module = unsafe { GetModuleHandleW(None) }.map_err(|e| PlatformError::Win32 {
+            action: "GetModuleHandleW",
+            detail: e.to_string(),
+        })?;
+        let wc = WNDCLASSW {
+            hInstance: module.into(),
+            lpfnWndProc: Some(wnd_proc),
+            lpszClassName: HOST_CLASS,
+            ..Default::default()
+        };
+        // SAFETY: the module, class name and callback live for this process.
+        if unsafe { RegisterClassW(&raw const wc) } == 0 {
+            // SAFETY: read the thread error immediately after RegisterClassW.
+            let code = unsafe { GetLastError() };
+            if code != ERROR_CLASS_ALREADY_EXISTS {
+                return Err(PlatformError::Win32 {
+                    action: "RegisterClassW",
+                    detail: code.0.to_string(),
+                });
+            }
+        }
+        Ok(module)
+    }
+
+    #[derive(Debug)]
+    struct ThreadDpi(DPI_AWARENESS_CONTEXT);
+    impl Drop for ThreadDpi {
+        fn drop(&mut self) {
+            if !self.0.0.is_null() {
+                // SAFETY: restored on this same thread after all its windows close.
+                let _ = unsafe { SetThreadDpiAwarenessContext(self.0) };
+            }
+        }
+    }
+
     #[derive(Debug)]
     pub struct DesktopGuard {
         _thread_affine: PhantomData<*mut ()>,
+        _dpi: Option<ThreadDpi>,
     }
 
     impl DesktopGuard {
+        /// Own tray, hotkeys and native notifications, without creating an
+        /// eframe panel or viewport. The caller pumps this thread's queue.
+        pub fn background(diagnostic: bool) -> Result<Self, PlatformError> {
+            // The standalone process has no winit to set physical coordinates.
+            // SAFETY: changes only this thread and the guard restores the previous value.
+            let previous = ThreadDpi(unsafe {
+                SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)
+            });
+            Self::start(WindowHandle(0), diagnostic, None, Some(previous))
+        }
+
+        /// Attach only to this UI thread's existing panel. The separate host
+        /// owns the instance mutex, message window, timers, keys and toast.
+        pub fn frontend(panel: WindowHandle, wake: fn()) -> Result<Self, PlatformError> {
+            let panel = HWND(panel.0 as *mut c_void);
+            if !own_window(panel) {
+                return Err(PlatformError::msg("Окно не принадлежит текущему потоку"));
+            }
+            if DESKTOP.with(|cell| cell.try_borrow().map_or(true, |st| st.is_some())) {
+                return Err(PlatformError::msg("Окно управления уже создано"));
+            }
+            register_desktop_class()?;
+            // SAFETY: panel is owned by this UI thread. Protect before first paint.
+            unsafe { SetWindowDisplayAffinity(panel, WDA_EXCLUDEFROMCAPTURE) }.map_err(|e| {
+                PlatformError::Win32 { action: "SetWindowDisplayAffinity", detail: e.to_string() }
+            })?;
+            DESKTOP.with(|cell| {
+                *cell.borrow_mut() = Some(DesktopState {
+                    panel,
+                    main_panel: panel,
+                    frontend: true,
+                    wake_ui: Some(wake),
+                    ..Default::default()
+                });
+            });
+            Ok(Self { _thread_affine: PhantomData, _dpi: None })
+        }
+
         /// Check with Explorer immediately before hiding the only user window.
         /// No thread-local borrow crosses either synchronous shell call.
         #[must_use]
@@ -1014,11 +1262,20 @@ mod imp {
             refresh_icon(&ni)
         }
 
-        #[allow(clippy::too_many_lines)]
         pub fn init(
             panel_hwnd: WindowHandle,
             diagnostic: bool,
             wake: fn(),
+        ) -> Result<Self, PlatformError> {
+            Self::start(panel_hwnd, diagnostic, Some(wake), None)
+        }
+
+        #[allow(clippy::too_many_lines)]
+        fn start(
+            panel_hwnd: WindowHandle,
+            diagnostic: bool,
+            wake_ui: Option<fn()>,
+            dpi: Option<ThreadDpi>,
         ) -> Result<Self, PlatformError> {
             let panel = HWND(panel_hwnd.0 as *mut c_void);
             if DESKTOP.with(|cell| cell.try_borrow().map_or(true, |st| st.is_some())) {
@@ -1033,18 +1290,7 @@ mod imp {
                 // SAFETY: registers standard Explorer restart notification message.
                 unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) }
             };
-            // SAFETY: retrieves current executable module handle.
-            let hinst: HMODULE = unsafe { GetModuleHandleW(None) }.map_err(|e| {
-                PlatformError::Win32 { action: "GetModuleHandleW", detail: e.to_string() }
-            })?;
-            let wc = WNDCLASSW {
-                hInstance: hinst.into(),
-                lpfnWndProc: Some(wnd_proc),
-                lpszClassName: HOST_CLASS,
-                ..Default::default()
-            };
-            // SAFETY: registers host window class (idempotent if already registered).
-            let _ = unsafe { RegisterClassW(&raw const wc) };
+            let hinst = register_desktop_class()?;
             let title = if diagnostic { w!("VOID test") } else { HOST_TITLE };
             // SAFETY: creates hidden popup host window for tray and hotkey messages.
             let host = unsafe {
@@ -1067,8 +1313,11 @@ mod imp {
                 action: "CreateWindowExW",
                 detail: e.to_string(),
             })?;
-            // SAFETY: creates 100ms polling timer on `host`.
-            if unsafe { SetTimer(Some(host), HOST_TIMER_ID, 100, None) } == 0 {
+            // A standalone diagnostic has neither bindings nor an egui wake callback.
+            if (!diagnostic || wake_ui.is_some())
+                // SAFETY: creates a timer on our own host for focus-dependent bindings.
+                && unsafe { SetTimer(Some(host), HOST_TIMER_ID, 100, None) } == 0
+            {
                 // SAFETY: cleans up `host` before returning error.
                 let _ = unsafe { DestroyWindow(host) };
                 return Err(PlatformError::Win32 { action: "SetTimer", detail: "failed".into() });
@@ -1136,28 +1385,16 @@ mod imp {
                     host,
                     panel,
                     main_panel: panel,
-                    previous: None,
-                    next_monitor: None,
-                    notice_until: None,
                     toast,
-                    toast_shared: false,
-                    notice: String::new(),
-                    actions: VecDeque::new(),
-                    wanted: [0; 5],
-                    registered: [0; 5],
-                    blocked: 0,
-                    selected: HWND::default(),
-                    active_global: false,
-                    editing: false,
                     ni,
-                    custom_icon: false,
                     state: -1,
                     taskbar_msg,
                     diagnostic,
-                    wake_ui: Some(wake),
+                    wake_ui,
+                    ..Default::default()
                 });
             });
-            Ok(Self { _thread_affine: PhantomData })
+            Ok(Self { _thread_affine: PhantomData, _dpi: dpi })
         }
     }
 
@@ -1169,6 +1406,13 @@ mod imp {
                 let Some(mut st) = cell.borrow_mut().take() else {
                     return;
                 };
+                if st.frontend {
+                    if own_window(st.main_panel) {
+                        remove_panel_block(st.main_panel);
+                    }
+                    // The panel and overlay belong to eframe, not this guard.
+                    return;
+                }
                 st.wake_ui = None;
                 // SAFETY: stops host timer.
                 let _ = unsafe { KillTimer(Some(st.host), HOST_TIMER_ID) };
@@ -1240,8 +1484,8 @@ mod imp {
             let Some(st) = guard.as_ref() else {
                 return false;
             };
-            // SAFETY: compares current foreground window to our panel HWND.
-            unsafe { GetForegroundWindow() == st.panel }
+            // SAFETY: compare only an actual UI root, never NULL == NULL.
+            !st.panel.0.is_null() && unsafe { GetForegroundWindow() == st.panel }
         })
     }
 
@@ -1265,6 +1509,9 @@ mod imp {
             };
             let (host, panel, diagnostic) = (st.host, st.panel, st.diagnostic);
             drop(guard);
+            if !own_window(panel) {
+                return;
+            }
             // SAFETY: queries current mouse capture owner on UI thread.
             let capture = unsafe { GetCapture() };
             if !capture.0.is_null()
@@ -1338,6 +1585,120 @@ mod imp {
         thread == this_thread && pid == unsafe { GetCurrentProcessId() }
     }
 
+    const PANEL_BLOCK_ID: usize = 2;
+
+    fn remove_panel_block(hwnd: HWND) {
+        // SAFETY: this exact pair only belongs to the UI thread's main panel.
+        let _ = unsafe {
+            windows::Win32::UI::Shell::RemoveWindowSubclass(
+                hwnd,
+                Some(panel_block_proc),
+                PANEL_BLOCK_ID,
+            )
+        };
+    }
+
+    unsafe extern "system" fn panel_block_proc(
+        hwnd: HWND,
+        msg: u32,
+        wp: WPARAM,
+        lp: LPARAM,
+        _: usize,
+        _: usize,
+    ) -> LRESULT {
+        use windows::Win32::UI::{
+            Shell::DefSubclassProc,
+            WindowsAndMessaging::{
+                SW_HIDE, SWP_HIDEWINDOW, WINDOWPOS, WM_NCDESTROY, WM_WINDOWPOSCHANGED,
+                WM_WINDOWPOSCHANGING,
+            },
+        };
+        if msg == WM_WINDOWPOSCHANGING && lp.0 != 0 {
+            // SAFETY: Windows supplies a mutable WINDOWPOS for this synchronous
+            // message. Release the borrow before forwarding to the next proc.
+            let pos = unsafe { &mut *(lp.0 as *mut WINDOWPOS) };
+            if pos.hwnd == hwnd && pos.flags.contains(SWP_SHOWWINDOW) {
+                pos.flags = (pos.flags & !SWP_SHOWWINDOW) | SWP_NOACTIVATE | SWP_HIDEWINDOW;
+            }
+        } else if msg == WM_WINDOWPOSCHANGED && visible(hwnd) {
+            // ShowWindow may set WS_VISIBLE without a cancellable position change.
+            // SAFETY: this subclass is scoped to the current thread's own root.
+            let _ = unsafe { ShowWindow(hwnd, SW_HIDE) };
+        } else if msg == WM_NCDESTROY {
+            remove_panel_block(hwnd);
+        }
+        // SAFETY: keep geometry, DPI, hiding and destruction on the normal chain.
+        unsafe { DefSubclassProc(hwnd, msg, wp, lp) }
+    }
+
+    /// Suppress eframe's automatic first reveal during overlay-only startup.
+    /// Removing the block does not show the panel or change the current root.
+    pub fn block_panel_show(block: bool) {
+        let Some(panel) = DESKTOP.with(|cell| {
+            let guard = cell.try_borrow().ok()?;
+            guard.as_ref().filter(|st| st.frontend).map(|st| st.main_panel)
+        }) else {
+            return;
+        };
+        if !own_window(panel) {
+            return;
+        }
+        if block {
+            // The composited surface must also stay invisible while the OS processes
+            // queued visibility commands from the first eframe paint.
+            let cloak = BOOL(1);
+            // SAFETY: current process owns this root and passes a live 32-bit flag.
+            let _ = unsafe {
+                DwmSetWindowAttribute(
+                    panel,
+                    windows::Win32::Graphics::Dwm::DWMWA_CLOAK,
+                    (&raw const cloak).cast(),
+                    4,
+                )
+            };
+            // Hide a previously visible main panel synchronously. Restrict its
+            // entire non-client frame too, so no frame can show behind the overlay
+            // even if the window manager temporarily ignores a visibility command.
+            // SAFETY: panel is the current UI thread's top-level window.
+            let _ = unsafe { ShowWindow(panel, SW_HIDE) };
+            if let Some(mut region) = empty_region() {
+                // SAFETY: transfer ownership only if Windows accepts the empty region.
+                if unsafe { SetWindowRgn(panel, Some(*region), false) } != 0 {
+                    *region = HRGN::default();
+                }
+            }
+            // SAFETY: no borrowed callback data. Reinstalling the same pair
+            // is idempotent and only affects the owning thread's root HWND.
+            let _ = unsafe {
+                windows::Win32::UI::Shell::SetWindowSubclass(
+                    panel,
+                    Some(panel_block_proc),
+                    PANEL_BLOCK_ID,
+                    0,
+                )
+            };
+        } else {
+            remove_panel_block(panel);
+            // SAFETY: restore the standard frame only on explicit panel activation.
+            let _ = unsafe { SetWindowRgn(panel, None, true) };
+            let cloak = BOOL(0);
+            // SAFETY: remove the cloak we installed above on this UI thread.
+            let _ = unsafe {
+                DwmSetWindowAttribute(
+                    panel,
+                    windows::Win32::Graphics::Dwm::DWMWA_CLOAK,
+                    (&raw const cloak).cast(),
+                    4,
+                )
+            };
+        }
+    }
+
+    #[must_use]
+    pub fn panel_hidden() -> bool {
+        DESKTOP.with(|cell| cell.borrow().as_ref().is_some_and(|st| !visible(st.main_panel)))
+    }
+
     fn visible(hwnd: HWND) -> bool {
         // SAFETY: queries a live or recently destroyed window, without dereferencing the handle.
         unsafe { IsWindowVisible(hwnd) }.as_bool()
@@ -1402,7 +1763,7 @@ mod imp {
         let Some((old, main)) = DESKTOP.with(|cell| {
             let mut guard = cell.try_borrow_mut().ok()?;
             let st = guard.as_mut()?;
-            if next == st.host || Some(next) == st.toast {
+            if st.main_panel.0.is_null() || next == st.host || Some(next) == st.toast {
                 return None;
             }
             if next == st.main_panel {
@@ -1944,7 +2305,7 @@ mod imp {
             let Some(st) = guard.as_mut() else {
                 return;
             };
-            if st.diagnostic || st.state == mode {
+            if st.diagnostic || st.frontend || st.state == mode {
                 return;
             }
             st.state = mode;
@@ -2045,7 +2406,7 @@ mod imp {
                 } else {
                     monitor_of(HWND(target.0 as *mut c_void))
                 }
-            } else if visible(st.panel) && !minimized(st.panel) {
+            } else if !st.panel.0.is_null() && visible(st.panel) && !minimized(st.panel) {
                 monitor_of(st.panel)
             } else {
                 active_monitor(st)
@@ -2319,6 +2680,14 @@ mod imp {
             let Some(st) = guard.as_mut() else {
                 return 0;
             };
+            if st.frontend {
+                // Focus restoration uses this fallback when egui already owns
+                // the foreground by the time the overlay is positioned.
+                if !test {
+                    st.selected = HWND(game.0 as *mut c_void);
+                }
+                return 0;
+            }
             if st.diagnostic {
                 return 0;
             }
@@ -2355,6 +2724,10 @@ mod imp {
         // SAFETY: synchronous `EnumDisplayMonitors` keeps `out` exclusively borrowed for the entire call.
         let _ = unsafe { EnumDisplayMonitors(None, None, Some(enum_monitor), LPARAM(data)) };
         out
+    }
+
+    fn is_void_executable(exe: &str) -> bool {
+        exe.eq_ignore_ascii_case("VoidReplay.exe") || exe.eq_ignore_ascii_case("void-replay.exe")
     }
 
     unsafe extern "system" fn enum_window(hwnd: HWND, lparam: LPARAM) -> BOOL {
@@ -2416,6 +2789,11 @@ mod imp {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
+        // Exclude the sibling process even though its PID differs. A game or
+        // editor with "VoidReplay" merely in its window title remains available.
+        if is_void_executable(&exe) {
+            return BOOL(1);
+        }
         let hwnd_val = hwnd.0 as usize;
         // SAFETY: `lparam` points to the live `Vec<Source>` on `sources()`'s stack.
         let list = unsafe { &mut *(lparam.0 as *mut Vec<Source>) };
@@ -2477,12 +2855,36 @@ mod imp {
         pub const fn acquire(_open_overlay: bool) -> Option<Self> {
             Some(Self)
         }
+
+        #[must_use]
+        pub const fn acquire_silent() -> Option<Self> {
+            Some(Self)
+        }
+    }
+
+    pub const fn allow_foreground(_pid: u32) {}
+    pub const fn block_panel_show(_block: bool) {}
+    pub const fn panel_hidden() -> bool {
+        true
+    }
+    pub const fn set_ui_overlay(_raw: WindowHandle) {}
+    #[must_use]
+    pub const fn pump_background(_wait_ms: u32) -> bool {
+        false
     }
 
     #[derive(Debug)]
     pub struct DesktopGuard;
 
     impl DesktopGuard {
+        pub const fn background(_diagnostic: bool) -> Result<Self, PlatformError> {
+            Err(PlatformError::UnsupportedPlatform)
+        }
+
+        pub const fn frontend(_panel: WindowHandle, _wake: fn()) -> Result<Self, PlatformError> {
+            Err(PlatformError::UnsupportedPlatform)
+        }
+
         #[must_use]
         pub const fn ensure_tray(&self) -> bool {
             false
@@ -2613,9 +3015,10 @@ mod imp {
 }
 
 pub use imp::{
-    DesktopGuard, SingleInstanceGuard, capture_windows, clear_overlay_background, find_overlay,
-    find_overlay_hidden, hide_notice, notice_target, overlay_affinity, position_overlay,
-    protect_new_glass, restore_focus, set_overlay_regions, set_root, share_glass, share_notice,
+    DesktopGuard, SingleInstanceGuard, allow_foreground, block_panel_show, capture_windows,
+    clear_overlay_background, find_overlay, find_overlay_hidden, hide_notice, notice_target,
+    overlay_affinity, panel_hidden, position_overlay, protect_new_glass, pump_background,
+    restore_focus, set_overlay_regions, set_root, set_ui_overlay, share_glass, share_notice,
     test_glass, test_notice, test_open, test_overlay_background, test_overlay_regions,
 };
 

@@ -62,7 +62,7 @@ impl Drop for JobGuard {
 }
 
 #[allow(clippy::struct_excessive_bools)]
-#[derive(Debug, Default, Serialize, Clone)]
+#[derive(Debug, Default, Serialize, serde::Deserialize, Clone)]
 pub struct Status {
     #[serde(skip)]
     pub overlay_filter: i32,

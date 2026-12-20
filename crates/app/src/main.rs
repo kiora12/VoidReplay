@@ -1,7 +1,7 @@
 // Module: void-replay::main
 // Purpose: Windows GUI binary entrypoint, logging setup, data/output path resolution, and headless --test-fixture capture self-test harness.
 // Key items: data_dir, default_output_dir, log, fixture, self_test, main.
-// Notes: Installs a panic hook writing to void.log, parses CLI args, and either runs the automated capture benchmark/self-test or launches the eframe UI.
+// Notes: Installs a panic hook writing to void.log, parses CLI args, and either runs the automated capture benchmark/self-test or launches the background recorder and its on-demand UI.
 
 #![cfg_attr(windows, windows_subsystem = "windows")]
 

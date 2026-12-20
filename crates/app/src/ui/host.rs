@@ -1,0 +1,855 @@
+//! Resident recorder. This process never constructs an egui context, player or GPU
+//! renderer. Only the tray, hotkeys and native notification use the Win32 pump.
+use super::{
+    Scan, TEST_DATA, bind, config_path, data_dir, default_output_dir, files, fs, log, past_instant,
+    save_settings, transport::Link, win,
+};
+use anyhow::{Context, Result, ensure};
+use crossbeam_channel::{Receiver, Sender, TryRecvError, bounded};
+use serde::{Deserialize, Serialize};
+use std::{
+    path::PathBuf,
+    process::{Child, Command},
+    time::{Duration, Instant},
+};
+use void_core::{Budget, CaptureCommand, ProcessId, Settings, Source, WindowHandle};
+use void_engine::{Session, Status, Update};
+use void_platform_win::{DesktopGuard, SingleInstanceGuard};
+use void_storage::StorageError;
+
+mod check;
+
+#[derive(Debug, Serialize, Deserialize)]
+pub(super) enum Request {
+    Settings(u64, Box<Settings>, bool),
+    Editing(bool),
+    Capture(CaptureCommand, i64),
+    Windows { generation: u64, handles: Vec<usize>, overlay: usize },
+    Protected(u64),
+    Message(String),
+    Trim(PathBuf, f64, f64),
+    Recover,
+    Checked(bool, bool),
+    Closing,
+    Quit,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub(super) struct Snapshot {
+    pub settings: Settings,
+    pub live: Option<Settings>,
+    pub status: Status,
+    pub exporting: bool,
+    pub rev: u64,
+    pub generation: u64,
+    pub epoch: u64,
+    pub share: bool,
+    pub library: u64,
+    pub message: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub(super) enum Event {
+    Hello { overlay: bool, state: Box<Snapshot>, test: Option<PathBuf> },
+    State(Box<Snapshot>),
+    Show(bool),
+    Protect(u64),
+    Hide,
+    CheckClip,
+    CheckMode,
+    CheckLastEdit,
+}
+
+struct Frontend {
+    process: Child,
+    pipe: Link<Event, Request>,
+    windows: Vec<WindowHandle>,
+    generation: u64,
+    rev: u64,
+    overlay: bool,
+    closing: Option<Instant>,
+    sent: Instant,
+    ready: bool,
+    actual_overlay: bool,
+    started: Instant,
+}
+impl Frontend {
+    fn send(&self, event: Event) -> Result<()> {
+        self.pipe.tx.try_send(event).map_err(|_| anyhow::anyhow!("Панель VOID не отвечает"))
+    }
+    fn close(&mut self) {
+        if self.closing.is_none() {
+            self.closing = Some(Instant::now());
+            let _ = self.send(Event::Hide);
+        }
+    }
+}
+impl Drop for Frontend {
+    fn drop(&mut self) {
+        if !matches!(self.process.try_wait(), Ok(Some(_))) {
+            // Only our disposable renderer can be forced closed. It owns no
+            // capture/export work and never writes the user's profile.
+            let _ = self.process.kill();
+            let _ = self.process.wait();
+        }
+    }
+}
+
+struct Pending {
+    cmd: CaptureCommand,
+    at: i64,
+    since: Instant,
+}
+
+struct Host {
+    settings: Settings,
+    live: Option<Settings>,
+    selected: WindowHandle,
+    session: Option<Session>,
+    status: Status,
+    budget: Budget,
+    tx: Option<Sender<Result<String, StorageError>>>,
+    results: Receiver<Result<String, StorageError>>,
+    ui: Option<Frontend>,
+    reopen: Option<bool>,
+    editing: bool,
+    quitting: bool,
+    pending: Option<Pending>,
+    epoch: u64,
+    filter: i32,
+    sharing: bool,
+    exporting: bool,
+    message: String,
+    library: u64,
+    dirty: bool,
+    save_at: Option<Instant>,
+    scan: Instant,
+    windows: Option<Scan<(), Vec<Source>>>,
+    auto_seen: u32,
+    auto_path: String,
+    checked: Option<(bool, bool)>,
+    diagnostic: bool,
+    desktop: DesktopGuard,
+}
+
+impl Host {
+    fn new(desktop: DesktopGuard, diagnostic: bool) -> Self {
+        let mut settings = if diagnostic {
+            Settings::with_default_dir(data_dir().join("media").to_string_lossy().into_owned())
+        } else {
+            fs::read(config_path())
+                .ok()
+                .and_then(|s| {
+                    Settings::from_profile(&s)
+                        .map(|(prefs, _)| prefs)
+                        .map_err(|err| log(&format!("Профиль не прочитан · {err}")))
+                        .ok()
+                })
+                .unwrap_or_else(|| Settings::with_default_dir(default_output_dir()))
+        };
+        if settings.dir.is_empty() {
+            settings.dir = default_output_dir();
+        }
+        settings.source.clear();
+        settings.chat = 0;
+        let auto_path = settings
+            .other
+            .remove("approvedAppPath")
+            .and_then(|v| v.as_str().map(String::from))
+            .unwrap_or_default();
+        let (tx, results) = bounded(128);
+        Self {
+            settings,
+            live: None,
+            selected: WindowHandle(0),
+            session: None,
+            status: Status::default(),
+            budget: Budget::default(),
+            tx: Some(tx),
+            results,
+            ui: None,
+            reopen: None,
+            editing: false,
+            quitting: false,
+            pending: None,
+            epoch: 0,
+            filter: 0,
+            sharing: false,
+            exporting: false,
+            message: String::new(),
+            library: 0,
+            dirty: true,
+            save_at: None,
+            scan: past_instant(3),
+            windows: None,
+            auto_seen: 0,
+            auto_path,
+            checked: None,
+            diagnostic,
+            desktop,
+        }
+    }
+    fn snapshot(&self) -> Box<Snapshot> {
+        Box::new(Snapshot {
+            settings: self.settings.clone(),
+            live: self.live.clone(),
+            status: self.status.clone(),
+            exporting: self.exporting,
+            rev: self.ui.as_ref().map_or(0, |v| v.rev),
+            generation: self.ui.as_ref().map_or(0, |v| v.generation),
+            epoch: self.epoch,
+            share: self.sharing,
+            library: self.library,
+            message: self.message.clone(),
+        })
+    }
+    fn say(&mut self, text: impl Into<String>) {
+        let text = text.into();
+        let target = self
+            .live
+            .as_ref()
+            .map_or((WindowHandle(0), false), |s| (self.selected, s.source.starts_with("m:")));
+        win::notice_target(target.0, target.1);
+        if self.settings.notifications && win::show_notice(&text) {
+            self.message.clear();
+        } else {
+            self.message = text;
+        }
+        self.dirty = true;
+    }
+    fn persist(&mut self) -> Result<()> {
+        if !self.diagnostic {
+            let mut cfg = self.settings.clone();
+            cfg.other.insert("approvedAppPath".into(), serde_json::json!(&self.auto_path));
+            if let Err(e) = save_settings(&cfg) {
+                self.save_at = Some(Instant::now() + Duration::from_secs(3));
+                return Err(e);
+            }
+        }
+        self.save_at = None;
+        Ok(())
+    }
+    fn keys(&self, settings: &Settings, test: bool) -> Result<()> {
+        if self.diagnostic {
+            return Ok(());
+        }
+        let mut cfg = settings.clone();
+        if let Some(live) = &self.live {
+            cfg.source.clone_from(&live.source);
+        }
+        bind(&cfg, self.selected, self.editing, test)
+    }
+    fn refresh_target(&mut self) {
+        if self.live.is_none() {
+            self.selected = win::sources()
+                .iter()
+                .find(|x| x.id == self.settings.source)
+                .map_or(WindowHandle(0), Source::window_handle);
+        }
+        let _ = self.keys(&self.settings, false);
+    }
+    fn change(&mut self, mut cfg: Settings, folder: bool) -> Result<()> {
+        if folder {
+            ensure!(
+                std::path::Path::new(&cfg.dir).is_absolute()
+                    && std::path::Path::new(&cfg.dir).is_dir(),
+                "Папка недоступна"
+            );
+        } else {
+            cfg.dir.clone_from(&self.settings.dir);
+        }
+        cfg.other.remove("approvedAppPath");
+        let source_changed = cfg.source != self.settings.source;
+        ensure!(
+            !source_changed || self.pending.is_none(),
+            "Дождитесь начала захвата перед сменой источника"
+        );
+        let keys_changed = cfg.keys != self.settings.keys;
+        let mut path = self.auto_path.clone();
+        let mut seen = self.auto_seen;
+        if source_changed {
+            cfg.auto = false;
+            if self.settings.source.starts_with("m:")
+                && cfg.source.starts_with("w:")
+                && cfg.audio == "system"
+            {
+                cfg.audio = "game".into();
+            }
+        }
+        if keys_changed {
+            self.editing = false;
+            self.keys(&cfg, true)?;
+        }
+        if cfg.auto && !self.settings.auto {
+            let src = win::sources()
+                .into_iter()
+                .find(|s| s.id == cfg.source && !s.monitor && !s.path.is_empty())
+                .context("Для автозаписи нужно выбрать окно игры с доступным путём")?;
+            path = src.path;
+            seen = src.pid;
+            cfg.auto_exe = src.exe;
+        } else if !cfg.auto {
+            path.clear();
+            seen = 0;
+            cfg.auto_exe.clear();
+        }
+        let rebind = source_changed || cfg.global != self.settings.global || keys_changed;
+        let share_changed = cfg.share_overlay != self.settings.share_overlay;
+        let notice_changed = cfg.notifications != self.settings.notifications;
+        let prev = std::mem::replace(&mut self.settings, cfg);
+        let old_path = std::mem::replace(&mut self.auto_path, path);
+        if rebind && self.live.is_none() && source_changed {
+            self.selected = win::sources()
+                .iter()
+                .find(|s| s.id == self.settings.source)
+                .map_or(WindowHandle(0), Source::window_handle);
+        }
+        let result = (|| -> Result<()> {
+            if rebind {
+                self.keys(&self.settings, false)?;
+            }
+            if folder || rebind || self.settings.auto != prev.auto {
+                self.persist()?;
+            } else {
+                self.save_at = Some(Instant::now() + Duration::from_millis(220));
+            }
+            Ok(())
+        })();
+        if let Err(e) = result {
+            self.settings = prev;
+            self.auto_path = old_path;
+            self.refresh_target();
+            return Err(e);
+        }
+        self.auto_seen = seen;
+        if notice_changed {
+            if self.settings.notifications {
+                self.say("Уведомления включены");
+            } else {
+                win::hide_notice();
+            }
+        }
+        if share_changed {
+            self.invalidate_filter();
+        }
+        Ok(())
+    }
+    fn invalidate_filter(&mut self) {
+        self.status.overlay_filter = 0;
+        self.filter = 0;
+        let _ = win::request_overlay_filter(&[]);
+        self.sharing = false;
+        let _ = win::desktop::share_notice(false);
+        self.dirty = true;
+    }
+    fn sync_filter(&mut self) {
+        let monitor = self.live.as_ref().is_some_and(|s| s.source.starts_with("m:"));
+        let wanted = self.settings.share_overlay && self.pending.is_none();
+        if monitor && wanted && self.filter == 0 {
+            let mut group = win::desktop::capture_windows();
+            if let Some(ui) = &self.ui {
+                group.extend_from_slice(&ui.windows);
+            }
+            self.filter = win::request_overlay_filter(&group);
+            if self.filter == 0 {
+                self.filter = -1;
+            }
+        }
+        let allow =
+            wanted && (!monitor || (self.filter > 0 && self.status.overlay_filter == self.filter));
+        if allow != self.sharing {
+            self.sharing = allow && win::desktop::share_notice(true);
+            if !self.sharing {
+                let _ = win::desktop::share_notice(false);
+            }
+            self.dirty = true;
+        }
+    }
+    fn open(&mut self, overlay: bool) -> Result<()> {
+        if self.quitting {
+            return Ok(());
+        }
+        if let Some(ui) = &mut self.ui {
+            if ui.closing.is_some() {
+                self.reopen = Some(overlay);
+                return Ok(());
+            }
+            win::desktop::allow_foreground(ui.process.id());
+            ui.overlay = overlay;
+            return ui.send(Event::Show(overlay));
+        }
+        let mut cmd = Command::new(std::env::current_exe()?);
+        cmd.arg("--frontend").stderr(std::process::Stdio::null());
+        let (process, pipe) = Link::spawn(&mut cmd)?;
+        let pid = process.id();
+        win::video::set_ui_process(pid);
+        self.invalidate_filter();
+        if !self.diagnostic {
+            win::desktop::allow_foreground(pid);
+        }
+        self.ui = Some(Frontend {
+            process,
+            pipe,
+            windows: Vec::new(),
+            generation: 0,
+            rev: 0,
+            overlay,
+            closing: None,
+            sent: Instant::now(),
+            ready: false,
+            actual_overlay: false,
+            started: Instant::now(),
+        });
+        log(&format!("UI start pid={pid} overlay={overlay}"));
+        let state = self.snapshot();
+        if let Some(ui) = &self.ui {
+            ui.send(Event::Hello { overlay, state, test: self.diagnostic.then(data_dir) })?;
+        }
+        Ok(())
+    }
+    fn hide(&mut self) {
+        if let Some(ui) = self.ui.as_mut() {
+            ui.close();
+        }
+    }
+    fn released(&mut self) {
+        let Some(mut old) = self.ui.take() else {
+            return;
+        };
+        let pid = old.process.id();
+        let exit = old.process.try_wait().ok().flatten();
+        let graceful = old.closing.is_some() && exit.is_some_and(|code| code.success());
+        drop(old);
+        win::video::set_ui_process(0);
+        win::desktop::set_ui_overlay(WindowHandle(0));
+        self.invalidate_filter();
+        self.editing = false;
+        let _ = self.keys(&self.settings, false);
+        if self.save_at.is_some()
+            && let Err(e) = self.persist()
+        {
+            self.say(e.to_string());
+        }
+        log(&format!(
+            "UI exit pid={pid} closed={graceful} code={exit:?} capture={}",
+            self.status.active
+        ));
+        if !graceful && !self.quitting {
+            self.say("Интерфейс закрылся. Откройте его снова через трей.");
+        }
+        if self.pending.is_some()
+            && !self.quitting
+            && let Err(e) = self.start_pending()
+        {
+            self.say(e.to_string());
+        }
+        if let Some(overlay) = self.reopen.take()
+            && let Err(e) = self.open(overlay)
+        {
+            self.say(e.to_string());
+        }
+    }
+    fn action(&mut self, index: i32, ts: i64) -> Result<()> {
+        match index {
+            4 if self.ui.as_ref().is_some_and(|ui| ui.overlay && ui.closing.is_none()) => {
+                self.hide()
+            }
+            4 | 16 => self.open(true)?,
+            6 => self.open(false)?,
+            9 => {
+                if self.ui.is_some() {
+                    self.reopen = Some(false);
+                    self.hide();
+                } else {
+                    self.open(false)?;
+                }
+            }
+            7 => self.quitting = true,
+            10..=14 => {
+                let key = self.settings.keys.get((index - 10) as usize).map_or("", String::as_str);
+                self.say(format!("Сочетание {key} занято. Измените его в разделе «Клавиши»"));
+            }
+            _ => {
+                if let Ok(i) = usize::try_from(index)
+                    && let Some(Some(void_ui::UiCommand::Capture(cap))) =
+                        super::TRAY_COMMANDS.get(i)
+                {
+                    self.capture(*cap, ts)?;
+                }
+            }
+        }
+        Ok(())
+    }
+    fn capture(&mut self, cmd: CaptureCommand, at: i64) -> Result<()> {
+        if let Some(session) = &self.session {
+            ensure!(session.send(cmd, at), "Не удалось отправить команду захвата");
+            return Ok(());
+        }
+        ensure!(
+            matches!(cmd, CaptureCommand::Replay | CaptureCommand::Record),
+            "Сначала включите запись или повтор"
+        );
+        ensure!(self.pending.is_none(), "Захват уже запускается");
+        if self.settings.source.starts_with("m:") && self.ui.is_some() {
+            // The producer must see the renderer's explicit exclusion acknowledgement
+            // before a monitor frame can enter the encoder, even on tray hotkeys.
+            self.epoch = self.epoch.wrapping_add(1);
+            self.invalidate_filter();
+            ensure!(win::desktop::share_notice(false), "Не удалось исключить уведомления");
+            if let Some(ui) = &self.ui {
+                ui.send(Event::Protect(self.epoch))?;
+            }
+            self.pending = Some(Pending { cmd, at, since: Instant::now() });
+            return Ok(());
+        }
+        self.begin(cmd, at)
+    }
+    fn start_pending(&mut self) -> Result<()> {
+        if let Some(pending) = self.pending.take() {
+            self.begin(pending.cmd, pending.at)?;
+        }
+        Ok(())
+    }
+    fn begin(&mut self, cmd: CaptureCommand, _at: i64) -> Result<()> {
+        let sources = win::sources();
+        let target = sources
+            .iter()
+            .find(|x| x.id == self.settings.source)
+            .context("Выберите доступное окно игры")?
+            .clone();
+        self.settings.validate(&target, |pid| sources.iter().any(|x| x.pid == pid))?;
+        fs::create_dir_all(&self.settings.dir).context("Не удалось открыть папку записей")?;
+        if target.monitor {
+            self.invalidate_filter();
+            ensure!(win::desktop::share_notice(false), "Не удалось защитить уведомления");
+        }
+        self.selected = target.window_handle();
+        self.live = Some(self.settings.clone());
+        let _ = self.keys(&self.settings, false);
+        self.status = Status {
+            active: true,
+            replay: cmd == CaptureCommand::Replay,
+            recording: cmd == CaptureCommand::Record,
+            ..Status::default()
+        };
+        self.session = Some(Session::start(
+            self.settings.clone(),
+            target,
+            cmd,
+            self.tx.clone().context("Канал экспорта закрыт")?,
+            self.budget.clone(),
+        ));
+        self.dirty = true;
+        Ok(())
+    }
+    fn poll_engine(&mut self) {
+        while let Some(session) = &self.session {
+            let item = match session.rx.try_recv() {
+                Ok(item) => item,
+                Err(TryRecvError::Disconnected) => Update::Done,
+                Err(TryRecvError::Empty) => break,
+            };
+            match item {
+                Update::State(status) => self.status = status,
+                Update::Info(line) => self.say(line),
+                Update::Log(line) => log(&line),
+                Update::Done => {
+                    self.session = None;
+                    self.live = None;
+                    self.status = Status::default();
+                    self.invalidate_filter();
+                    self.refresh_target();
+                    self.dirty = true;
+                    self.library = self.library.wrapping_add(1);
+                }
+            }
+        }
+        while let Ok(result) = self.results.try_recv() {
+            let line = match result {
+                Ok(line) => {
+                    if line == "Восстановление завершено" {
+                        self.exporting = false;
+                    }
+                    line
+                }
+                Err(e) => format!("Ошибка сохранения · {e}"),
+            };
+            log(&line);
+            self.say(line);
+            self.library = self.library.wrapping_add(1);
+        }
+        let mode = i32::from(self.status.replay)
+            + 2 * i32::from(self.status.recording)
+            + 4 * i32::from(self.status.paused);
+        win::set_tray_mode(mode);
+        if self.save_at.is_some_and(|at| Instant::now() >= at)
+            && let Err(e) = self.persist()
+        {
+            self.say(format!("Настройки не сохранены · {e}"));
+        }
+        if self.pending.as_ref().is_some_and(|p| p.since.elapsed() > Duration::from_secs(5)) {
+            self.pending = None;
+            self.say("Не удалось подтвердить защиту окон VOID. Захват не начат.");
+        }
+    }
+    fn auto_record(&mut self) {
+        if !self.settings.auto
+            || self.auto_path.is_empty()
+            || self.session.is_some()
+            || self.pending.is_some()
+            || self.diagnostic
+        {
+            self.windows = None;
+            return;
+        }
+        let input = self.windows.get_or_insert_with(|| Scan::new(|()| win::sources()));
+        if self.scan.elapsed() > Duration::from_secs(2) {
+            self.scan = Instant::now();
+            input.request(());
+        }
+        if let Some(list) = input.result() {
+            let mut matching =
+                list.iter().filter(|s| !s.monitor && s.path.eq_ignore_ascii_case(&self.auto_path));
+            if let Some(found) = matching.next() {
+                if found.pid != self.auto_seen {
+                    self.auto_seen = found.pid;
+                    if matching.next().is_some() {
+                        self.say("У игры несколько окон. Выберите нужное и начните запись вручную");
+                    } else {
+                        self.settings.source.clone_from(&found.id);
+                        self.selected = found.window_handle();
+                        self.dirty = true;
+                        if let Err(e) = self.capture(CaptureCommand::Record, win::now()) {
+                            self.say(e.to_string());
+                        }
+                    }
+                }
+            } else if self.auto_seen != 0 && !win::alive(ProcessId(self.auto_seen)) {
+                self.auto_seen = 0;
+            }
+        }
+    }
+    fn request(&mut self, msg: Request) -> Result<()> {
+        self.dirty = true;
+        match msg {
+            Request::Settings(rev, settings, folder) => {
+                if let Some(ui) = &mut self.ui {
+                    ui.rev = rev;
+                }
+                self.change(*settings, folder)?;
+            }
+            Request::Editing(editing) => {
+                self.editing = editing;
+                self.keys(&self.settings, false)?;
+            }
+            Request::Capture(cmd, ts) => self.capture(cmd, ts)?,
+            Request::Protected(epoch) if epoch == self.epoch => self.start_pending()?,
+            Request::Protected(_) => {}
+            Request::Windows { generation, handles, overlay } => {
+                ensure!(
+                    handles.len() <= 20
+                        && !handles.contains(&0)
+                        && (overlay == 0 || handles.contains(&overlay)),
+                    "Неверный список окон VOID"
+                );
+                if let Some(ui) = &mut self.ui {
+                    ui.generation = generation;
+                    ui.windows = handles.into_iter().map(WindowHandle).collect();
+                    ui.ready = true;
+                    ui.actual_overlay = overlay != 0;
+                    win::desktop::set_ui_overlay(WindowHandle(overlay));
+                }
+                self.invalidate_filter();
+            }
+            Request::Message(text) => self.say(text),
+            Request::Trim(path, start, end) => {
+                let tx = self.tx.clone().context("Канал экспорта закрыт")?;
+                std::thread::Builder::new().name("void-export".into()).spawn(move || {
+                    let _ = tx.send(files::remux(&path, Some((start, end))));
+                })?;
+                self.say("Сохраняю копию");
+            }
+            Request::Recover => {
+                ensure!(
+                    self.session.is_none() && !self.exporting,
+                    "Остановите запись и дождитесь завершения экспорта"
+                );
+                let dir = self.settings.dir.clone();
+                let tx = self.tx.clone().context("Канал экспорта закрыт")?;
+                std::thread::Builder::new().name("void-recover".into()).spawn(move || {
+                    for path in files::gallery(std::path::Path::new(&dir)).1 {
+                        let _ = tx.send(files::remux(&path, None));
+                    }
+                    let _ = tx.send(Ok("Восстановление завершено".to_owned()));
+                })?;
+                self.exporting = true;
+            }
+            Request::Checked(overlay, hidden) => {
+                if self.diagnostic {
+                    self.checked = Some((overlay, hidden));
+                }
+            }
+            Request::Closing => {
+                if let Some(ui) = &mut self.ui {
+                    ui.closing.get_or_insert_with(Instant::now);
+                }
+            }
+            Request::Quit => {
+                self.quitting = true;
+            }
+        }
+        Ok(())
+    }
+    fn poll_ui(&mut self) {
+        let mut eof = false;
+        for _ in 0..128 {
+            let Some(ui) = self.ui.as_ref() else {
+                return;
+            };
+            match ui.pipe.rx.try_recv() {
+                Ok(request) => {
+                    if let Err(err) = self.request(request) {
+                        log(&format!("VOID · {err}"));
+                        self.say(err.to_string());
+                    }
+                }
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    eof = true;
+                    break;
+                }
+            }
+        }
+        let Some(ui) = &mut self.ui else {
+            return;
+        };
+        let exited = matches!(ui.process.try_wait(), Ok(Some(_)));
+        if !ui.ready && ui.started.elapsed() > Duration::from_secs(12) && ui.closing.is_none() {
+            ui.close();
+            log("Истекло время запуска панели VOID");
+        }
+        if (exited && eof) || ui.closing.is_some_and(|at| at.elapsed() > Duration::from_secs(3)) {
+            self.released();
+        } else if eof && ui.closing.is_none() {
+            ui.close();
+        }
+    }
+    fn publish(&mut self) {
+        let Some(ui) = &self.ui else {
+            return;
+        };
+        if ui.closing.is_some() || !ui.ready || ui.pipe.tx.len() > 2 {
+            return;
+        }
+        if (self.dirty || (self.status.active && ui.sent.elapsed() >= Duration::from_millis(115)))
+            && ui.send(Event::State(self.snapshot())).is_ok()
+        {
+            self.dirty = false;
+            if let Some(ui) = &mut self.ui {
+                ui.sent = Instant::now();
+            }
+        }
+    }
+    fn tick(&mut self) {
+        self.poll_ui();
+        self.poll_engine();
+        self.auto_record();
+        while let Some((index, at)) = win::poll_action() {
+            if let Err(e) = self.action(index, at) {
+                log(&e.to_string());
+                self.say(e.to_string());
+            }
+        }
+        self.sync_filter();
+        self.publish();
+    }
+    fn shutdown(&mut self) {
+        self.quitting = true;
+        self.reopen = None;
+        self.pending = None;
+        self.hide();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while self.ui.is_some() && Instant::now() < deadline {
+            let _ = win::desktop::pump_background(20);
+            self.poll_ui();
+        }
+        self.released();
+        if self.save_at.is_some()
+            && let Err(err) = self.persist()
+        {
+            log(&err.to_string());
+        }
+        if let Some(mut session) = self.session.take() {
+            session.stop();
+        }
+        self.tx = None;
+        while let Ok(res) = self.results.recv_timeout(Duration::from_secs(60)) {
+            match res {
+                Ok(text) => log(&text),
+                Err(e) => log(&format!("Ошибка экспорта · {e}")),
+            }
+        }
+    }
+}
+
+pub(super) fn run(args: &[String]) -> Result<()> {
+    let kind = args.get(1).map(String::as_str);
+    let diagnostic = kind == Some("--check-host");
+    let tray = kind == Some("--tray");
+    let overlay = kind == Some("--overlay");
+    let _guard = if diagnostic {
+        let path = PathBuf::from(args.get(2).context("Укажите папку теста")?)
+            .canonicalize()?
+            .join(".void-host-test");
+        fs::create_dir(&path)?;
+        let _ = TEST_DATA.set(path);
+        None
+    } else {
+        let guard = if tray {
+            SingleInstanceGuard::acquire_silent()
+        } else {
+            SingleInstanceGuard::acquire(overlay)
+        };
+        if guard.is_none() {
+            return Ok(());
+        }
+        guard
+    };
+    #[cfg(windows)]
+    let _runtime = win::video::recorder_runtime()?;
+    let desktop = DesktopGuard::background(diagnostic)?;
+    let mut host = Host::new(desktop, diagnostic);
+    log(&format!(
+        "VOID {} · фоновый процесс pid={}",
+        env!("CARGO_PKG_VERSION"),
+        std::process::id()
+    ));
+    if let Err(err) = host.keys(&host.settings, false) {
+        host.say(err.to_string());
+    }
+    let result = (|| -> Result<()> {
+        if diagnostic {
+            return check::run(&mut host, args);
+        }
+        if !tray || !host.desktop.ensure_tray() {
+            host.open(overlay)?;
+        }
+        while !host.quitting {
+            host.tick();
+            let timeout = if host.ui.is_some() {
+                20
+            } else if host.session.is_some() {
+                65
+            } else {
+                500
+            };
+            if !host.quitting && !win::desktop::pump_background(timeout) {
+                break;
+            }
+        }
+        Ok(())
+    })();
+    host.shutdown();
+    log("VOID · фоновый процесс завершён");
+    result
+}

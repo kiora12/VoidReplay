@@ -111,7 +111,7 @@ impl TryFrom<i32> for TrackId {
 }
 
 #[non_exhaustive]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum CaptureCommand {
     Replay,
     Clip,

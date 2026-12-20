@@ -28,7 +28,8 @@ pub fn application(monitor: WindowHandle) -> Option<String> {
     use windows::core::{Owned, PWSTR};
     // SAFETY: returns a borrowed window handle, which may be null.
     let mut hwnd = unsafe { GetForegroundWindow() };
-    // If VOID is in the foreground, walk past its overlay, glass and other
+    // Walk past both the recorder (including its toast) and the dedicated
+    // child UI (including its overlay, glass and panel), as well as other
     // non-activating tool windows. Bound traversal in case the z-order changes.
     for i in 0..64 {
         if hwnd.0.is_null() {
@@ -40,7 +41,7 @@ pub fn application(monitor: WindowHandle) -> Option<String> {
         if pid == 0 {
             return None;
         }
-        if pid != std::process::id() {
+        if pid != std::process::id() && !crate::video::is_ui_process(pid) {
             // SAFETY: all window queries take a borrowed HWND and return by value.
             let visible = unsafe { IsWindowVisible(hwnd) }.as_bool();
             // SAFETY: stale HWND is handled by USER32.

@@ -1,8 +1,5 @@
-// Module: void-replay::ui
-// Purpose: Native eframe/wgpu desktop host bridging void-ui commands to void-engine Session, void-platform-win Win32 services, and background workers.
-// Key items: Scan, VoidApp, extract_window_handle, launch.
-// Notes: Runs background threads for window/mic/gallery/disk polling and local media playback, keeps logic() ticking when hidden in tray, manages live WDA_EXCLUDEFROMCAPTURE toggling via settings.share_overlay, and drains exports cleanly on shutdown.
-
+//! Disposable eframe renderer. Normal captures, hotkeys, notifications and
+//! exports live in host. Local capture is only used by the standalone diagnostics.
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -15,18 +12,21 @@ use anyhow::{Context, Result, ensure};
 use crossbeam_channel::{Receiver, Sender, bounded};
 use egui::{ViewportCommand, WindowLevel};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use serde_json::json;
 use void_core::{
-    Budget, CaptureCommand, ClipInfo, MicDevice, ProcessId, Settings, Source, WindowHandle,
-    validate_keys,
+    Budget, CaptureCommand, ClipInfo, MicDevice, Settings, Source, WindowHandle, validate_keys,
 };
 use void_engine::{Session, Status, Update};
-use void_platform_win::{self as win, DesktopGuard, SingleInstanceGuard};
+use void_platform_win::{self as win, DesktopGuard};
 use void_storage::{self as files, StorageError};
 use void_ui::{UiCommand, UiState, VoidUi};
 
 use crate::{TEST_DATA, data_dir, default_output_dir, log};
 mod diagnostic;
+mod host;
+mod remote;
+mod transport;
+use host::Request;
+use remote::Client;
 mod player;
 mod player_check;
 mod thumbnails;
@@ -165,9 +165,6 @@ struct VoidApp {
     tx: Option<Sender<Result<String, StorageError>>>,
     results: Receiver<Result<String, StorageError>>,
     budget: Budget,
-    auto_seen: u32,
-    auto_path: String,
-    scan: Instant,
     exporting: bool,
     panel: WindowHandle,
     overlay_window: WindowHandle,
@@ -180,7 +177,6 @@ struct VoidApp {
     pending_activation: bool,
     pending_open: Option<bool>,
     notification_target: (WindowHandle, bool),
-    save_after: Option<Instant>,
     diagnostic: Option<diagnostic::Check>,
     player_check: Option<player_check::Check>,
     overlay: bool,
@@ -194,42 +190,26 @@ struct VoidApp {
     render_state: Option<Arc<eframe::egui_wgpu::RenderState>>,
     free: Option<u64>,
     last_free: Instant,
-    _single_guard: Option<SingleInstanceGuard>,
+    remote: Option<Client>,
     desktop_guard: Option<DesktopGuard>,
 }
 
 impl VoidApp {
     fn new(
-        single_guard: Option<SingleInstanceGuard>,
+        bootstrap: Option<(Client, Box<host::Snapshot>, bool)>,
         desktop_guard: Option<DesktopGuard>,
         panel: WindowHandle,
         start: Option<bool>,
     ) -> Self {
         let (to_host, from_overlay) = bounded(64);
-        let diagnostic = TEST_DATA.get().map(|_| diagnostic::Check::new());
-        let mut settings: Settings = fs::read(config_path())
-            .ok()
-            .and_then(|s| {
-                Settings::from_profile(&s)
-                    .map(|(prefs, _)| prefs)
-                    .map_err(|err| log(&format!("Профиль не прочитан · {err}")))
-                    .ok()
-            })
-            .unwrap_or_else(|| Settings::with_default_dir(default_output_dir()));
-        if settings.dir.is_empty() {
-            settings.dir = default_output_dir();
-        }
-        if diagnostic.is_some() {
-            settings =
-                Settings::with_default_dir(data_dir().join("clips").to_string_lossy().into_owned());
-        }
-        settings.source.clear();
-        settings.chat = 0;
-        let auto_path = settings
-            .other
-            .remove("approvedAppPath")
-            .and_then(|x| x.as_str().map(String::from))
-            .unwrap_or_default();
+        let diagnostic =
+            (bootstrap.is_none() && TEST_DATA.get().is_some()).then(diagnostic::Check::new);
+        let (remote, state) =
+            bootstrap.map_or((None, None), |(client, state, _)| (Some(client), Some(state)));
+        let settings = state.as_ref().map_or_else(
+            || Settings::with_default_dir(data_dir().join("clips").to_string_lossy().into_owned()),
+            |snap| snap.settings.clone(),
+        );
         let (tx, results) = bounded(128);
         let mut app = Self {
             ui: VoidUi::new(),
@@ -250,9 +230,6 @@ impl VoidApp {
             tx: Some(tx),
             results,
             budget: Budget::default(),
-            auto_seen: 0,
-            auto_path,
-            scan: past_instant(3),
             exporting: false,
             panel,
             overlay_window: WindowHandle(0),
@@ -265,7 +242,6 @@ impl VoidApp {
             pending_activation: false,
             pending_open: start,
             notification_target: (WindowHandle(0), false),
-            save_after: None,
             diagnostic,
             player_check: None,
             overlay: false,
@@ -285,10 +261,15 @@ impl VoidApp {
             render_state: None,
             free: None,
             last_free: Instant::now(),
-            _single_guard: single_guard,
+            remote,
             desktop_guard,
         };
-        if app.diagnostic.is_none() {
+        if let Some(state) = state {
+            win::desktop::protect_new_glass(true);
+            app.load_snapshot(*state);
+            if !app.settings.source.is_empty() || app.live.is_some() {
+                app.sources = win::sources();
+            }
             app.refresh();
         }
         win::set_hide_from_capture(true);
@@ -309,17 +290,14 @@ impl VoidApp {
     fn playback(&self) -> Option<void_ui::Playback> {
         self.player.lock().ok()?.playback.clone()
     }
-    fn persist(&self) -> Result<()> {
-        if TEST_DATA.get().is_some() {
-            return Ok(());
-        }
-        let mut config = self.settings.clone();
-        config.other.insert("approvedAppPath".into(), json!(&self.auto_path));
-        save_settings(&config)
-    }
-
     fn say(&mut self, text: impl Into<String>) {
         let line = text.into();
+        if let Some(client) = &self.remote {
+            if client.send(Request::Message(line.clone())).is_err() {
+                self.message = line;
+            }
+            return;
+        }
         win::notice_target(self.notification_target.0, self.notification_target.1);
         if self.settings.notifications && win::show_notice(&line) {
             self.message.clear();
@@ -364,6 +342,10 @@ impl VoidApp {
     }
 
     fn start_capture(&mut self, cmd: CaptureCommand, timestamp_us: i64) -> Result<()> {
+        if let Some(client) = &self.remote {
+            return client.send(Request::Capture(cmd, timestamp_us));
+        }
+        ensure!(TEST_DATA.get().is_some(), "Нет связи с фоновым процессом");
         if let Some(session) = self.session.as_ref() {
             ensure!(session.send(cmd, timestamp_us), "Не удалось отправить команду захвата");
             return Ok(());
@@ -402,82 +384,19 @@ impl VoidApp {
         Ok(())
     }
 
-    fn change_settings(&mut self, mut cfg: Settings) -> Result<()> {
-        if cfg.source != self.settings.source {
-            cfg.auto = false;
-            if self.settings.source.starts_with("m:")
-                && cfg.source.starts_with("w:")
-                && cfg.audio == "system"
-            {
-                cfg.audio = "game".into();
-            }
+    fn change_settings(&mut self, cfg: Settings) -> Result<()> {
+        if self.remote.is_some() {
+            return self.update_remote(cfg, false);
         }
-        let previous_path = self.auto_path.clone();
-        let previous_seen = self.auto_seen;
-        cfg.dir.clone_from(&self.settings.dir);
-        cfg.other.remove("approvedAppPath");
-        if cfg.keys != self.settings.keys {
-            bind(&cfg, self.game_handle(), false, true)?;
-        }
-        if cfg.auto && (!self.settings.auto || self.settings.source != cfg.source) {
-            let item = self
-                .sources
-                .iter()
-                .find(|s| s.id == cfg.source && !s.monitor && !s.path.is_empty())
-                .context("Для автозаписи нужно выбрать окно игры с доступным путём")?;
-            self.auto_path.clone_from(&item.path);
-            self.auto_seen = item.pid;
-            cfg.auto_exe.clone_from(&item.exe);
-        } else if !cfg.auto {
-            self.auto_path.clear();
-            self.auto_seen = 0;
-            cfg.auto_exe.clear();
-        }
-        if self.settings.share_overlay && !cfg.share_overlay {
-            self.apply_sharing(false)?;
-        }
-        if self.settings.notifications != cfg.notifications {
-            if cfg.notifications {
-                win::notice_target(WindowHandle(0), false);
-                let _ = win::show_notice("Уведомления включены");
-            } else {
-                win::hide_notice();
-            }
-        }
-        let update_keys = cfg.keys != self.settings.keys
-            || cfg.global != self.settings.global
-            || cfg.source != self.settings.source;
-        if cfg.keys != self.settings.keys {
-            self.editing = false;
-        }
-        let previous = std::mem::replace(&mut self.settings, cfg);
-        let result = (|| -> Result<()> {
-            if update_keys {
-                self.shortcuts(false)?;
-            }
-            if self.overlay && !update_keys {
-                self.save_after = Some(Instant::now() + Duration::from_millis(220));
-            } else {
-                self.persist()?;
-                self.save_after = None;
-            }
-            Ok(())
-        })();
-        if let Err(err) = result {
-            self.settings = previous;
-            self.auto_path = previous_path;
-            self.auto_seen = previous_seen;
-            if update_keys {
-                let _ = self.shortcuts(false);
-            }
-            return Err(err);
-        }
+        self.settings = cfg;
         self.sync_sharing()
     }
     fn reset_filter(&mut self) {
         self.status.overlay_filter = 0;
         self.filter_windows.clear();
-        self.filter_request = win::request_overlay_filter(&[]);
+        if self.remote.is_none() {
+            self.filter_request = win::request_overlay_filter(&[]);
+        }
     }
     fn apply_sharing(&mut self, allow: bool) -> Result<()> {
         self.sharing_active = false;
@@ -510,6 +429,9 @@ impl VoidApp {
         group.push(self.panel);
         if self.overlay && self.overlay_window.0 != 0 {
             group.push(self.overlay_window);
+        }
+        if self.remote.is_some() {
+            return self.sync_remote(group);
         }
         let changed = self.filter_windows != group;
         if self.monitor_session
@@ -566,6 +488,9 @@ impl VoidApp {
     }
     fn set_visible(&mut self, ctx: &egui::Context, visible: bool, overlay: bool) {
         if self.editing {
+            if let Some(client) = &self.remote {
+                let _ = client.send(Request::Editing(false));
+            }
             self.editing = false;
             let _ = self.shortcuts(false);
         }
@@ -613,6 +538,9 @@ impl VoidApp {
                 self.say("Не удалось подготовить окно оверлея на выбранном мониторе.");
                 return;
             }
+            if self.remote.is_some() {
+                win::desktop::block_panel_show(true);
+            }
             self.overlay = true;
             self.visible = true;
             self.pending_activation = true;
@@ -632,6 +560,9 @@ impl VoidApp {
             ctx.request_repaint();
             self.refresh();
         } else if visible {
+            if self.remote.is_some() {
+                win::desktop::block_panel_show(false);
+            }
             self.visible = true;
             self.message.clear();
             ctx.send_viewport_cmd(ViewportCommand::Visible(true));
@@ -643,6 +574,10 @@ impl VoidApp {
         } else {
             if let Ok(mut thumbs) = self.thumbs.lock() {
                 thumbs.clear();
+            }
+            if self.remote.is_some() {
+                self.end_renderer(ctx);
+                return;
             }
             let fallback = TEST_DATA.get().is_none()
                 && !self.desktop_guard.as_ref().is_some_and(DesktopGuard::ensure_tray);
@@ -662,10 +597,12 @@ impl VoidApp {
         if self.settings.dir == text {
             return Ok(());
         }
-        let previous = std::mem::replace(&mut self.settings.dir, text.to_owned());
-        if let Err(err) = self.persist() {
-            self.settings.dir = previous;
-            return Err(err);
+        let mut cfg = self.settings.clone();
+        cfg.dir = text.to_owned();
+        if self.remote.is_some() {
+            self.update_remote(cfg, true)?;
+        } else {
+            self.settings = cfg;
         }
         self.clips = Arc::default();
         self.partials.clear();
@@ -684,6 +621,20 @@ impl VoidApp {
         Ok(())
     }
     fn handle_command(&mut self, ctx: &egui::Context, cmd: UiCommand, ts: i64) -> Result<()> {
+        if let Some(client) = &self.remote {
+            match &cmd {
+                UiCommand::TestNotice => {
+                    return client.send(Request::Message("Уведомления включены".into()));
+                }
+                UiCommand::TrimClip { path, start, end } => {
+                    return client.send(Request::Trim(path.clone(), *start, *end));
+                }
+                UiCommand::RecoverPartials => return client.send(Request::Recover),
+                UiCommand::SetEditingHotkeys(editing) => client.send(Request::Editing(*editing))?,
+                UiCommand::Quit => client.send(Request::Quit)?,
+                _ => {}
+            }
+        }
         match cmd {
             UiCommand::TestNotice => {
                 ensure!(self.settings.notifications, "Сначала включите уведомления");
@@ -740,19 +691,35 @@ impl VoidApp {
                 if self.overlay {
                     self.set_visible(ctx, false, false);
                 }
-                let _ = Command::new("explorer.exe").arg(&self.settings.dir).spawn()?;
+                let _ = Command::new("explorer.exe")
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .arg(&self.settings.dir)
+                    .spawn()?;
             }
             UiCommand::PlayExternal(path) => {
                 if self.overlay {
                     self.set_visible(ctx, false, false);
                 }
-                let _ = Command::new("explorer.exe").arg(path).spawn()?;
+                let _ = Command::new("explorer.exe")
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .arg(path)
+                    .spawn()?;
             }
             UiCommand::ShowInFolder(path) => {
                 if self.overlay {
                     self.set_visible(ctx, false, false);
                 }
-                let _ = Command::new("explorer.exe").arg("/select,").arg(path).spawn()?;
+                let _ = Command::new("explorer.exe")
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .arg("/select,")
+                    .arg(path)
+                    .spawn()?;
             }
             UiCommand::TrimClip { path, start, end } => {
                 let tx = self.export_tx()?;
@@ -786,12 +753,28 @@ impl VoidApp {
         Ok(())
     }
 
-    fn poll_background(&mut self, ctx: &egui::Context) {
-        if self.save_after.is_some_and(|at| at <= Instant::now()) {
-            self.save_after = None;
-            if let Err(err) = self.persist() {
-                self.say(format!("Настройки не сохранены · {err}"));
+    fn drain_overlay(&mut self, ctx: &egui::Context) {
+        for _ in 0..64 {
+            let Ok((cmd, tab)) = self.from_overlay.try_recv() else { break };
+            if !self.overlay {
+                continue;
             }
+            if matches!(cmd, UiCommand::SetOverlay(false)) {
+                self.ui.tab = tab;
+            }
+            if let Err(err) = self.handle_command(ctx, cmd, win::now()) {
+                self.say(err.to_string());
+            }
+        }
+    }
+
+    fn poll_background(&mut self, ctx: &egui::Context) {
+        if let Err(e) = self.poll_remote(ctx) {
+            log(&format!("UI · {e}"));
+            self.end_renderer(ctx);
+        }
+        if self.quitting {
+            return;
         }
         if let Ok(mut thumbs) = self.thumbs.lock() {
             thumbs.poll(ctx);
@@ -807,24 +790,18 @@ impl VoidApp {
             });
         }
         self.poll_workers();
-        self.poll_session_and_auto();
+        if self.remote.is_none() {
+            self.poll_diagnostic_session();
+        }
+        if let Some(list) = self.windows.result() {
+            self.sources = list;
+            let _ = self.shortcuts(false);
+        }
         let mode = i32::from(self.status.replay)
             + 2 * i32::from(self.status.recording)
             + 4 * i32::from(self.status.paused);
         win::set_tray_mode(mode);
         self.poll_tray_actions(ctx);
-        for _ in 0..64 {
-            let Ok((cmd, tab)) = self.from_overlay.try_recv() else { break };
-            if !self.overlay {
-                continue;
-            }
-            if matches!(cmd, UiCommand::SetOverlay(false)) {
-                self.ui.tab = tab;
-            }
-            if let Err(err) = self.handle_command(ctx, cmd, win::now()) {
-                self.say(err.to_string());
-            }
-        }
         if let Err(err) = self.sync_sharing() {
             self.message = err.to_string();
         }
@@ -868,7 +845,7 @@ impl VoidApp {
         }
     }
 
-    fn poll_session_and_auto(&mut self) {
+    fn poll_diagnostic_session(&mut self) {
         let updates: Vec<Update> =
             self.session.as_ref().map_or_else(Vec::new, |s| s.rx.try_iter().collect());
         for update in updates {
@@ -885,46 +862,6 @@ impl VoidApp {
                     self.status = Status::default();
                     self.gallery();
                     let _ = self.shortcuts(false);
-                }
-            }
-        }
-        if self.scan.elapsed() > Duration::from_secs(2)
-            && self.settings.auto
-            && !self.auto_path.is_empty()
-            && self.session.is_none()
-        {
-            self.scan = Instant::now();
-            self.windows.request(());
-        }
-        if let Some(list) = self.windows.result() {
-            let old_game = self.game_handle();
-            self.sources = list;
-            if self.game_handle() != old_game {
-                let _ = self.shortcuts(false);
-            }
-            if self.settings.auto && !self.auto_path.is_empty() && self.session.is_none() {
-                let mut matching = self
-                    .sources
-                    .iter()
-                    .filter(|x| !x.monitor && x.path.eq_ignore_ascii_case(&self.auto_path));
-                if let Some(found) = matching.next() {
-                    if found.pid != self.auto_seen {
-                        self.auto_seen = found.pid;
-                        if matching.next().is_some() {
-                            self.say(
-                                "У игры несколько окон. Выберите нужное и начните запись вручную",
-                            );
-                        } else {
-                            self.settings.source.clone_from(&found.id);
-                            let _ = self.shortcuts(false);
-                            if let Err(err) = self.start_capture(CaptureCommand::Record, win::now())
-                            {
-                                self.say(err.to_string());
-                            }
-                        }
-                    }
-                } else if self.auto_seen != 0 && !win::alive(ProcessId(self.auto_seen)) {
-                    self.auto_seen = 0;
                 }
             }
         }
@@ -994,10 +931,8 @@ impl VoidApp {
     }
     fn shutdown(&mut self) {
         self.player = Arc::default();
-        if self.save_after.take().is_some()
-            && let Err(err) = self.persist()
-        {
-            log(&format!("Настройки не сохранены · {err}"));
+        if let Some(client) = self.remote.take() {
+            client.finish();
         }
         if let Some(mut session) = self.session.take() {
             session.stop();
@@ -1021,9 +956,32 @@ impl eframe::App for VoidApp {
         if self.quitting {
             return;
         }
-        if ctx.input(|i| i.viewport().close_requested()) {
-            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+        if self.remote.is_some()
+            && (self.overlay || self.pending_open == Some(true))
+            && !win::desktop::panel_hidden()
+        {
+            log("UI · unexpected visible panel during overlay");
+            win::desktop::block_panel_show(true);
+        }
+        self.drain_overlay(ctx);
+        if self.quitting {
+            return;
+        }
+        if ctx.input(|i| {
+            i.viewport().close_requested()
+                || (self.remote.is_some()
+                    && self.visible
+                    && !self.overlay
+                    && self.pending_open.is_none()
+                    && i.viewport().minimized == Some(true))
+        }) {
+            if self.remote.is_none() {
+                ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            }
             self.set_visible(ctx, false, false);
+            if self.quitting {
+                return;
+            }
         }
         if self.pending_activation && !self.overlay && self.visible {
             self.pending_activation = false;
@@ -1046,9 +1004,7 @@ impl eframe::App for VoidApp {
             check.tick(self, ctx);
             self.diagnostic = Some(check);
         }
-        let interval = if self.save_after.is_some() {
-            100
-        } else if TEST_DATA.get().is_some()
+        let interval = if TEST_DATA.get().is_some()
             || self.pending_open.is_some()
             || self.pending_activation
         {
@@ -1183,6 +1139,13 @@ pub(crate) fn launch() -> Result<()> {
         args.get(1).map(String::as_str),
         Some("--check-ui" | "--check-player" | "--bench-player")
     );
+    let bootstrap = if args.get(1).is_some_and(|s| s == "--frontend") {
+        Some(Client::connect()?)
+    } else if diagnostic {
+        None
+    } else {
+        return host::run(&args);
+    };
     if diagnostic {
         let dir = PathBuf::from(args.get(2).context("Нужна папка проверки")?)
             .canonicalize()?
@@ -1191,22 +1154,13 @@ pub(crate) fn launch() -> Result<()> {
         let _ = TEST_DATA.set(dir);
     }
     let player_check = player_check::Check::from_args(&args)?;
-    let start = match args.get(1).map(String::as_str) {
-        Some("--tray") => Some(false),
-        Some("--overlay") => Some(true),
-        _ => None,
-    };
-    let single_guard =
-        if diagnostic { None } else { SingleInstanceGuard::acquire(start == Some(true)) };
-    if cfg!(windows) && !diagnostic && single_guard.is_none() {
-        return Ok(());
-    }
+    let start = bootstrap.as_ref().filter(|(_, _, overlay)| *overlay).map(|_| true);
     let mut options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(if diagnostic {
                 "VOID · Проверка интерфейса"
             } else {
-                "VOID//REPLAY · 0.1.12"
+                concat!("VOID//REPLAY · ", env!("CARGO_PKG_VERSION"))
             })
             .with_active(!diagnostic && start.is_none())
             .with_inner_size([960.0, 690.0])
@@ -1234,7 +1188,13 @@ pub(crate) fn launch() -> Result<()> {
             let _ = EGUI_CTX.set(cc.egui_ctx.clone());
             void_ui::theme::windows_fonts(&cc.egui_ctx);
             let hwnd = extract_window_handle(cc);
-            let desktop_guard = if cfg!(windows) && hwnd.0 != 0 {
+            let desktop_guard = if bootstrap.is_some() {
+                let guard = DesktopGuard::frontend(hwnd, wake)?;
+                if start.is_some() {
+                    win::desktop::block_panel_show(true);
+                }
+                Some(guard)
+            } else if cfg!(windows) && hwnd.0 != 0 {
                 match DesktopGuard::init(hwnd, diagnostic, wake) {
                     Ok(guard) => Some(guard),
                     Err(err) => {
@@ -1245,7 +1205,7 @@ pub(crate) fn launch() -> Result<()> {
             } else {
                 None
             };
-            let mut app = VoidApp::new(single_guard, desktop_guard, hwnd, start);
+            let mut app = VoidApp::new(bootstrap, desktop_guard, hwnd, start);
             app.render_state = cc.wgpu_render_state.clone().map(Arc::new);
             app.player_check = player_check;
             void_ui::theme::apply_theme(&cc.egui_ctx, &app.settings.theme, &app.settings.accent);
