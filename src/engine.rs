@@ -113,6 +113,32 @@ struct Request {
     e: i64,
 }
 
+#[derive(Default)]
+struct ClipCooldown {
+    accepted_at: i64,
+    interval_us: i64,
+    logged: bool,
+}
+
+impl ClipCooldown {
+    fn start(t: i64, before: i64) -> Self {
+        Self {
+            accepted_at: t,
+            interval_us: before.clamp(1, 3) * US,
+            logged: false,
+        }
+    }
+
+    fn remaining_ms(&self, t: i64, video_end: i64) -> u64 {
+        // A queued hotkey keeps its original timestamp. Only video can
+        // advance the other clock: audio alone must never re-enable a clip.
+        let fresh = t.min(video_end).saturating_sub(self.accepted_at).max(0);
+        u64::try_from(self.interval_us - fresh)
+            .unwrap_or_default()
+            .div_ceil(1000)
+    }
+}
+
 fn trim_history(
     ids: &mut VecDeque<i64>,
     ring: &mut VecDeque<Packet>,
@@ -173,6 +199,8 @@ pub struct Status {
     pub overlay_filter: i32,
     pub active: bool,
     pub replay: bool,
+    #[serde(rename = "clipCooldownMs")]
+    pub clip_cooldown_ms: u64,
     pub recording: bool,
     pub paused: bool,
     pub seconds: f64,
@@ -266,6 +294,7 @@ struct Controller {
     ring: VecDeque<Packet>,
     ids: VecDeque<i64>,
     requests: VecDeque<Request>,
+    clip_cooldown: ClipCooldown,
     last: [i64; 5],
     writer: Option<Sender<Write>>,
     running_from: Option<i64>,
@@ -443,7 +472,7 @@ impl Controller {
     }
     fn sweep(&mut self) {
         let cutoff = if self.status.replay {
-            self.last[0] - (self.cfg.before.max(self.cfg.long) + 1) * US
+            self.last[0] - (self.cfg.before + 1) * US
         } else {
             i64::MAX
         };
@@ -469,12 +498,27 @@ impl Controller {
         self.status.elapsed = self.written as f64 / US as f64;
         self.status.memory = self.budget.used();
     }
-    fn mark(&mut self, t: i64, long: bool) {
+    fn publish_state(&mut self, t: i64) {
+        self.status.clip_cooldown_ms = self.clip_cooldown.remaining_ms(t, self.last[0]);
+        if self.updates.len() < 4 {
+            let _ = self.updates.try_send(Update::State(self.status.clone()));
+        }
+    }
+    fn clip(&mut self, t: i64) {
         if !self.status.replay {
             self.note("Сначала включите мгновенный повтор");
             return;
         }
-        let before = if long { self.cfg.long } else { self.cfg.before };
+        let wait_ms = self.clip_cooldown.remaining_ms(t, self.last[0]);
+        if wait_ms != 0 {
+            if !self.clip_cooldown.logged {
+                self.clip_cooldown.logged = true;
+                log(&format!(
+                    "Повторное нажатие пропущено · осталось {wait_ms} мс"
+                ));
+            }
+            return;
+        }
         let reserve = encoder_reserve(self.cfg.mbps);
         if self.budget.used() + reserve > LIMIT {
             // A burst can arrive between ticks. Reclaim unpinned GOPs before
@@ -485,7 +529,7 @@ impl Controller {
             self.note("Буфер ещё не готов или окно свёрнуто");
             return;
         }
-        let Some(r) = Request::mark(&self.ids, t, before * US) else {
+        let Some(r) = Request::mark(&self.ids, t, self.cfg.before * US) else {
             self.note("Буфер ещё не готов");
             return;
         };
@@ -500,7 +544,11 @@ impl Controller {
         // Never merge requests. Flush packets already in the encoders up to
         // this keystroke (including WASAPI's 100 ms holdback), and no further.
         self.requests.push_back(r);
-        self.export(false, now());
+        self.clip_cooldown = ClipCooldown::start(t, self.cfg.before);
+        self.note("Сохраняю клип…");
+        let current = now();
+        self.publish_state(current);
+        self.export(false, current);
     }
     fn export(&mut self, force: bool, t: i64) {
         while self
@@ -539,13 +587,14 @@ impl Controller {
                     self.export(true, t);
                     self.ids.clear();
                     self.ring.clear();
+                    self.clip_cooldown = ClipCooldown::default();
                     self.note("Повтор выключен")
                 } else {
                     self.replay_from = t;
                     self.note("Мгновенный повтор включён")
                 }
             }
-            "clip" | "long" => self.mark(t, c == "long"),
+            "clip" => self.clip(t),
             "record" => {
                 if self.status.recording {
                     if self.writer.is_none() {
@@ -616,6 +665,7 @@ impl Controller {
             ring: VecDeque::new(),
             ids: VecDeque::new(),
             requests: VecDeque::new(),
+            clip_cooldown: ClipCooldown::default(),
             last: [0; 5],
             writer: None,
             running_from: None,
@@ -690,9 +740,7 @@ impl Controller {
                         c.note("Окно не отдаёт кадры. Захват остановлен");stopping=true;
                     }
                     if !c.status.recording&&!c.status.replay{stopping=true}
-                    if c.updates.len() < 4 {
-                        let _ = c.updates.try_send(Update::State(c.status.clone()));
-                    }
+                    c.publish_state(t);
                 }
             }
             if !draining && (stopping || workers.stop.load(Ordering::Acquire)) {
@@ -714,15 +762,51 @@ mod tests {
         (0..=100).map(|t| t * US).collect()
     }
     #[test]
-    fn repeat_keystrokes_are_independent() {
+    fn burst_does_not_extend_or_duplicate_a_clip() {
         let ids = ids();
-        let first = Request::mark(&ids, 100 * US, 30 * US).unwrap();
-        let second = Request::mark(&ids, 101 * US, 30 * US).unwrap();
-        let long = Request::mark(&ids, 102 * US, 90 * US).unwrap();
-        assert_eq!((first.s, first.e), (70 * US, 100 * US));
-        assert_eq!((second.s, second.e), (71 * US, 101 * US));
-        assert_eq!((long.s, long.e), (12 * US, 102 * US));
-        assert_eq!(first.e, 100 * US);
+        let mut cooldown = ClipCooldown::default();
+        let mut requests = Vec::new();
+        for ms in [6000, 6150, 6590, 7000, 8000, 8080, 8999, 9000] {
+            let t = ms * 1000;
+            if cooldown.remaining_ms(t, t) == 0 {
+                let clip = Request::mark(&ids, t, 4 * US).unwrap();
+                requests.push((clip.s, clip.e));
+                cooldown = ClipCooldown::start(t, 4);
+            }
+        }
+        assert_eq!(requests, [(2 * US, 6 * US), (5 * US, 9 * US)]);
+    }
+    #[test]
+    fn queued_press_and_stalled_video_use_the_slower_clock() {
+        let t = 10 * US;
+        let cooldown = ClipCooldown::start(t, 90);
+        assert_eq!(cooldown.remaining_ms(t, t), 3000);
+        assert_eq!(cooldown.remaining_ms(t - 1, t + 5 * US), 3000);
+        assert_eq!(cooldown.remaining_ms(t + US, t + 7 * US), 2000);
+        assert_eq!(cooldown.remaining_ms(t + 6 * US, t - 1000), 3000);
+        assert_eq!(cooldown.remaining_ms(t + 6 * US, t + US), 2000);
+        assert_eq!(cooldown.remaining_ms(t + 6 * US, t + 3 * US - 1), 1);
+        assert_eq!(cooldown.remaining_ms(t + 6 * US, t + 3 * US), 0);
+        assert_eq!(cooldown.remaining_ms(t + 6 * US, t + 6 * US), 0);
+    }
+    #[test]
+    fn cooldown_never_exceeds_the_selected_duration() {
+        for seconds in 1..=90 {
+            let cooldown = ClipCooldown::start(US, seconds);
+            let duration = seconds.min(3);
+            let end = US + duration * US;
+            assert_eq!(cooldown.remaining_ms(US, 0), duration as u64 * 1000);
+            assert_eq!(cooldown.remaining_ms(end - 1, end), 1);
+            assert_eq!(cooldown.remaining_ms(end, end), 0);
+        }
+        let status = Status {
+            clip_cooldown_ms: 1234,
+            ..Default::default()
+        };
+        assert_eq!(
+            serde_json::to_value(status).unwrap()["clipCooldownMs"],
+            1234
+        );
     }
     #[test]
     fn packet_cut_stops_at_the_hotkey() {

@@ -4,13 +4,13 @@ const load=name=>readFileSync(join(__dirname,'..','ui',name),'utf8');
 const data = {
 sources:[{id:"w:7",name:"Тестовое окно",pid:7,monitor:false,exe:"test.exe"},{id:"w:8",name:"Второе окно",pid:8,monitor:false,exe:"test2.exe"},{id:"m:1",name:"Монитор 1",pid:0,monitor:true}],
   mics:[{id:"a", name:"Имитация микрофона"}],active:false,replay:false,recording:false,paused:false,seconds:0,elapsed:0,peaks:[0,0,0],message:"",drops:0,
-  clips:[],recoverable:0,shareOverlayActive:false,captureMonitor:false,
-  settings:{shareOverlay:false,source:"",audio:"game",mic:"",chat:0,separate:false,volumes:[100,100,100],bitrates:[320,128,192],width:1920,height:1080,fps:60,mbps:20,before:30,long:90,dir:"C:\\Video",keys:["PgDn","Shift+PgDn","F9","Shift+F9","F10","Ctrl+Alt+V"],global:false,theme:"void",layout:"compact",accent:"violet",position:"right",primary:"replay",order:["replay","clip","long","record","pause","mark"],auto:false}
+  clips:[],recoverable:0,shareOverlayActive:false,captureMonitor:false,clipCooldownMs:0,
+  settings:{shareOverlay:false,notifications:true,source:"",audio:"game",mic:"",chat:0,separate:false,volumes:[100,100,100],bitrates:[320,128,192],width:1920,height:1080,fps:60,mbps:20,before:30,dir:"C:\\Video",keys:["PgDn","F9","Shift+F9","F10","Ctrl+Alt+V"],global:false,theme:"void",layout:"compact",accent:"violet",position:"right",primary:"replay",order:["replay","clip","record","pause","mark"],auto:false}
 };
 Object.assign(data.settings,{source:'w:7',mic:'a',separate:true,fastNvenc:true,mbps:25});
 data.sources[0].name='Deadlock'; data.sources[0].exe='deadlock.exe';
-data.clips=[30,90,30].map((duration,i)=>({id:"t"+i,game:"Deadlock",name:"Deadlock "+i+".mp4",size:111111,duration,marks:[],date:"2026-12-20T15:"+(51-4*i)+":15Z"}));
-Object.assign(data,{overlay:true,replay:true,recording:false,active:true,freeBytes:211749355520,seconds:90,peaks:[60,33,0],memory:288013019,runningSettings:{...data.settings}});
+data.clips=[30,20,30].map((duration,i)=>({id:"t"+i,game:"Deadlock",name:"Deadlock "+i+".mp4",size:111111,duration,marks:[],date:"2026-12-20T15:"+(51-4*i)+":15Z"}));
+Object.assign(data,{overlay:true,replay:true,recording:false,active:true,freeBytes:211749355520,seconds:30,peaks:[60,33,0],memory:288013019,runningSettings:{...data.settings}});
 (async()=>{
 const browser=await chromium.launch({executablePath:"C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",headless:true,args:["--disable-gpu","--disable-background-networking","--no-first-run"]});
 try{
@@ -77,18 +77,93 @@ async function setSharing(doc,suffix,enabled) {
   assert.equal(commands[0].settings.shareOverlay,enabled);
 }
 const saved = doc => doc.evaluate(()=>mock.settings);
+async function checkClip(doc,overlay) {
+  const selector=overlay?'[data-overlay-cmd=clip]':'[data-cmd=clip]';
+  const button=doc.locator(selector);
+  assert(await button.isEnabled());
+  assert.equal(await button.locator('kbd').textContent(),'PgDn');
+  const box=await button.boundingBox();
+  const start=await doc.evaluate(()=>log.length);
+  await button.evaluate(b=>{b.click(); b.click()});
+  assert.deepEqual(await doc.evaluate(n=>log.slice(n),start),[{cmd:'clip'}]);
+  for (const [ms,sec] of [[3000,3],[1900,2],[50,1]]) {
+    await sync(doc,{clipCooldownMs:ms});
+    assert(await button.isDisabled());
+    assert.equal(await button.getAttribute('data-cooldown'),'Клип через '+sec+' с');
+    assert.deepEqual(await button.boundingBox(),box);
+    await button.evaluate(b=>b.click());
+  }
+  assert.equal(await doc.evaluate(n=>log.length-n,start),1);
+  await sync(doc,{clipCooldownMs:0});
+  assert(await button.isEnabled());
+  assert.equal(await button.getAttribute('data-cooldown'),null);
+  assert.deepEqual(await button.boundingBox(),box);
+  for (const n of [1,90]) {
+    await sync(doc,{seconds:95,runningSettings:{...data.settings,before:n}});
+    const stamp=n===1?'00:01':'01:30';
+    if(overlay) assert.equal(await doc.innerText('#overlay-buffer'),stamp+' / '+stamp);
+    else {
+      assert.equal(await doc.innerText('#seconds'),stamp);
+      assert.equal(await doc.getAttribute('#meter','aria-valuemax'),String(n));
+    }
+  }
+  await sync(doc,{seconds:0,runningSettings:data.runningSettings});
+  assert(await button.isDisabled());
+  await sync(doc,{seconds:data.seconds});
+  assert(await button.isEnabled());
+}
+async function checkNotices(doc,suffix) {
+  const toggle=doc.locator('#notifications'+suffix), preview=doc.locator('#test-notice'+suffix);
+  const original=await saved(doc);
+  assert(await toggle.isVisible() && await toggle.isChecked());
+  assert(await preview.isEnabled());
+  const start=await doc.evaluate(()=>log.length);
+  await preview.click();
+  await toggle.uncheck();
+  assert(await preview.isDisabled());
+  await preview.evaluate(b=>b.click());
+  assert.deepEqual(await saved(doc),{...original,notifications:false});
+  await toggle.check();
+  assert(await preview.isEnabled());
+  assert.deepEqual(await saved(doc),original);
+  assert.deepEqual(await doc.evaluate(n=>log.slice(n).map(c=>c.cmd),start),['test-notice','settings','settings']);
+}
+await checkClip(page,true);
 await page.click('#overlay-style');
 await checkSharing(page,'-editor',false,'Скрыт.',/весь экран/);
 await setSharing(page,'-editor',true);
 await checkSharing(page,'-editor',true,'Скрыт.',/ещё не применено/);
 await sync(page,{shareOverlayActive:true});
 await checkSharing(page,'-editor',true,'Виден.',/клипы и записи/);
+await checkNotices(page,'-editor');
 await page.selectOption('#edit-target','audio');
 assert(!await page.isVisible('#share-overlay-editor'));
+assert(!await page.isVisible('#notifications-editor'));
 await page.selectOption('#edit-target','toolbar');
 const monitor={...data.settings,source:'m:1'};
 const panel=await surface('panel',{...data,settings:await saved(page),overlay:false,shareOverlayActive:true});
+await checkClip(panel,false);
+assert.deepEqual(await panel.locator('#replay-buttons button,#record-buttons button').evaluateAll(bs=>bs.map(b=>b.dataset.cmd)),data.settings.order);
+assert.equal(await panel.locator('#bindings button').count(),5);
+assert.equal(await panel.getAttribute('#open-overlay','title'),'Оверлей · Ctrl+Alt+V');
+assert.equal(await panel.innerText('[data-cmd=record] kbd'),'F9');
+for(const [cmd,key] of [['pause','Shift+F9'],['mark','F10']])
+  assert((await panel.getAttribute('[data-cmd='+cmd+']','title')).endsWith(key));
+await panel.click('[data-nav=hotkeys]');
+for(const [i,key] of data.settings.keys.entries()) {
+  await panel.click('#key'+i);
+  assert.equal(await panel.inputValue('#key-name'),key.split('+').at(-1));
+  await panel.keyboard.press('Escape');
+}
+await panel.click('[data-nav=quality]');
+assert.equal(await panel.getAttribute('#before','min'),'1');
+assert.equal(await panel.getAttribute('#before','max'),'90');
+await panel.click('#apply-profile');
+assert.equal((await saved(panel)).before,30);
+assert.deepEqual((await saved(panel)).keys,data.settings.keys);
 await panel.click('[data-nav=style]');
+await checkNotices(panel,'');
+console.log('PASS single clip, hotkeys, cooldown and notification controls in both documents');
 await checkSharing(panel,'',true,'Виден.',/весь экран/);
 const monitorReplay={captureMonitor:true,shareOverlayActive:false,runningSettings:monitor};
 const monitorRecording={...monitorReplay,replay:false,recording:true};

@@ -58,7 +58,8 @@ unsafe extern "C" {
     fn vr_front() -> i32;
     fn vr_alive(pid: u32) -> i32;
     pub fn vr_tray(mode: i32);
-    pub fn vr_notice(t: *const u16);
+    pub fn vr_notice_target(target: usize, display: i32);
+    pub fn vr_notice(t: *const u16) -> i32;
     pub fn vr_desktop_end();
     pub fn vr_poll(ts: *mut i64) -> i32;
     pub fn vr_bind(keys: *const u32, hwnd: usize, global: i32, edit: i32, test: i32) -> u32;

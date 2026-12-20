@@ -120,13 +120,28 @@ fn parse_key(k: &str) -> Result<u32> {
     ensure!(vk != 0, "Выберите клавишу");
     Ok((bits << 16) | vk)
 }
+// Commands 6..9 retain their existing tray IDs. Slot 5 is unassigned.
+fn desktop_command(index: usize) -> Option<&'static str> {
+    match index {
+        0 => Some("clip"),
+        1 => Some("record"),
+        2 => Some("pause"),
+        3 => Some("mark"),
+        4 => Some("toggle"),
+        6 => Some("show-panel"),
+        7 => Some("quit"),
+        8 => Some("replay"),
+        9 => Some("restart-panel"),
+        _ => None,
+    }
+}
 fn bind(s: &Settings, game: usize, edit: bool, test: bool) -> Result<()> {
-    let mut keys = [0; 6];
+    let mut keys = [0; 5];
     for (i, k) in s.keys.iter().enumerate() {
         keys[i] = parse_key(k)?;
         ensure!(!keys[..i].contains(&keys[i]), "Клавиша {k} уже назначена")
     }
-    // SAFETY: always six u32, copied synchronously by the main thread.
+    // SAFETY: always five u32, copied synchronously by the main thread.
     let f = unsafe {
         win::vr_bind(
             keys.as_ptr(),
@@ -139,7 +154,7 @@ fn bind(s: &Settings, game: usize, edit: bool, test: bool) -> Result<()> {
     ensure!(
         f == 0,
         "Не получается зарегистрировать {}. Выберите другую клавишу",
-        s.keys[f.trailing_zeros().min(5) as usize]
+        s.keys[f.trailing_zeros().min(4) as usize]
     );
     Ok(())
 }
@@ -325,8 +340,7 @@ struct App {
     st: Status,
     message: String,
     message_id: u64,
-    messages: std::collections::VecDeque<String>,
-    last_notice: Option<Instant>,
+    notice_target: Option<(usize, bool)>,
     editing: bool,
     tx: Option<Sender<Result<String>>>,
     results: Receiver<Result<String>>,
@@ -356,10 +370,24 @@ impl App {
                 ..Default::default()
             }
         } else {
-            fs::read(config())
+            match fs::read(config())
                 .ok()
-                .and_then(|s| serde_json::from_slice(&s).ok())
-                .unwrap_or_default()
+                .map(|bytes| Settings::from_profile(&bytes))
+            {
+                Some(Ok((cfg, changed))) => {
+                    // Only rewrite a successfully decoded legacy profile. Keep the
+                    // user's other choices intact, including the approved app path.
+                    if changed && let Err(e) = save(&cfg) {
+                        log(&format!("Не удалось обновить настройки: {e:#}"));
+                    }
+                    cfg
+                }
+                Some(Err(e)) => {
+                    log(&format!("Не удалось прочитать настройки: {e:#}"));
+                    Settings::default()
+                }
+                None => Settings::default(),
+            }
         };
         // PID and handle values are session-local. Do not select unrelated windows on restart.
         settings.source.clear();
@@ -385,8 +413,7 @@ impl App {
             st: Default::default(),
             message: String::new(),
             message_id: 0,
-            messages: Default::default(),
-            last_notice: None,
+            notice_target: None,
             editing: false,
             tx: Some(tx),
             results,
@@ -464,38 +491,57 @@ impl App {
             save(&config)
         }
     }
+    fn show_notice(&self, line: &str, preview: bool) -> bool {
+        let (target, monitor) = if preview {
+            (0, false)
+        } else {
+            self.notice_target
+                .or_else(|| {
+                    self.sources
+                        .iter()
+                        .find(|src| src.id == self.settings.source)
+                        .map(|src| (src.hwnd, src.monitor))
+                })
+                .unwrap_or_default()
+        };
+        let text = win::wide(line);
+        // SAFETY: this is the owner thread. The UTF-16 buffer lives through
+        // the synchronous copy and the target is only an identifier.
+        let shown = unsafe {
+            win::vr_notice_target(target, i32::from(monitor));
+            win::vr_notice(text.as_ptr()) == 1
+        };
+        if self.diagnostic || !shown {
+            log(&format!("Native notice shown={shown}: {line}"));
+        }
+        shown
+    }
     fn say(&mut self, text: impl Into<String>, w: &Window) {
         let line = text.into();
-        if self.diagnostic {
-            log(&format!("Notice: {line}"));
+        self.message.clear();
+        // One topmost popup, updated in place. A save result must replace
+        // progress immediately even when VOID has focus or is in the tray.
+        if self.settings.notifications && self.show_notice(&line, false) {
+            return;
         }
-        if self.messages.len() >= 8 {
-            self.messages.pop_front();
-        }
-        self.messages.push_back(line);
-        self.flush_notice(w);
-    }
-    fn flush_notice(&mut self, w: &Window) -> bool {
-        if self
-            .last_notice
-            .is_some_and(|t| t.elapsed() < Duration::from_millis(2200))
-        {
-            return false;
-        }
-        let Some(line) = self.messages.pop_front() else {
-            return false;
-        };
-        self.last_notice = Some(Instant::now());
-        self.message_id = self.message_id.wrapping_add(1);
-        if !self.visible || !w.is_visible() || w.is_minimized() || !win::foreground() {
-            self.message.clear();
-            let text = win::wide(&line);
-            // SAFETY: the UTF-16 buffer lives through this synchronous copy.
-            unsafe { win::vr_notice(text.as_ptr()) }
-        } else {
+        // Keep inline feedback in the visible UI when popups are disabled or
+        // Windows could not display them. Do not replay old events on reopen.
+        if self.visible && w.is_visible() && !w.is_minimized() {
+            self.message_id = self.message_id.wrapping_add(1);
             self.message = line;
+            self.paint = Instant::now() - Duration::from_secs(2);
         }
-        true
+    }
+    fn preview_notice(&self) -> Result<()> {
+        ensure!(
+            self.settings.notifications,
+            "Сначала включите уведомления поверх окон"
+        );
+        ensure!(
+            self.show_notice("Уведомления включены", true),
+            "Не удалось показать уведомление поверх окон"
+        );
+        Ok(())
     }
     fn disk_space(&mut self) {
         self.last_free = Instant::now();
@@ -667,6 +713,7 @@ impl App {
                 .context("Не удалось скрыть оверлей перед захватом монитора")?;
             target.exclude_overlay = hosts.overlay.window.hwnd() as usize;
         }
+        self.notice_target = Some((target.hwnd, target.monitor));
         self.capture_monitor = target.monitor;
         self.filter_request = 0;
         self.st.overlay_filter = 0;
@@ -710,7 +757,19 @@ impl App {
         if cfg.share_overlay != self.settings.share_overlay {
             self.apply_sharing(hosts, cfg.share_overlay)?;
         }
+        let toggle_notifications = cfg.notifications != self.settings.notifications;
         self.settings = cfg;
+        if toggle_notifications {
+            self.message.clear();
+            if self.settings.notifications {
+                let _ = self.show_notice("Уведомления включены", true);
+            } else {
+                // SAFETY: a null pointer dismisses the notification on the UI thread.
+                unsafe {
+                    win::vr_notice(std::ptr::null());
+                }
+            }
+        }
         self.persist()?;
         if update_keys {
             self.shortcuts(false)?;
@@ -749,9 +808,8 @@ impl App {
                     self.gallery()
                 }
             }
-            "replay" | "record" | "pause" | "clip" | "long" | "mark" => {
-                self.start(hosts, cmd, t)?
-            }
+            "test-notice" => self.preview_notice()?,
+            "replay" | "record" | "pause" | "clip" | "mark" => self.start(hosts, cmd, t)?,
             "open" => {
                 fs::create_dir_all(&self.settings.dir)?;
                 Command::new("explorer.exe")
@@ -833,7 +891,6 @@ impl App {
         self.sync_visibility(hosts);
         let (w, view) = hosts.active(self.overlay);
         let mut dirty = self.poll_scans();
-        dirty |= self.flush_notice(w);
         if self.visible && self.last_free.elapsed() >= Duration::from_secs(8) {
             self.disk_space();
         }
@@ -859,17 +916,6 @@ impl App {
                     w,
                 );
             }
-        }
-        while let Ok(r) = self.results.try_recv() {
-            match r {
-                Ok(text) => self.say(text, w),
-                Err(e) => {
-                    log(&format!("Ошибка сохранения {e:#}"));
-                    self.say(format!("Ошибка сохранения · {e}"), w)
-                }
-            }
-            self.gallery();
-            dirty = true
         }
         let updates = self
             .session
@@ -907,6 +953,22 @@ impl App {
                     let _ = self.shortcuts(false);
                 }
             }
+        }
+        // Drain progress first. An export may have completed within the
+        // same UI tick and its confirmation must be the last thing shown.
+        while let Ok(r) = self.results.try_recv() {
+            match r {
+                Ok(text) => self.say(text, w),
+                Err(e) => {
+                    log(&format!("Ошибка сохранения {e:#}"));
+                    self.say(format!("Ошибка сохранения · {e}"), w)
+                }
+            }
+            self.gallery();
+            dirty = true
+        }
+        if self.session.is_none() {
+            self.notice_target = None;
         }
         if self.scan.elapsed() > Duration::from_secs(2)
             && self.settings.auto
@@ -965,7 +1027,7 @@ impl App {
                 }
                 continue;
             }
-            if (10..16).contains(&index) {
+            if (10..15).contains(&index) {
                 self.say(
                     format!(
                         "Сочетание {} занято. Измените его в разделе «Клавиши»",
@@ -979,20 +1041,8 @@ impl App {
             let Ok(command_index) = usize::try_from(index) else {
                 break;
             };
-            let Some(cmd) = [
-                "clip",
-                "long",
-                "record",
-                "pause",
-                "mark",
-                "toggle",
-                "show-panel",
-                "quit",
-                "replay",
-                "restart-panel",
-            ]
-            .get(command_index) else {
-                break;
+            let Some(cmd) = desktop_command(command_index) else {
+                continue;
             };
             match self.action(hosts, json!({"cmd":cmd}), t) {
                 Ok(true) => return true,
@@ -1329,7 +1379,29 @@ mod tests {
         assert_eq!(old.other, new.other);
         assert_eq!(old.keys, new.keys);
         assert_eq!(old.bitrates, new.bitrates);
-        assert_eq!((old.before, old.long), (new.before, new.long));
+        assert_eq!(old.before, new.before);
+    }
+    #[test]
+    fn key_and_tray_commands_stay_aligned() {
+        let commands = (0..10)
+            .filter_map(super::desktop_command)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            commands,
+            [
+                "clip",
+                "record",
+                "pause",
+                "mark",
+                "toggle",
+                "show-panel",
+                "quit",
+                "replay",
+                "restart-panel"
+            ]
+        );
+        assert_eq!(super::desktop_command(5), None);
+        assert_eq!(super::desktop_command(10), None);
     }
     #[test]
     fn keys() {

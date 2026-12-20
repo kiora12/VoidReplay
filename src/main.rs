@@ -39,13 +39,9 @@ struct Settings {
     mbps: i32,
     fast_nvenc: bool,
     before: i64,
-    long: i64,
-    // Consume this obsolete key during deserialization so that flatten cannot
-    // carry an old post-roll setting into the next saved profile.
-    #[serde(rename = "after", skip_serializing)]
-    _legacy_after: serde::de::IgnoredAny,
+    notifications: bool,
     dir: String,
-    keys: [String; 6],
+    keys: [String; 5],
     global: bool,
     share_overlay: bool,
     theme: String,
@@ -75,14 +71,13 @@ impl Default for Settings {
             mbps: 20,
             fast_nvenc: false,
             before: 30,
-            long: 90,
-            _legacy_after: serde::de::IgnoredAny,
+            notifications: true,
             dir: dirs::video_dir()
                 .unwrap_or_else(data)
                 .join("VoidReplay")
                 .to_string_lossy()
                 .to_string(),
-            keys: ["PgDn", "Shift+PgDn", "F9", "Shift+F9", "F10", "Ctrl+Alt+V"].map(String::from),
+            keys: ["PgDn", "F9", "Shift+F9", "F10", "Ctrl+Alt+V"].map(String::from),
             global: false,
             share_overlay: false,
             theme: "void".into(),
@@ -90,7 +85,7 @@ impl Default for Settings {
             accent: "violet".into(),
             position: "right".into(),
             primary: "replay".into(),
-            order: ["replay", "clip", "long", "record", "pause", "mark"]
+            order: ["replay", "clip", "record", "pause", "mark"]
                 .map(String::from)
                 .to_vec(),
             auto: false,
@@ -100,6 +95,36 @@ impl Default for Settings {
     }
 }
 impl Settings {
+    // Migrate only the retired shortcut, preserving the user's key for every
+    // other action, including a custom overlay shortcut and the clip length.
+    fn from_profile(bytes: &[u8]) -> Result<(Self, bool)> {
+        let mut value: serde_json::Value = serde_json::from_slice(bytes)?;
+        let obj = value
+            .as_object_mut()
+            .context("Настройки должны быть объектом")?;
+        let mut changed = obj.remove("long").is_some();
+        changed |= obj.remove("after").is_some();
+        changed |= !obj.contains_key("notifications");
+        if let Some(keys) = obj.get_mut("keys").and_then(|v| v.as_array_mut())
+            && keys.len() == 6
+        {
+            keys.remove(1);
+            changed = true;
+        }
+        if let Some(order) = obj.get_mut("order").and_then(|v| v.as_array_mut()) {
+            let prev = order.len();
+            order.retain(|v| v != "long");
+            changed |= prev != order.len();
+        }
+        if let Some(primary) = obj.get_mut("primary")
+            && primary == "long"
+        {
+            *primary = "clip".into();
+            changed = true;
+        }
+        Ok((serde_json::from_value(value)?, changed))
+    }
+
     fn validate(&self, src: &Source) -> Result<()> {
         ensure!(
             matches!((self.width, self.height), (1920, 1080) | (1280, 720))
@@ -108,7 +133,7 @@ impl Settings {
             "Неподдерживаемый профиль видео"
         );
         ensure!(
-            (1..=90).contains(&self.before) && (1..=90).contains(&self.long),
+            (1..=90).contains(&self.before),
             "Проверьте длительность клипа"
         );
         ensure!(
@@ -184,7 +209,6 @@ fn self_test(args: &[String]) -> Result<()> {
         source: src.id.clone(),
         separate: true,
         before: 4,
-        long: 8,
         ..Default::default()
     };
     let mode = args.get(4).map(String::as_str).unwrap_or("normal");
@@ -201,7 +225,6 @@ fn self_test(args: &[String]) -> Result<()> {
     }
     if standard || long_fast || render_bench {
         s.before = 30;
-        s.long = 90;
         s.separate = false;
     }
     s.validate(&src)?;
@@ -213,19 +236,19 @@ fn self_test(args: &[String]) -> Result<()> {
     let mut actions = if render_bench {
         vec![]
     } else if long_fast {
-        vec![(32, "clip"), (94, "long")]
+        vec![(32, "clip"), (94, "clip")]
     } else if standard {
         vec![(32, "clip")]
     } else if stress {
         let mut v = vec![(2, "record")];
-        v.extend((0..20).map(|i| (6 + 2 * i, "clip")));
+        v.extend((0..20).map(|i| (6 + 4 * i, "clip")));
         v
     } else {
         vec![
             (2, "record"),
             (6, "clip"),
             (7, "clip"),
-            (8, "long"),
+            (8, "clip"),
             (9, "mark"),
             (11, "pause"),
             (13, "pause"),
@@ -240,7 +263,7 @@ fn self_test(args: &[String]) -> Result<()> {
     } else if standard {
         40
     } else if stress {
-        49
+        87
     } else {
         21
     };
@@ -253,18 +276,18 @@ fn self_test(args: &[String]) -> Result<()> {
     } else if stress {
         21
     } else {
-        5
+        3
     };
     if !render_bench
         && !long_fast
         && let Some(t) = args
             .get(5)
             .and_then(|v| v.parse::<i64>().ok())
-            .filter(|t| *t > 60)
+            .filter(|t| *t > final_at + 4)
     {
         final_at = t;
         count += 1;
-        actions.push((t - 4, "long"));
+        actions.push((t - 4, "clip"));
     }
     while native::now() - start < final_at * US {
         if let Ok(u) = session.rx.recv_timeout(Duration::from_millis(100)) {
@@ -338,13 +361,33 @@ mod tests {
     use super::*;
 
     #[test]
-    fn old_post_roll_is_retired_without_losing_other_preferences() {
-        let json = r#"{"after":5,"before":28,"long":70,"widgetScale":110}"#;
-        let s: Settings = serde_json::from_str(json).unwrap();
-        assert_eq!((s.before, s.long), (28, 70));
-        assert!(!s.other.contains_key("after"));
-        let saved = serde_json::to_value(s).unwrap();
-        assert!(saved.get("after").is_none());
+    fn migrate_legacy_clip_settings_and_custom_keys() {
+        let bytes = br#"{"after":5,"before":28,"long":70,"widgetScale":110,
+            "shareOverlay":true,"order":["record","clip","long","pause","mark","replay"],
+            "keys":["F8","Shift+F8","F7","Shift+F7","F10","Ctrl+Alt+V"],"primary":"long"}"#;
+        let (s, changed) = Settings::from_profile(bytes).unwrap();
+        assert!(changed && s.notifications && s.share_overlay);
+        assert_eq!(s.keys, ["F8", "F7", "Shift+F7", "F10", "Ctrl+Alt+V"]);
+        assert_eq!(s.before, 28);
+        assert_eq!(s.primary, "clip");
+        assert_eq!(s.order, ["record", "clip", "pause", "mark", "replay"]);
+        let saved = serde_json::to_value(&s).unwrap();
+        assert!(saved.get("after").is_none() && saved.get("long").is_none());
         assert_eq!(saved["widgetScale"], 110);
+        let mut disabled = s;
+        disabled.notifications = false;
+        let (loaded, changed) =
+            Settings::from_profile(&serde_json::to_vec(&disabled).unwrap()).unwrap();
+        assert!(!changed && !loaded.notifications);
+        assert_eq!(loaded.keys, disabled.keys);
+    }
+
+    #[test]
+    fn default_notifications_and_one_clip_key() {
+        let (s, _) = Settings::from_profile(b"{}").unwrap();
+        assert!(s.notifications);
+        assert_eq!(s.keys, ["PgDn", "F9", "Shift+F9", "F10", "Ctrl+Alt+V"]);
+        assert_eq!(s.before, 30);
+        assert!(Settings::from_profile(br#"{"keys":["F7"]}"#).is_err());
     }
 }

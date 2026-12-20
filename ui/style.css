@@ -198,6 +198,13 @@ header { margin-bottom:clamp(19px,3.6vh,36px) }
 .actions { gap:9px; flex-wrap:wrap }
 .mode button { min-height:44px; padding-inline:16px }
 .mode button.icon { padding-inline:0; width:44px }
+/* Overlay the countdown on the original content to keep the button size fixed. */
+button[data-cooldown]:disabled { position:relative; opacity:.82 }
+button[data-cooldown]>* { visibility:hidden }
+button[data-cooldown]::after {
+  content:attr(data-cooldown); position:absolute; inset:0; display:grid;
+  place-items:center; white-space:nowrap; font-variant-numeric:tabular-nums;
+}
 .mode button[data-cmd=record]:not(.danger):not(.accent) i,#continuous.recording h2 i { color:var(--bad) }
 #continuous { gap:12px; min-height:104px }
 #elapsed { font-size:19px; letter-spacing:.25px; font-weight:500; color:var(--muted); margin:8px 0 0 31px }
@@ -507,7 +514,7 @@ html[data-surface=overlay] body>:is(aside,main),body.overlay-active>:is(aside,ma
 .widget-actions [data-overlay-cmd=record] i path,.widget-actions [data-icon=stop] path { fill:currentColor; fill-rule:evenodd }
 .widget-actions [data-icon=record] path { stroke:none; d:path("M12 5a7 7 0 1 0 0 14 7 7 0 1 0 0-14") }
 .widget-actions button.accent { background:linear-gradient(140deg,#ffffff35,transparent 60%),var(--accent); box-shadow:inset 0 1px #ffffff35 }
-.widget-actions button.accent:disabled { opacity:.55 }
+.widget-actions button.accent:disabled:not([data-cooldown]) { opacity:.55 }
 .buffer-line { padding-top:var(--widget-gap); border-top:1px solid var(--edge) }
 #overlay-replay { gap:8px; min-height:28px; padding:3px 6px; margin:-2px -6px; border:0; font-size:14px; background:none }
 #overlay-replay:hover { background:#ffffff10 }
@@ -594,7 +601,7 @@ body.overlay-active .overlay-dialog { --surface-alpha:.96; --edge:#f0f3ff26; --m
 #editor-heading i { color:var(--accent) }
 #edit-target { width:100%; font-size:15px; font-weight:550 }
 .edit-row,.edit-row label,.materials,#edit-swatches { display:flex; align-items:center; justify-content:space-between; gap:10px }
-.edit-row { margin:18px 0 }
+.edit-row { margin:15px 0 }
 #widget-options label { flex:1; cursor:pointer }
 #widget-options label+label { margin-left:12px; padding-left:22px; border-left:1px solid var(--edge) }
 .share-option {
@@ -605,10 +612,25 @@ body.overlay-active .overlay-dialog { --surface-alpha:.96; --edge:#f0f3ff26; --m
 .share-state strong { color:var(--text); font-weight:600 }
 .share-state[data-state=visible] strong { color:var(--live) }
 .share-state[data-state=limited] strong { color:var(--warning) }
-#share-options { padding:13px 0; margin-bottom:16px; border-block:1px solid var(--edge) }
+#share-options { padding:11px 0; margin-bottom:14px; border-block:1px solid var(--edge) }
+.notice-option { display:grid; grid-template-columns:minmax(0,1fr) auto auto; align-items:center; gap:14px }
+.notice-option label { font-weight:550; cursor:pointer }
+.notice-option input { grid-column:3; grid-row:1 }
+.notice-option button {
+  grid-column:2; grid-row:1; min-height:32px; border-radius:9px; gap:6px; padding:5px 10px;
+  color:var(--accent); background:var(--shade); border-color:transparent; font-size:13px;
+}
+.notice-option button i svg { width:16px; height:16px }
+#share-options .notice-option { margin-top:11px; padding-top:11px; border-top:1px solid var(--edge) }
 @media (max-height:700px) {
-  #widget-editor .edit-row,#widget-editor .edit-range { margin:11px 0 }
-  #share-options { padding:9px 0; margin-bottom:11px }
+  #widget-editor .edit-row,#widget-editor .edit-range { margin:10px 0 }
+  #share-options { padding:8px 0; margin-bottom:10px }
+  #share-options .notice-option { margin-top:8px; padding-top:8px }
+}
+@media (max-width:480px) {
+  .notice-option { gap:8px }
+  .notice-option button { padding:5px 7px }
+  .notice-option button i { display:none }
 }
 #edit-position { min-width:131px; padding:4px 12px; min-height:33px }
 .materials button { flex:1; min-height:42px }

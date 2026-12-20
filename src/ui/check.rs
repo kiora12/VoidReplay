@@ -462,6 +462,22 @@ impl Standalone {
                 !app.settings.share_overlay && !app.share_overlay_active,
                 "Не отключился показ оверлея"
             );
+            ensure!(
+                app.settings.notifications,
+                "Уведомления выключены по умолчанию"
+            );
+            app.action(hosts, json!({"cmd":"test-notice"}), win::now())?;
+            let mut cfg = app.settings.clone();
+            cfg.notifications = false;
+            app.change(hosts, cfg.clone())?;
+            ensure!(
+                app.preview_notice().is_err(),
+                "Отключённые уведомления показываются"
+            );
+            cfg.notifications = true;
+            app.change(hosts, cfg)?;
+            app.preview_notice()?;
+            log("Notice default, preview, off and on: OK");
             return Ok(true);
         }
         if self.shown {

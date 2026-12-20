@@ -30,7 +30,7 @@ def verify(file, before, bin_dir):
         times.append(t)
     delta = [round(1000 * (b - a), 3) for a, b in zip(pts[0], pts[0][1:])]
     assert len(pts[0]) == int(video["nb_frames"]) and len(pts[1]) > 0
-    return dict(video=video, audio=audio, mark=mark, after=round(metadata["duration"] - mark, 6),
+    return dict(video=video, audio=audio, mark=mark, end_delta=round(metadata["duration"] - mark, 6),
                 fps=round(len(pts[0]) / float(video["duration"]), 3), gaps_gt_25ms=sum(t > 25 for t in delta),
                 max_gap_ms=max(delta), decode=True, monotonic=True)
 
@@ -38,4 +38,4 @@ def verify(file, before, bin_dir):
 if __name__ == "__main__":
     clips = sorted(Path(sys.argv[1]).glob("*_Clip_*.mp4"))
     assert len(clips) == 2
-    print(json.dumps([verify(f, n, Path(sys.argv[2])) for f, n in zip(clips, (30, 90))], indent=2))
+    print(json.dumps([verify(f, n, Path(sys.argv[2])) for f, n in zip(clips, (30, 30))], indent=2))

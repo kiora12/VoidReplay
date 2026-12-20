@@ -54,8 +54,8 @@ if ($LASTEXITCODE -ne 0) { throw 'Не удалось собрать тесто�
 $fixtureExe = Join-Path $build 'fixture.exe'
 $tracePath = Join-Path $run 'fixture-trace.csv'
 $mode = if ($Stress) { 'stress' } else { $VideoProfile }
-$duration = if ($SoakMinutes) { 60 * $SoakMinutes } elseif ($Stress) { 49 } else { 21 }
-$expectedClips = if ($Stress) { 20 } else { 4 }
+$duration = if ($SoakMinutes) { 60 * $SoakMinutes } elseif ($Stress) { 87 } else { 21 }
+$expectedClips = if ($Stress) { 20 } else { 2 }
 if ($SoakMinutes) { $expectedClips++ }
 $failures = [System.Collections.Generic.List[string]]::new()
 $checks = [System.Collections.Generic.List[object]]::new()
@@ -158,8 +158,8 @@ if ($recorderCode -ne 0) {
 }
 
 $notices = @(Get-Content -LiteralPath "$run\.void-test\void.log" -Encoding UTF8)
-foreach ($notice in 'Запись включена','Запись выключена','Запись сохранена','Клип сохранён') {
-    $expectedCount = if ($notice -eq 'Клип сохранён') { $expectedClips } else { 1 }
+foreach ($notice in 'Запись включена','Запись выключена','Запись сохранена','Сохраняю клип…','Клип сохранён') {
+    $expectedCount = if ($notice -in 'Клип сохранён','Сохраняю клип…') { $expectedClips } else { 1 }
     if (@($notices | Where-Object { $_.Contains($notice) }).Count -ne $expectedCount) {
         Add-TestFailure "Не совпало число уведомлений «$notice». Ожидалось $expectedCount."
     }
@@ -204,7 +204,7 @@ foreach ($video in ($clips + $sessions)) {
                 throw 'Длительность Session не согласуется с паузой в 11–13 с.'
             }
             if ($Stress -and $check.seconds -lt $duration - 5) { throw 'Запись Session завершилась раньше времени.' }
-        } elseif ($check.marks -ne 1) { throw 'Нужен один отдельный клип на каждое нажатие.' }
+        } elseif ($check.marks -ne 1) { throw 'В клипе должна быть одна отметка.' }
         elseif ([math]::Abs($side.duration - $side.marks[0]) -gt 0.1) { throw 'Конец клипа не совпадает с отметкой.' }
     } catch { Add-TestFailure "$name — $($_.Exception.Message)" }
     try {

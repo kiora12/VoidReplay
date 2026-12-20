@@ -57,6 +57,7 @@
     return mb < 1024 ? mb.toFixed(1) + ' МБ' : (mb / 1024).toFixed(2) + ' ГБ';
   }
   const glyphs = {
+    bell:'M5 10a7 7 0 0 1 14 0c0 3 1 5 2 7H3c1-2 2-4 2-7M10 20a2.3 2.3 0 0 0 4 0M12 2v1',
     camera:'M3 8a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zM17 10l5-3v10l-5-3',
     film:'M5 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zM10 9l5 3-5 3z',
     activity:'M2 12h5l3-8 4 16 3-8h5',
@@ -149,6 +150,7 @@
   all('[data-go]').forEach(button => button.onclick = () => navigate(button.dataset.go));
   all('[data-cmd]').forEach(button => button.onclick = () => {
     const cmd = button.dataset.cmd;
+    if (cmd === 'clip') return requestClip(button);
     if (cmd === 'hide') button.closest('dialog')?.close();
     if ((cmd === 'replay' || cmd === 'record') && !state?.active &&
         !state?.sources?.some(s => s.id === prefs.source)) {
@@ -162,14 +164,15 @@
   all('[data-close]').forEach(button => button.onclick = () => button.closest('dialog').close());
   $('exit').onclick = () => state?.active ? $('confirm').showModal() : send('quit');
 
-  const defaultOrder = ['replay','clip','long','record','pause','mark'];
+  const defaultOrder = ['replay','clip','record','pause','mark'];
   const actionNames = {
-    replay:'Включить повтор', clip:'Сохранить клип', long:'Сохранить длинный клип',
-    record:'Начать или завершить запись', pause:'Пауза и продолжение', mark:'Добавить метку', panel:'Открыть или скрыть оверлей'
+    replay:'Включить повтор', clip:'Сохранить клип',
+    record:'Начать или завершить запись', pause:'Пауза и продолжение', mark:'Добавить метку', toggle:'Открыть или скрыть оверлей'
   };
-  const keyActions = ['clip','long','record','pause','mark','panel'];
+  const keyActions = ['clip','record','pause','mark','toggle'];
+  const hotkeyFor = name => prefs.keys[keyActions.indexOf(name)];
   const buttonFor = name => document.querySelector('button[data-cmd="' + name + '"]');
-  const modeFields = ['source','audio','mic','chat','separate','volumes','bitrates','width','height','fps','mbps','before','long','dir'];
+  const modeFields = ['source','audio','mic','chat','separate','volumes','bitrates','width','height','fps','mbps','before','dir'];
   const isMonitor = id => id?.startsWith('m:') || state.sources?.some(x => x.id === id && x.monitor);
   function save(changes) {
     if (!prefs) return;
@@ -178,7 +181,7 @@
     render(true);
   }
   const recommended = {
-    width:1920,height:1080,fps:60,mbps:20,fastNvenc:false,bitrates:[320,128,192],before:30,long:90
+    width:1920,height:1080,fps:60,mbps:20,fastNvenc:false,bitrates:[320,128,192],before:30
   };
   const speedButtons = all('[data-fps]');
   function videoMode(fps) {
@@ -418,6 +421,7 @@
     });
   }
   const settingsControls = all('[data-pref]');
+  const noticeButtons = all('[data-cmd="test-notice"]');
   for (const input of settingsControls) {
     if (input.type === 'range') sliderEvents(input);
     input.addEventListener('change', () => changePref(input));
@@ -456,8 +460,8 @@
     $('sort-actions').dataset.order = signature;
     $('sort-actions').replaceChildren();
     for (const [group,heading,keys] of [
-      ['replay-buttons','Кнопки повтора',defaultOrder.slice(0,3)],
-      ['record-buttons','Кнопки записи',defaultOrder.slice(3)]
+      ['replay-buttons','Кнопки повтора',defaultOrder.slice(0,2)],
+      ['record-buttons','Кнопки записи',defaultOrder.slice(2)]
     ]) {
       const arranged = order.filter(name => keys.includes(name));
       $('sort-actions').append(el('h3','',heading));
@@ -726,6 +730,29 @@
   }
   $('search').oninput = () => { if (state) library(); };
 
+  // Native timestamps also cover keyboard presses. Both surfaces use the
+  // same remaining time, with no independent JS timers or extra polling.
+  function requestClip(button) {
+    if (button.disabled || !state?.replay || !state.seconds || state.clipCooldownMs > 0) return;
+    button.disabled = true;
+    send('clip');
+  }
+  function clipControl(button,s) {
+    const history = clamp(Number(s.before) || 1,1,90);
+    const buffered = state.replay ? clamp(Number(state.seconds) || 0,0,history) : 0;
+    const wait = state.replay ? Math.ceil(clamp(Number(state.clipCooldownMs) || 0,0,3000)/1000) : 0;
+    const key = hotkeyFor('clip');
+    const text = wait ? 'Клип через '+wait+' с' : !state.replay ? 'Сначала включите мгновенный повтор' :
+      !buffered ? 'Буфер ещё пуст' : 'Сохранить последние '+history+' с';
+    label(button,text+' · '+key);
+    button.disabled = !buffered || wait > 0;
+    if (wait) {
+      if (button.dataset.cooldown !== text) button.dataset.cooldown = text;
+    } else if (button.hasAttribute('data-cooldown')) delete button.dataset.cooldown;
+    put(button.querySelector('kbd'),key);
+    return {history,buffered};
+  }
+
   function capture() {
     const {active,replay,recording,paused} = state;
     const running = active && state.runningSettings ? state.runningSettings : prefs;
@@ -743,10 +770,11 @@
     else if (prefs.auto) note = 'Автозапись включена для ' + (prefs.autoExe || selectedSource?.exe || 'этой игры') + '.';
     $('source-note').hidden = !note;
     put($('source-note'),note);
-    const history = Math.max(1,running.before,running.long);
-    const buffered = replay ? Math.max(0,Number(state.seconds) || 0) : 0;
+    const clip = buttonFor('clip');
+    const {history,buffered} = clipControl(clip,running);
+    clip.classList.toggle('accent',!!replay);
     put($('seconds'),seconds(buffered));
-    put($('history'),buffered > history ? 'в буфере' : 'из ' + seconds(history) + ' в буфере');
+    put($('history'),'из ' + seconds(history) + ' в буфере');
     const meter = $('meter');
     meter.setAttribute('aria-valuemax',String(history));
     meter.setAttribute('aria-valuenow',String(Math.min(history,Math.floor(buffered))));
@@ -764,18 +792,11 @@
     put(record.querySelector('span'), recording ? 'Завершить' : 'Начать запись');
     draw(record.querySelector('i'),recording ? 'stop' : 'record');
     startReplay.title = record.title = ready ? '' : 'Сначала выберите источник захвата';
-    for (const [name,n] of [['clip',running.before],['long',running.long]]) {
-      const action = buttonFor(name);
-      action.disabled = !replay || buffered === 0;
-      action.classList.toggle('accent',name === 'clip' && replay);
-      action.title = !replay ? 'Сначала включите мгновенный повтор' :
-        'Сохранить последние ' + n + ' с';
-    }
     const pause = buttonFor('pause'), mark = buttonFor('mark');
     pause.hidden = mark.hidden = !recording;
     mark.disabled = !!paused;
-    label(pause,(paused ? 'Продолжить' : 'Пауза') + ' · ' + prefs.keys[3]);
-    label(mark,'Добавить метку · ' + prefs.keys[4]);
+    label(pause,(paused ? 'Продолжить' : 'Пауза') + ' · ' + hotkeyFor('pause'));
+    label(mark,'Добавить метку · ' + hotkeyFor('mark'));
     draw(pause.querySelector('i'), paused ? 'play' : 'pause');
     put($('profile'),running.height+'p'+running.fps+' · '+(running.fastNvenc ? 'P2' : 'P4')+' · '+running.mbps+' Мбит/с');
     $('switch-rate').hidden = false;
@@ -1008,6 +1029,7 @@
       catch { toast('Сначала выберите окно игры или монитор.'); }
       return;
     }
+    if (button.dataset.overlayCmd === 'clip') return requestClip(button);
     send(button.dataset.overlayCmd);
   };
 
@@ -1028,7 +1050,7 @@
       btn.setAttribute('aria-pressed',String(btn.dataset.tone === style.tone));
     put($('overlay-reset-one'),bar ? 'Сбросить панель' : 'Сбросить виджет');
     put($('edit-hint'),style.hidden && !bar ? 'Включите «Показывать», чтобы видеть изменения.' :
-      'Изменения сохраняются автоматически. Масштаб подстраивается под размер экрана.');
+      'Изменения сохраняются автоматически.');
   }
   function editWidget(id) {
     $('edit-target').value = id;
@@ -1153,7 +1175,7 @@
   }
   function overlayClips() {
     const clips = (state.clips || []).slice(0,3);
-    const signature = JSON.stringify([clips,prefs.keys[0],clips.map(clip => previews.has(clip.id))]);
+    const signature = JSON.stringify([clips,hotkeyFor('clip'),clips.map(clip => previews.has(clip.id))]);
     put($('total-clips'),state.clips?.length || '');
     if (signature === clipKey) return;
     clipKey = signature;
@@ -1163,7 +1185,7 @@
       const empty = el('div','clips-empty');
       empty.append(icon('film'),el('strong','','Клипов пока нет'));
       const tip = el('p');
-      tip.append('Включите повтор и нажмите ',el('kbd','',prefs.keys[0]));
+      tip.append('Включите повтор и нажмите ',el('kbd','',hotkeyFor('clip')));
       empty.append(tip);
       list.append(empty);
     }
@@ -1214,20 +1236,18 @@
     const toggle = overlayAction('replay');
     toggle.setAttribute('aria-pressed',String(!!replay));
     label(toggle,replay ? 'Выключить повтор' : 'Включить повтор');
-    const history = Math.max(s.long,s.before,1);
-    put($('overlay-buffer'),replay ? seconds(state.seconds)+' / '+seconds(history) : 'Выключен');
-    $('buffer-fill').style.width = (replay ? clamp(state.seconds/history*100,0,100) : 0)+'%';
-    for (const [i,cmd] of keyActions.slice(0,5).entries()) {
-      const button = overlayAction(cmd), key = prefs.keys[i];
-      const text = cmd === 'pause' && paused ? 'Продолжить' : i<2 ?
-        'Сохранить последние '+(cmd==='clip' ? s.before : s.long)+' с' : actionNames[cmd];
+    const {history,buffered} = clipControl(overlayAction('clip'),s);
+    put($('overlay-buffer'),replay ? seconds(buffered)+' / '+seconds(history) : 'Выключен');
+    $('buffer-fill').style.width = (buffered/history*100)+'%';
+    for (const cmd of ['record','pause','mark']) {
+      const button = overlayAction(cmd), key = hotkeyFor(cmd);
+      const text = cmd === 'pause' && paused ? 'Продолжить' : actionNames[cmd];
       label(button,text+' · '+key);
       const shortcut = button.querySelector('kbd');
       if (shortcut) {
         put(shortcut,key);
         shortcut.hidden = key.length > 10;
       }
-      if (i < 2) button.disabled = !replay || !state.seconds;
     }
   }
   function overlayQuality(s) {
@@ -1314,8 +1334,9 @@
     if (force || key !== fullKey) {
       fullKey = key;
       devices();
-      $('open-overlay').title = 'Оверлей · ' + prefs.keys[5];
+      $('open-overlay').title = 'Оверлей · ' + hotkeyFor('toggle');
       settingsControls.forEach(input => setValue(input,prefs[input.dataset.pref]));
+      for (const button of noticeButtons) button.disabled = !prefs.notifications;
       setValue($('resolution'),prefs.height);
       for (const button of speedButtons) {
         const selected = !prefs.fastNvenc && prefs.height === 1080 && prefs.fps === Number(button.dataset.fps);
@@ -1363,7 +1384,7 @@
   window.update = next => {
     if (!next?.settings) return;
     state = next;
-    prefs = next.settings;
+    prefs = {notifications:true,...next.settings};
     setOverlay(!!next.overlay);
     if (next.message && (next.message !== lastMessage || next.messageId !== lastMessageId)) {
       lastMessage = next.message;

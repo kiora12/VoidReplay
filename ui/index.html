@@ -62,8 +62,7 @@
             </div>
             <div class="actions" id="replay-buttons">
               <button data-cmd="replay" class="accent"><i data-icon="power"></i><span>Включить повтор</span></button>
-              <button data-cmd="clip"><span>Сохранить</span><kbd></kbd></button>
-              <button data-cmd="long"><span>Длинный</span><kbd></kbd></button>
+              <button data-cmd="clip"><span>Сохранить клип</span><kbd></kbd></button>
             </div>
             <p class="hint" id="replay-load">Пока повтор включён, NVENC работает в фоне. При 30 кадр/с нагрузка ниже.</p>
           </article>
@@ -100,7 +99,7 @@
           <div>
             <h2>1080p60 · RTX 2060 Super</h2>
             <span class="hint">NVENC P4 · 20 Мбит/с · AAC 320 / 128 / 192 кбит/с</span>
-            <span class="hint">Клипы за последние 30 или 90 секунд</span>
+            <span class="hint">Клип за последние 30 секунд</span>
             <span class="hint" id="preset-space">Около 9,1 ГБ/ч с одной стереодорожкой</span>
           </div>
           <button class="accent" id="apply-profile">Применить профиль</button>
@@ -116,9 +115,8 @@
         <h2>Мгновенный повтор</h2>
         <div class="card stack">
           <div class="row"><label for="before">Длительность клипа</label><div class="slider"><input type="range" min="1" max="90" id="before" data-pref="before"><output for="before"></output></div></div>
-          <div class="row"><label for="long">Длинный клип</label><div class="slider"><input type="range" min="1" max="90" id="long" data-pref="long"><output for="long"></output></div></div>
         </div>
-        <p class="hint">Одно нажатие сохраняет один клип. Если в буфере меньше времени, сохранится доступный фрагмент.</p>
+        <p class="hint">Если в буфере меньше времени, сохранится доступный фрагмент. Для следующего клипа нужно до 3 секунд нового видео.</p>
         <h2>Папка записей</h2>
         <div class="card row"><div><span id="dir"></span><span class="hint" id="space-quality"></span></div><button data-cmd="folder"><i data-icon="folder"></i>Изменить</button></div>
       </section>
@@ -160,6 +158,11 @@
             <label for="share-overlay">Показывать оверлей на скриншотах и в Discord</label>
             <input id="share-overlay" type="checkbox" role="switch" data-pref="shareOverlay" aria-describedby="share-status">
             <div id="share-status" class="hint share-state" role="status"><strong></strong> <span></span></div>
+          </div>
+          <div class="row notice-option">
+            <label for="notifications">Уведомления поверх окон</label>
+            <input id="notifications" type="checkbox" role="switch" data-pref="notifications">
+            <button id="test-notice" data-cmd="test-notice" title="Показать пробное уведомление" aria-label="Проверить уведомления" disabled><i data-icon="bell"></i>Проверить</button>
           </div>
         </div>
         <h2>Управление захватом</h2>
@@ -235,8 +238,7 @@
         </div>
         <div class="buffer-meter" aria-hidden="true"><div id="buffer-fill"></div></div>
         <div class="widget-actions clip-actions">
-          <button class="accent" data-overlay-cmd="clip"><span>Клип</span><kbd></kbd></button>
-          <button data-overlay-cmd="long"><span>Длинный</span><kbd></kbd></button>
+          <button class="accent" data-overlay-cmd="clip"><i data-icon="film"></i><span>Сохранить клип</span><kbd></kbd></button>
         </div>
       </div>
     </section>
@@ -311,10 +313,17 @@
     <div id="bar-options" class="edit-row"><label for="edit-position">Расположение</label>
       <select id="edit-position"><option value="top">Сверху</option><option value="bottom">Снизу</option></select>
     </div>
-    <div class="share-option" id="share-options" hidden>
-      <label for="share-overlay-editor">Показывать оверлей на скриншотах и в Discord</label>
-      <input id="share-overlay-editor" type="checkbox" role="switch" data-pref="shareOverlay" aria-describedby="share-status-editor">
-      <div id="share-status-editor" class="hint share-state" role="status"><strong></strong> <span></span></div>
+    <div id="share-options" hidden>
+      <div class="share-option">
+        <label for="share-overlay-editor">Показывать оверлей на скриншотах и в Discord</label>
+        <input id="share-overlay-editor" type="checkbox" role="switch" data-pref="shareOverlay" aria-describedby="share-status-editor">
+        <div id="share-status-editor" class="hint share-state" role="status"><strong></strong> <span></span></div>
+      </div>
+      <div class="notice-option">
+        <label for="notifications-editor">Уведомления поверх окон</label>
+        <input id="notifications-editor" type="checkbox" role="switch" data-pref="notifications">
+        <button id="test-notice-editor" data-cmd="test-notice" title="Показать пробное уведомление" aria-label="Проверить уведомления" disabled><i data-icon="bell"></i>Проверить</button>
+      </div>
     </div>
     <div class="materials" role="group" aria-label="Материал">
       <button data-material="glass"><i data-icon="drop"></i>Liquid Glass</button>
@@ -322,7 +331,7 @@
     </div>
     <div class="edit-row"><span id="tone-heading">Акцент</span><div id="edit-swatches" role="group" aria-labelledby="tone-heading"></div></div>
     <div class="edit-range"><label for="edit-opacity">Непрозрачность</label><input id="edit-opacity" type="range" min="35" max="100" step="1"><output for="edit-opacity"></output></div>
-    <div class="edit-range"><label for="edit-scale">Масштаб</label><input id="edit-scale" type="range" min="70" max="140" step="5"><output for="edit-scale"></output></div>
+    <div class="edit-range"><label for="edit-scale">Масштаб</label><input id="edit-scale" title="Масштаб подстраивается под размер экрана" type="range" min="70" max="140" step="5"><output for="edit-scale"></output></div>
     <div class="edit-range" id="dim-options"><label for="edit-dim">Затемнение игры</label><input id="edit-dim" type="range" min="0" max="75"><output for="edit-dim"></output></div>
     <div class="hint" id="edit-hint">Изменения сохраняются автоматически.</div>
     <footer>
