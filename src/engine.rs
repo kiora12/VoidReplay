@@ -168,6 +168,9 @@ impl Request {
 }
 #[derive(Default, Serialize, Clone)]
 pub struct Status {
+    // Confirmation belongs to one opening of this session's overlay.
+    #[serde(skip)]
+    pub overlay_filter: i32,
     pub active: bool,
     pub replay: bool,
     pub recording: bool,
@@ -670,6 +673,10 @@ impl Controller {
                         -1|1=>{c.note(text);stopping=true;}
                         2=>c.status.drops=c.status.drops.saturating_add(v.max(0)),
                         3..=5=>c.status.peaks[k as usize-3]=v,
+                        6 if source.monitor && source.exclude_overlay != 0 && v > 0 => {
+                            c.status.overlay_filter = v;
+                            log(&text);
+                        }
                         _=>log(&text)
                     },
                     Err(_)=>break,

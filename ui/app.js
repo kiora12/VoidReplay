@@ -1017,7 +1017,7 @@
   function syncEditor() {
     const id = targetId(), style = styleOf(id), bar = id === 'toolbar';
     $('widget-options').hidden = bar;
-    $('dim-options').hidden = $('bar-options').hidden = !bar;
+    $('share-options').hidden = $('dim-options').hidden = $('bar-options').hidden = !bar;
     $('edit-visible').checked = !style.hidden;
     $('edit-locked').checked = style.locked;
     $('edit-position').value = style.position;
@@ -1285,6 +1285,28 @@
     overlay.hidden = !open;
     if (open) toggleFor('capture').focus({preventScroll:true});
   }
+  // Keep the user's choice while Windows capture protection is temporarily
+  // forced on. Only the native window can confirm what other apps can see.
+  const shareStates = all('.share-state');
+  function shareStatus() {
+    const visible = !!state.shareOverlayActive, wanted = !!prefs.shareOverlay;
+    let mode = visible ? 'visible' : 'hidden';
+    let status = visible ? 'Виден.' : 'Скрыт.';
+    let hint = 'В Discord выберите весь экран. В клипы и записи VOID оверлей не попадает.';
+    if (wanted && !visible && state.captureMonitor) {
+      mode = 'limited';
+      status = 'Временно скрыт.';
+      hint = 'Так оверлей не попадает в захват монитора. Показ возобновится после остановки записи и повтора.';
+    } else if (visible !== wanted) {
+      mode = 'limited';
+      hint = 'Изменение ещё не применено.';
+    }
+    for (const node of shareStates) {
+      if (node.dataset.state !== mode) node.dataset.state = mode;
+      put(node.firstElementChild,status);
+      put(node.lastElementChild,hint);
+    }
+  }
   let fullKey = '';
   function render(force = false) {
     const {active,replay,recording,paused,runningSettings} = state;
@@ -1305,6 +1327,7 @@
       bindings();
       appearance();
     }
+    shareStatus();
     if (overlayOpen) { drawOverlay(); return; }
     const encoderChange = active && runningSettings && !!runningSettings.fastNvenc !== !!prefs.fastNvenc;
     const changes = encoderChange || (active && runningSettings && modeFields.some(field =>

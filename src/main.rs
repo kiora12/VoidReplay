@@ -19,6 +19,9 @@ struct Source {
     path: String,
     #[serde(skip)]
     hwnd: usize,
+    // Supplied by the UI thread, never taken from preferences or IPC.
+    #[serde(skip)]
+    exclude_overlay: usize,
 }
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -44,6 +47,7 @@ struct Settings {
     dir: String,
     keys: [String; 6],
     global: bool,
+    share_overlay: bool,
     theme: String,
     layout: String,
     accent: String,
@@ -80,6 +84,7 @@ impl Default for Settings {
                 .to_string(),
             keys: ["PgDn", "Shift+PgDn", "F9", "Shift+F9", "F10", "Ctrl+Alt+V"].map(String::from),
             global: false,
+            share_overlay: false,
             theme: "void".into(),
             layout: "compact".into(),
             accent: "violet".into(),

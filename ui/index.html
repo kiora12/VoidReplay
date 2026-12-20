@@ -156,6 +156,11 @@
         <div class="card stack">
           <div class="row"><span id="accent-label">Цвет акцента</span><div class="swatches" id="accents" role="group" aria-labelledby="accent-label"></div></div>
           <div class="row"><label for="layout">Плотность</label><select id="layout" data-pref="layout"><option value="compact">Компактная</option><option value="wide">Свободная</option></select></div>
+          <div class="row share-option">
+            <label for="share-overlay">Показывать оверлей на скриншотах и в Discord</label>
+            <input id="share-overlay" type="checkbox" role="switch" data-pref="shareOverlay" aria-describedby="share-status">
+            <div id="share-status" class="hint share-state" role="status"><strong></strong> <span></span></div>
+          </div>
         </div>
         <h2>Управление захватом</h2>
         <div class="card stack">
@@ -305,6 +310,11 @@
     </div>
     <div id="bar-options" class="edit-row"><label for="edit-position">Расположение</label>
       <select id="edit-position"><option value="top">Сверху</option><option value="bottom">Снизу</option></select>
+    </div>
+    <div class="share-option" id="share-options" hidden>
+      <label for="share-overlay-editor">Показывать оверлей на скриншотах и в Discord</label>
+      <input id="share-overlay-editor" type="checkbox" role="switch" data-pref="shareOverlay" aria-describedby="share-status-editor">
+      <div id="share-status-editor" class="hint share-state" role="status"><strong></strong> <span></span></div>
     </div>
     <div class="materials" role="group" aria-label="Материал">
       <button data-material="glass"><i data-icon="drop"></i>Liquid Glass</button>

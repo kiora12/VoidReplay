@@ -30,6 +30,7 @@ unsafe extern "C" {
         fps: i32,
         bitrate: i32,
         fast: i32,
+        exclude_overlay: usize,
     ) -> i32;
     fn vr_audio(
         s: Sink,
@@ -140,6 +141,7 @@ pub fn sources() -> Vec<Source> {
             (*p.cast::<Vec<Source>>()).push(Source {
                 id,
                 hwnd,
+                exclude_overlay: 0,
                 pid,
                 monitor: m != 0,
                 name: string(name),
@@ -318,6 +320,7 @@ pub fn spawn(
                     s.fps,
                     s.mbps * 1_000_000,
                     s.fast_nvenc as i32,
+                    source.exclude_overlay,
                 )
             }
         };

@@ -228,6 +228,8 @@ struct Catalog {
 
 unsafe extern "C" {
     fn vr_set_root(hwnd: usize);
+    fn vr_overlay_affinity(hwnd: usize, share: i32) -> u32;
+    fn vr_request_overlay_filter() -> i32;
     fn vr_restore_focus();
     fn vr_test_notice() -> i32;
 }
@@ -311,6 +313,9 @@ fn make_surface(
 struct App {
     settings: Settings,
     live: Option<Settings>,
+    capture_monitor: bool,
+    filter_request: i32,
+    share_overlay_active: bool,
     sources: Vec<Source>,
     mics: Vec<Value>,
     clips: Vec<Value>,
@@ -368,6 +373,9 @@ impl App {
         let mut a = Self {
             settings,
             live: None,
+            capture_monitor: false,
+            filter_request: 0,
+            share_overlay_active: false,
             sources: vec![],
             mics: vec![],
             clips: vec![],
@@ -413,6 +421,37 @@ impl App {
         };
         a.refresh();
         a
+    }
+    fn request_filter(&mut self) {
+        if self.capture_monitor
+            && self.overlay
+            && self.visible
+            && self.probe.is_none()
+            && self.filter_request == 0
+        {
+            // SAFETY: this UI thread is the sole writer to the native request counter.
+            self.filter_request = unsafe { vr_request_overlay_filter() };
+        }
+    }
+    fn apply_sharing(&mut self, hosts: &Hosts, requested: bool) -> Result<()> {
+        let filtered = self.filter_request > 0 && self.st.overlay_filter == self.filter_request;
+        let share = can_share_overlay(requested, self.capture_monitor, filtered);
+        // SAFETY: the two windows outlive this UI callback. Only VOID's overlay
+        // may be made visible to external capture, never the main panel.
+        let error =
+            unsafe { vr_overlay_affinity(hosts.overlay.window.hwnd() as usize, i32::from(share)) };
+        ensure!(
+            error == 0,
+            "Windows не смогла изменить видимость оверлея для захвата (код {error})"
+        );
+        self.share_overlay_active = share;
+        if self.diagnostic {
+            log(&format!(
+                "Overlay sharing: requested={requested} monitor={} filtered={} active={share}",
+                self.capture_monitor, filtered
+            ));
+        }
+        Ok(())
     }
     fn persist(&self) -> Result<()> {
         let mut config = self.settings.clone();
@@ -521,6 +560,13 @@ impl App {
     fn show(&mut self, hosts: &Hosts, overlay: bool) {
         let (w, view) = hosts.active(overlay);
         let (other, other_view) = hosts.active(!overlay);
+        // A delayed acknowledgement for a previous opening cannot unprotect
+        // this one. Force WDA before showing the window again.
+        self.filter_request = 0;
+        if overlay && let Err(e) = self.apply_sharing(hosts, self.settings.share_overlay) {
+            self.say(e.to_string(), hosts.active(self.overlay).0);
+            return;
+        }
         // Keep the game HWND for focus restoration before hiding the panel.
         // SAFETY: both roots are our own top-level Tao windows and are alive.
         unsafe { vr_set_root(w.hwnd() as usize) };
@@ -599,7 +645,7 @@ impl App {
     fn shortcuts(&self, test: bool) -> Result<()> {
         bind(&self.settings, self.game(), self.editing, test)
     }
-    fn start(&mut self, cmd: &str, t: i64) -> Result<()> {
+    fn start(&mut self, hosts: &Hosts, cmd: &str, t: i64) -> Result<()> {
         if let Some(s) = self.session.as_ref() {
             ensure!(s.send(cmd, t), "Команда не отправлена. Повторите ещё раз");
             return Ok(());
@@ -608,12 +654,22 @@ impl App {
             matches!(cmd, "record" | "replay"),
             "Сначала включите запись или повтор"
         );
-        let target = win::sources()
+        let mut target = win::sources()
             .into_iter()
             .find(|x| x.id == self.settings.source)
             .context("Выберите доступное окно игры")?;
         self.settings.validate(&target)?;
         fs::create_dir_all(&self.settings.dir).context("Не удалось открыть папку записей")?;
+        // Close the capture gap BEFORE creating a monitor session. Do not rely
+        // on the selected source after startup: users may change it mid-session.
+        if target.monitor {
+            self.apply_sharing(hosts, false)
+                .context("Не удалось скрыть оверлей перед захватом монитора")?;
+            target.exclude_overlay = hosts.overlay.window.hwnd() as usize;
+        }
+        self.capture_monitor = target.monitor;
+        self.filter_request = 0;
+        self.st.overlay_filter = 0;
         self.live = Some(self.settings.clone());
         self.st.active = true;
         self.st.replay = cmd == "replay";
@@ -625,9 +681,10 @@ impl App {
             self.tx.as_ref().unwrap().clone(),
             self.budget.clone(),
         ));
+        self.request_filter();
         Ok(())
     }
-    fn change(&mut self, mut cfg: Settings) -> Result<()> {
+    fn change(&mut self, hosts: &Hosts, mut cfg: Settings) -> Result<()> {
         cfg.dir = self.settings.dir.clone();
         cfg.other.remove("approvedAppPath");
         if cfg.keys != self.settings.keys {
@@ -650,6 +707,9 @@ impl App {
         let update_keys = cfg.keys != self.settings.keys
             || cfg.global != self.settings.global
             || cfg.source != self.settings.source;
+        if cfg.share_overlay != self.settings.share_overlay {
+            self.apply_sharing(hosts, cfg.share_overlay)?;
+        }
         self.settings = cfg;
         self.persist()?;
         if update_keys {
@@ -665,6 +725,7 @@ impl App {
                 self.refresh();
             }
             "settings" => self.change(
+                hosts,
                 serde_json::from_value(v["settings"].clone()).context("Проверьте параметры")?,
             )?,
             "editing" => {
@@ -688,7 +749,9 @@ impl App {
                     self.gallery()
                 }
             }
-            "replay" | "record" | "pause" | "clip" | "long" | "mark" => self.start(cmd, t)?,
+            "replay" | "record" | "pause" | "clip" | "long" | "mark" => {
+                self.start(hosts, cmd, t)?
+            }
             "open" => {
                 fs::create_dir_all(&self.settings.dir)?;
                 Command::new("explorer.exe")
@@ -758,6 +821,7 @@ impl App {
             "painted" => {
                 if self.probe.is_some_and(|(id, _, _)| v["id"] == id) {
                     self.probe = None;
+                    self.request_filter();
                 }
             }
             "quit" => return Ok(true),
@@ -814,7 +878,16 @@ impl App {
             .unwrap_or_default();
         for update in updates {
             match update {
-                Update::State(st) => self.st = st,
+                Update::State(st) => {
+                    let changed = self.st.overlay_filter != st.overlay_filter;
+                    self.st = st;
+                    if self.capture_monitor && changed {
+                        if let Err(e) = self.apply_sharing(hosts, self.settings.share_overlay) {
+                            self.say(e.to_string(), w);
+                        }
+                        dirty = true;
+                    }
+                }
                 Update::Info(m) => {
                     self.say(m, w);
                     dirty = true
@@ -823,6 +896,12 @@ impl App {
                     self.session = None;
                     self.live = None;
                     self.st = Status::default();
+                    self.filter_request = 0;
+                    if std::mem::take(&mut self.capture_monitor)
+                        && let Err(e) = self.apply_sharing(hosts, self.settings.share_overlay)
+                    {
+                        self.say(e.to_string(), w);
+                    }
                     self.gallery();
                     dirty = true;
                     let _ = self.shortcuts(false);
@@ -861,7 +940,7 @@ impl App {
                         }
                         self.settings.source = found.id.clone();
                         let _ = self.shortcuts(false);
-                        if let Err(e) = self.start("record", win::now()) {
+                        if let Err(e) = self.start(hosts, "record", win::now()) {
                             self.say(e.to_string(), w)
                         }
                     }
@@ -939,6 +1018,8 @@ impl App {
             state["messageId"] = json!(self.message_id);
             state["freeBytes"] = json!(self.free);
             state["overlay"] = json!(self.overlay);
+            state["captureMonitor"] = json!(self.capture_monitor);
+            state["shareOverlayActive"] = json!(self.share_overlay_active);
             state["clips"] = json!(&self.clips);
             state["recoverable"] = json!(if self.st.active {
                 0
@@ -971,6 +1052,9 @@ impl App {
             }
         }
     }
+}
+fn can_share_overlay(requested: bool, monitor: bool, filtered: bool) -> bool {
+    requested && (!monitor || filtered)
 }
 fn html(overlay: bool) -> String {
     let kind = if overlay { "overlay" } else { "panel" };
@@ -1045,12 +1129,23 @@ pub fn launch() -> Result<()> {
         "Не удалось создать окно уведомлений VOID"
     );
     let mut app = App::init(library, test_dir.as_deref());
+    if let Err(e) = app.apply_sharing(&hosts, app.settings.share_overlay) {
+        app.say(e.to_string(), window);
+    }
     if live_check {
         let src = fixture(args[2].to_string_lossy().parse::<u32>()?)?;
         app.settings.source = src.id;
         app.settings.before = 4;
 
-        app.start("replay", win::now())?;
+        app.start(&hosts, "replay", win::now())?;
+        // Exercise real window capture with external overlay visibility enabled.
+        let mut cfg = app.settings.clone();
+        cfg.share_overlay = true;
+        app.change(&hosts, cfg)?;
+        ensure!(
+            app.share_overlay_active,
+            "Оверлей недоступен для скриншотов при захвате окна"
+        );
     }
     // Normal launches stay in the tray. Only user requests show the panel.
     if (diagnostic && !standalone) || args.first().is_some_and(|s| s == "--panel") {
@@ -1098,6 +1193,20 @@ pub fn launch() -> Result<()> {
                 for (from_overlay,v,t) in rx.try_iter().take(96) {
                     // Ignore late events from a window that was just hidden.
                     if from_overlay!=app.overlay || !app.visible {continue;}
+                    if standalone && from_overlay && v["cmd"]=="settings" {
+                        if let Some(share)=v["settings"]["shareOverlay"].as_bool() {
+                            let mut cfg=app.settings.clone();
+                            cfg.share_overlay=share;
+                            if let Err(e)=app.change(&hosts,cfg) {
+                                log(&format!("Share toggle failed: {e:#}"));
+                                failed=true;
+                                quit=true;
+                                break;
+                            }
+                            app.paint=Instant::now()-Duration::from_secs(2);
+                        }
+                        continue;
+                    }
                     if let Some(test)=tray.as_mut(){test.ipc(&v);}
                     if check && v["cmd"]=="checked"{
                         log(&format!("WebView check: {}",v["result"]));
@@ -1175,6 +1284,30 @@ pub fn launch() -> Result<()> {
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn overlay_sharing_requires_a_clean_video_source() {
+        use super::*;
+        for (monitor, filtered) in [(false, false), (true, false), (true, true), (false, true)] {
+            assert!(!can_share_overlay(false, monitor, filtered));
+        }
+        assert!(can_share_overlay(true, false, false));
+        assert!(!can_share_overlay(true, true, false));
+        assert!(can_share_overlay(true, true, true));
+    }
+    #[test]
+    fn overlay_sharing_opt_in_survives_restart() {
+        use super::*;
+        let mut prefs: Settings =
+            serde_json::from_value(json!({"overlayLayout":{"clips":{"hidden":true}}})).unwrap();
+        assert!(!prefs.share_overlay);
+        prefs.share_overlay = true;
+        let stored = serde_json::to_value(&prefs).unwrap();
+        assert_eq!(stored["shareOverlay"], true);
+        assert!(stored.get("shareOverlayActive").is_none());
+        let restored: Settings = serde_json::from_value(stored).unwrap();
+        assert!(restored.share_overlay);
+        assert_eq!(restored.other, prefs.other);
+    }
     #[test]
     fn existing_settings_keep_p4_until_selected() {
         use super::*;

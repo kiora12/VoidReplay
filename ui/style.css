@@ -597,6 +597,19 @@ body.overlay-active .overlay-dialog { --surface-alpha:.96; --edge:#f0f3ff26; --m
 .edit-row { margin:18px 0 }
 #widget-options label { flex:1; cursor:pointer }
 #widget-options label+label { margin-left:12px; padding-left:22px; border-left:1px solid var(--edge) }
+.share-option {
+  display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; gap:4px 14px;
+}
+.share-option label { font-weight:550; cursor:pointer }
+.share-option .share-state { grid-column:1/-1; margin:0; line-height:1.45 }
+.share-state strong { color:var(--text); font-weight:600 }
+.share-state[data-state=visible] strong { color:var(--live) }
+.share-state[data-state=limited] strong { color:var(--warning) }
+#share-options { padding:13px 0; margin-bottom:16px; border-block:1px solid var(--edge) }
+@media (max-height:700px) {
+  #widget-editor .edit-row,#widget-editor .edit-range { margin:11px 0 }
+  #share-options { padding:9px 0; margin-bottom:11px }
+}
 #edit-position { min-width:131px; padding:4px 12px; min-height:33px }
 .materials button { flex:1; min-height:42px }
 #edit-swatches { gap:9px }

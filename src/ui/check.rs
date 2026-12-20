@@ -430,6 +430,7 @@ pub(super) struct Standalone {
     since: Instant,
     count: usize,
     shown: bool,
+    pending: Option<bool>,
 }
 impl Standalone {
     pub(super) fn new() -> Self {
@@ -437,6 +438,7 @@ impl Standalone {
             since: Instant::now(),
             count: 0,
             shown: false,
+            pending: None,
         }
     }
     pub(super) fn step(&mut self, hosts: &Hosts, app: &mut App) -> Result<bool> {
@@ -456,7 +458,31 @@ impl Standalone {
             return Ok(false);
         }
         if self.count == 5 {
+            ensure!(
+                !app.settings.share_overlay && !app.share_overlay_active,
+                "Не отключился показ оверлея"
+            );
             return Ok(true);
+        }
+        if self.shown {
+            if let Some(target) = self.pending {
+                if app.settings.share_overlay != target || app.share_overlay_active != target {
+                    return Ok(false);
+                }
+                self.pending = None;
+                log(&format!("Share toggle in WebView: {target}"));
+            } else if matches!(self.count, 0 | 2) {
+                self.pending = Some(self.count == 0);
+                hosts.overlay.view.evaluate_script(
+                    "document.getElementById('overlay-style').click();document.getElementById('share-overlay-editor').click();"
+                )?;
+                return Ok(false);
+            } else {
+                ensure!(
+                    app.share_overlay_active == (self.count == 1),
+                    "Состояние показа сменилось после повторного открытия"
+                );
+            }
         }
         app.action(hosts, json!({"cmd":"toggle"}), win::now())?;
         if self.shown {

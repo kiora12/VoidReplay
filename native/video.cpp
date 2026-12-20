@@ -6,6 +6,7 @@
 #include "vr.h"
 #include "frame_clock.h"
 #include <windows.h>
+#include <dwmapi.h>
 #include <d3d11_4.h>
 #include <dxgi1_6.h>
 #include <windows.graphics.capture.interop.h>
@@ -14,6 +15,7 @@
 #include <winrt/Windows.Graphics.Capture.h>
 #include <winrt/Windows.Graphics.DirectX.Direct3D11.h>
 #include <winrt/Windows.System.Profile.h>
+#include "overlay_capture.h"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -34,6 +36,9 @@ extern "C" {
 #pragma comment(lib, "user32.lib")
 
 namespace {
+// A process has at most one capture controller. Only the UI thread issues
+// requests. The WGC thread acknowledges them through its own session's sink.
+std::atomic<int> overlayRequest{0};
 using winrt::com_ptr;
 using namespace winrt::Windows::Graphics::Capture;
 using winrt::Windows::Graphics::SizeInt32;
@@ -438,7 +443,8 @@ struct Capture {
     }
 };
 
-void record(Sink sink, uintptr_t target, bool monitor, int width, int height, int fps, int bitrate, bool fast) {
+void record(Sink sink, uintptr_t target, bool monitor, int width, int height, int fps, int bitrate,
+            bool fast, uintptr_t excludeOverlay) {
     if (!target || width < 2 || height < 2 || width > 8192 || height > 8192 ||
         (width & 1) || (height & 1) || fps < 1 || fps > 240 || bitrate < 1000)
         throw Error("Проверьте выбранное окно, размер видео, частоту и битрейт.");
@@ -488,6 +494,10 @@ void record(Sink sink, uintptr_t target, bool monitor, int width, int height, in
     });
     capture.session = capture.pool.CreateCaptureSession(item);
     if (sink.stopped(sink.ctx)) return;
+    // A hidden HWND can appear in the exclusion list but fail to be excluded
+    // after ShowWindow. WDA stays in force until the visible HWND is filtered.
+    const bool needExclusion = monitor && excludeOverlay != 0;
+    int handledRequest = 0;
     capture.session.StartCapture();
     const auto started = GetTickCount64();
     auto nextDeviceCheck = started + 1000;
@@ -496,6 +506,20 @@ void record(Sink sink, uintptr_t target, bool monitor, int width, int height, in
     const auto drop = [&](int n) { sink.event(sink.ctx, 2, n, "Пропущены кадры захвата"); };
     try {
         while (!sink.stopped(sink.ctx) && !wake->closed.load()) {
+            if (needExclusion) {
+                const int request = overlayRequest.load(std::memory_order_acquire);
+                if (request != handledRequest && request > 0) {
+                    handledRequest = request;
+                    const HWND overlay = reinterpret_cast<HWND>(excludeOverlay);
+                    if (IsWindowVisible(overlay) &&
+                        exclude_overlay(capture.session, excludeOverlay) &&
+                        IsWindowVisible(overlay) && request == overlayRequest.load(std::memory_order_acquire)) {
+                        sink.event(sink.ctx, 6, request, "WGC: оверлей исключён только из записи VOID");
+                    } else {
+                        sink.event(sink.ctx, 0, 0, "WGC: действует общее скрытие оверлея");
+                    }
+                }
+            }
             if (wake->closed.load()) break;
             const auto now = GetTickCount64();
             if (now >= nextDeviceCheck) {
@@ -568,7 +592,18 @@ void record(Sink sink, uintptr_t target, bool monitor, int width, int height, in
 }
 } // namespace
 
-extern "C" int vr_video(Sink sink, uintptr_t hwnd, int monitor, int width, int height, int fps, int bitrate, int fast) {
+extern "C" int vr_request_overlay_filter() {
+    // Called on the UI thread after WebView has painted. Keep compositor
+    // waits off the WGC/NVENC thread, even when the game is under load.
+    if (FAILED(DwmFlush())) return 0;
+    const int previous = overlayRequest.load(std::memory_order_relaxed);
+    const int next = previous == INT_MAX ? 1 : previous + 1;
+    overlayRequest.store(next, std::memory_order_release);
+    return next;
+}
+
+extern "C" int vr_video(Sink sink, uintptr_t hwnd, int monitor, int width, int height, int fps,
+                        int bitrate, int fast, uintptr_t excludeOverlay) {
     if (!sink.stopped || !sink.config || !sink.packet || !sink.event) return -1;
     try {
         Apartment apartment;
@@ -578,7 +613,7 @@ extern "C" int vr_video(Sink sink, uintptr_t hwnd, int monitor, int width, int h
             const auto text = "Windows, сборка " + std::to_string((v >> 16) & 65535) + "." + std::to_string(v & 65535);
             sink.event(sink.ctx, 0, 0, text.c_str());
         } catch (...) {} // Version information is optional.
-        record(sink, hwnd, monitor != 0, width, height, fps, bitrate, fast != 0);
+        record(sink, hwnd, monitor != 0, width, height, fps, bitrate, fast != 0, excludeOverlay);
         return 0;
     } catch (const winrt::hresult_error& e) {
         try {

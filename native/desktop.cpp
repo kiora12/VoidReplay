@@ -64,7 +64,7 @@ int state=-1;
 UINT taskbar=0;
 bool diagnostic=false;
 void (*wake_ui)() = nullptr;
-constexpr auto hostTitle=L"VoidReplay.Instance.0.1.5";
+constexpr auto hostTitle=L"VoidReplay.Instance.0.1.6";
 constexpr auto className=L"VoidReplayHostV1";
 void push(int index) {
     if(index==6 && actionCount && actions[(firstAction+actionCount-1)%actions.size()].first==6)return;
@@ -323,7 +323,6 @@ extern "C" void vr_set_root(uintptr_t hwnd){
             SetWindowPos(next,nullptr,0,0,0,0,SWP_FRAMECHANGED|SWP_NOMOVE|SWP_NOSIZE|
                          SWP_NOZORDER|SWP_NOACTIVATE);
         }
-        if(!diagnostic)SetWindowDisplayAffinity(next,WDA_EXCLUDEFROMCAPTURE);
     }else{
         previous=nullptr;
         previousPid=0;
@@ -332,6 +331,25 @@ extern "C" void vr_set_root(uintptr_t hwnd){
     if(capture&&panel&&panel!=next&&(capture==panel||IsChild(panel,capture)))ReleaseCapture();
     panel=next;
     bind();
+}
+// Only change the top-level overlay. The main panel and native notices retain
+// their permanent exclusion regardless of the user preference.
+extern "C" DWORD vr_overlay_affinity(uintptr_t hwnd, int share){
+    const auto window=reinterpret_cast<HWND>(hwnd);
+    if(!host || !window || window==host || window==mainPanel || window==toast ||
+       GetWindowThreadProcessId(window,nullptr)!=GetCurrentThreadId() ||
+       GetAncestor(window,GA_ROOT)!=window) return ERROR_INVALID_WINDOW_HANDLE;
+    const DWORD desired=share?WDA_NONE:WDA_EXCLUDEFROMCAPTURE;
+    if(share && IsWindowVisible(window) && FAILED(DwmFlush())) return ERROR_GEN_FAILURE;
+    if(!SetWindowDisplayAffinity(window,desired)){
+        const DWORD error=GetLastError();
+        return error?error:ERROR_GEN_FAILURE;
+    }
+    // Some compositors cannot report affinity for non-layered windows.
+    DWORD applied=0;
+    if(GetWindowDisplayAffinity(window,&applied) && applied!=desired) return ERROR_INVALID_DATA;
+    if(!share && IsWindowVisible(window) && FAILED(DwmFlush())) return ERROR_GEN_FAILURE;
+    return ERROR_SUCCESS;
 }
 extern "C" void vr_restore_focus(){
     const auto target=std::exchange(previous,nullptr);

@@ -4,8 +4,8 @@ const load=name=>readFileSync(join(__dirname,'..','ui',name),'utf8');
 const data = {
 sources:[{id:"w:7",name:"Тестовое окно",pid:7,monitor:false,exe:"test.exe"},{id:"w:8",name:"Второе окно",pid:8,monitor:false,exe:"test2.exe"},{id:"m:1",name:"Монитор 1",pid:0,monitor:true}],
   mics:[{id:"a", name:"Имитация микрофона"}],active:false,replay:false,recording:false,paused:false,seconds:0,elapsed:0,peaks:[0,0,0],message:"",drops:0,
-  clips:[],recoverable:0,
-  settings:{source:"",audio:"game",mic:"",chat:0,separate:false,volumes:[100,100,100],bitrates:[320,128,192],width:1920,height:1080,fps:60,mbps:20,before:30,long:90,dir:"C:\\Video",keys:["PgDn","Shift+PgDn","F9","Shift+F9","F10","Ctrl+Alt+V"],global:false,theme:"void",layout:"compact",accent:"violet",position:"right",primary:"replay",order:["replay","clip","long","record","pause","mark"],auto:false}
+  clips:[],recoverable:0,shareOverlayActive:false,captureMonitor:false,
+  settings:{shareOverlay:false,source:"",audio:"game",mic:"",chat:0,separate:false,volumes:[100,100,100],bitrates:[320,128,192],width:1920,height:1080,fps:60,mbps:20,before:30,long:90,dir:"C:\\Video",keys:["PgDn","Shift+PgDn","F9","Shift+F9","F10","Ctrl+Alt+V"],global:false,theme:"void",layout:"compact",accent:"violet",position:"right",primary:"replay",order:["replay","clip","long","record","pause","mark"],auto:false}
 };
 Object.assign(data.settings,{source:'w:7',mic:'a',separate:true,fastNvenc:true,mbps:25});
 data.sources[0].name='Deadlock'; data.sources[0].exe='deadlock.exe';
@@ -14,11 +14,16 @@ Object.assign(data,{overlay:true,replay:true,recording:false,active:true,freeByt
 (async()=>{
 const browser=await chromium.launch({executablePath:"C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",headless:true,args:["--disable-gpu","--disable-background-networking","--no-first-run"]});
 try{
+const errors=[];
+async function surface(kind,initial) {
 const page=await browser.newPage({viewport:{width:1920,height:1080}});
-page.setDefaultTimeout(2500);const errors=[];page.on("pageerror",err=>{errors.push(err.message);console.log("Error",err)});
+page.setDefaultTimeout(2500);page.on("pageerror",err=>{errors.push(err.message);console.log("Error",err)});
 await page.route("**/*",route=>route.abort());
-await page.setContent(load("index.html").replace('<html lang="ru">','<html lang="ru" data-surface="overlay">').replace('<link rel="stylesheet" href="style.css">',()=>"<style>"+load("style.css")+"</style>").replace('<script src="app.js"></script>',()=>"<script>"+load("app.js")+"</script>"));
-await page.evaluate(data=>{window.log=[];window.mock=data;window.ipc={postMessage:s=>{const command=JSON.parse(s);log.push(command);if(command.settings) mock.settings=command.settings;}};update(mock)},data);
+await page.setContent(load("index.html").replace('<html lang="ru">','<html lang="ru" data-surface="'+kind+'">').replace('<link rel="stylesheet" href="style.css">',()=>"<style>"+load("style.css")+"</style>").replace('<script src="app.js"></script>',()=>"<script>"+load("app.js")+"</script>"));
+await page.evaluate(data=>{window.log=[];window.mock=data;window.ipc={postMessage:s=>{const command=JSON.parse(s);log.push(command);if(command.settings) mock.settings=command.settings;}};update(mock)},initial);
+return page;
+}
+const page=await surface('overlay',data);
 for (const layout of [{},{capture:{x:0.03,y:0},audio:{x:0.02,y:0.45},clips:{x:0.9,y:0}},
   {capture:{x:0.5,y:0.5,locked:true},audio:{x:0.5,y:0.5},clips:{x:0.5,y:0.5},quality:{x:0.5,y:0.5}},{}]) {
 await page.evaluate(layout=>{mock.settings.overlayLayout=layout;update(mock)},layout);
@@ -54,6 +59,64 @@ await page.click('[data-widget-toggle="'+id+'"]');assert(!(await page.isVisible(
 await page.click('#overlay-style');await page.selectOption('#edit-position','bottom');await page.keyboard.press('Escape');await page.waitForTimeout(100);
 assert((await page.locator('#overlay-toolbar').boundingBox()).y>500);
 for(const id of ['audio','quality','gallery']){await page.click('.widget [data-sheet="'+id+'"]');assert(await page.isVisible('#overlay-sheet'));await page.keyboard.press('Escape')}
+// Each document gets the same saved preference, independently from the
+// currently effective display affinity reported by the host.
+const sync = (doc,changes) => doc.evaluate(patch=>update(Object.assign(mock,patch)),changes);
+async function checkSharing(doc,suffix,checked,status,detail) {
+  const input='#share-overlay'+suffix, label='#share-status'+suffix;
+  assert(await doc.isVisible(input));
+  assert.equal(await doc.isChecked(input),checked);
+  assert.equal(await doc.innerText(label+' strong'),status);
+  assert.match(await doc.innerText(label+' span'),detail);
+}
+async function setSharing(doc,suffix,enabled) {
+  const before=await doc.evaluate(()=>log.length);
+  await doc.locator('#share-overlay'+suffix).setChecked(enabled);
+  const commands=await doc.evaluate(n=>log.slice(n),before);
+  assert.deepEqual(commands.map(c=>c.cmd),['settings']);
+  assert.equal(commands[0].settings.shareOverlay,enabled);
+}
+const saved = doc => doc.evaluate(()=>mock.settings);
+await page.click('#overlay-style');
+await checkSharing(page,'-editor',false,'Скрыт.',/весь экран/);
+await setSharing(page,'-editor',true);
+await checkSharing(page,'-editor',true,'Скрыт.',/ещё не применено/);
+await sync(page,{shareOverlayActive:true});
+await checkSharing(page,'-editor',true,'Виден.',/клипы и записи/);
+await page.selectOption('#edit-target','audio');
+assert(!await page.isVisible('#share-overlay-editor'));
+await page.selectOption('#edit-target','toolbar');
+const monitor={...data.settings,source:'m:1'};
+const panel=await surface('panel',{...data,settings:await saved(page),overlay:false,shareOverlayActive:true});
+await panel.click('[data-nav=style]');
+await checkSharing(panel,'',true,'Виден.',/весь экран/);
+const monitorReplay={captureMonitor:true,shareOverlayActive:false,runningSettings:monitor};
+const monitorRecording={...monitorReplay,replay:false,recording:true};
+const stopped={captureMonitor:false,shareOverlayActive:true,active:false,replay:false,recording:false,runningSettings:null};
+for (const [doc,suffix] of [[panel,''],[page,'-editor']]) {
+  const initial=await saved(doc);
+  for (const capture of [monitorReplay,monitorRecording]) {
+    // Newer Windows can exclude just the overlay from VOID's monitor capture.
+    await sync(doc,{...capture,shareOverlayActive:true});
+    await checkSharing(doc,suffix,true,'Виден.',/весь экран/);
+    // Fallback temporarily excludes it from all captures, preserving the choice.
+    await sync(doc,capture);
+    await checkSharing(doc,suffix,true,'Временно скрыт.',/остановки записи и повтора/);
+  }
+  await sync(doc,stopped);
+  await checkSharing(doc,suffix,true,'Виден.',/весь экран/);
+  assert.deepEqual(await saved(doc),initial);
+}
+await sync(panel,{...monitorRecording,active:true});
+await setSharing(panel,'',false);
+await checkSharing(panel,'',false,'Скрыт.',/весь экран/);
+await setSharing(panel,'',true);
+await checkSharing(panel,'',true,'Временно скрыт.',/возобновится/);
+await setSharing(panel,'',false);
+await sync(page,{settings:await saved(panel),shareOverlayActive:false});
+await checkSharing(page,'-editor',false,'Скрыт.',/весь экран/);
+await page.keyboard.press('Escape');
+console.log('PASS sharing preferences, effective state, selective exclusion and fallback in both documents');
 assert(!await page.evaluate(()=>log.some(c=>c.cmd==='show-panel')));assert.deepEqual(errors,[]);console.log("PASS");
 }finally{await browser.close()}
 })().catch(err=>{console.error(err);process.exitCode=1});
