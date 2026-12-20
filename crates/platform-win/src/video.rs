@@ -1114,9 +1114,16 @@ mod imp {
         }
 
         let window = HWND(target as *mut c_void);
+        let same_window = || {
+            let mut pid = 0;
+            // SAFETY: read back the owner of the captured HWND, never retarget it.
+            let thread = unsafe { GetWindowThreadProcessId(window, Some(&raw mut pid)) };
+            thread != 0 && pid != 0 && pid == source.pid
+        };
         if !source.monitor {
             // SAFETY: validates that target HWND is a real application window.
             let invalid = !unsafe { IsWindow(Some(window)) }.as_bool()
+                || !same_window()
                 // SAFETY: rejects desktop window.
                 || window == unsafe { GetDesktopWindow() }
                 // SAFETY: rejects shell window.
@@ -1160,6 +1167,9 @@ mod imp {
             })?
         };
 
+        if !source.monitor && !same_window() {
+            return Err(PlatformError::msg("Окно игры сменилось. Выберите источник заново."));
+        }
         let wake = Arc::new(WakeEvent::new()?);
         let wake_close = Arc::clone(&wake);
         let close_token = item
@@ -1247,6 +1257,8 @@ mod imp {
         // SAFETY: reads monotonic tick count for device health checks.
         let started = unsafe { GetTickCount64() };
         let mut next_check = started.saturating_add(1000);
+        let mut last_submit_ms = started;
+        let mut rearmed = false;
         let mut clock = FrameClock::new(i64::from(fps));
         let mut captured = 0_u64;
         let mut submitted = 0_u64;
@@ -1256,8 +1268,7 @@ mod imp {
             // SAFETY: reads monotonic tick count.
             let now_ms = unsafe { GetTickCount64() };
             if now_ms >= next_check {
-                // SAFETY: verifies captured window still exists.
-                if !source.monitor && !unsafe { IsWindow(Some(window)) }.as_bool() {
+                if !source.monitor && !same_window() {
                     wake.closed.store(true, Ordering::Release);
                     break;
                 }
@@ -1268,7 +1279,10 @@ mod imp {
                         detail: e.to_string(),
                     }
                 })?;
-                if !encoder.has_output() && now_ms.saturating_sub(started) > 8000 {
+                // Lack of WGC frames is not an encoder failure. Keep the original
+                // capture item alive even if the game started minimized.
+                if submitted >= 4 && !encoder.has_output() && now_ms.saturating_sub(started) > 8000
+                {
                     return Err(PlatformError::msg(
                         "Нет видеопакетов. Разверните игру и проверьте захват и NVENC.",
                     ));
@@ -1280,9 +1294,29 @@ mod imp {
                     current_display = screen;
                     check_sdr(&dxgi, current_display)?;
                 }
+                // Retry a stalled frame pool at most once until a new frame
+                // arrives. Keep the WGC session, HWND and its exclusion list.
+                if !rearmed
+                    && !sink.in_standby()
+                    && now_ms.saturating_sub(last_submit_ms) >= 8000
+                    && crate::capture::idle_ms().is_some_and(|ms| ms < 3000)
+                {
+                    rearmed = true;
+                    if pool.Recreate(&wgc_device, format, depth, pool_size).is_ok() {
+                        sink.emit_event(CaptureEvent::Log(
+                            "WGC · обновлён пул кадров после простоя".into(),
+                        ));
+                    }
+                }
                 next_check = now_ms.saturating_add(1000);
             }
 
+            if sink.in_standby() {
+                // A finite frame pool provides backpressure. Do not copy,
+                // convert or encode desktop frames while the user is away.
+                std::thread::sleep(std::time::Duration::from_millis(150));
+                continue;
+            }
             let Ok(frame) = pool.TryGetNextFrame() else {
                 // SAFETY: waits for next frame notification or 80ms health-check deadline.
                 if unsafe { WaitForSingleObject(wake.handle, 80) } == WAIT_FAILED {
@@ -1325,6 +1359,8 @@ mod imp {
                 sink.emit_packet(TrackId::Video, pkt.pts_us, pkt.duration_us, pkt.is_idr, pkt.data);
             })?;
             clock.submit(pts_us);
+            last_submit_ms = now_ms;
+            rearmed = false;
             submitted = submitted.saturating_add(1);
         }
 

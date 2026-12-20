@@ -125,6 +125,7 @@ pub(super) fn range<N: egui::emath::Numeric + std::fmt::Display>(
 }
 
 const fn choose_video(cfg: &mut Settings, fps: i32, fast: bool) {
+    cfg.potato = false;
     cfg.width = 1920;
     cfg.height = 1080;
     cfg.fps = fps;
@@ -170,7 +171,8 @@ fn modes(ui: &mut Ui, c: Colors, cfg: &mut Settings) -> bool {
         for (name, fps, fast) in
             [("Экономный", 30, false), ("Обычный", 60, false), ("Лёгкий 60", 60, true)]
         {
-            let selected = cfg.height == 1080
+            let selected = !cfg.potato
+                && cfg.height == 1080
                 && cfg.fps == fps
                 && cfg.fast_nvenc == fast
                 && (!fast || cfg.mbps == 25);
@@ -187,6 +189,31 @@ fn modes(ui: &mut Ui, c: Colors, cfg: &mut Settings) -> bool {
         "«Лёгкий 60» ускоряет кодирование. При 25 вместо 20 Мбит/с видео занимает примерно на 25% больше места. В сложных сценах качество может отличаться.",
     );
     ui.add_space(4.);
+    card(ui, c, |ui| {
+        row(
+            ui,
+            43.,
+            |ui| {
+                ui.label(RichText::new("Potato Mode · только клипы").strong().color(c.fg));
+                hint(
+                    ui,
+                    c,
+                    "720p30 · 8 Мбит/с · NVENC P2. Без автозаписи, анимаций и размытия. Звук и длина клипа сохраняются.",
+                );
+            },
+            |ui| {
+                changed |= toggle(ui, &mut cfg.potato, c.accent);
+            },
+        );
+    });
+    if cfg.potato {
+        hint(
+            ui,
+            c,
+            "Включите повтор в разделе «Захват». Выключите Potato Mode, чтобы вернуть свои параметры видео.",
+        );
+        return changed;
+    }
     let mut preset = cfg.clone();
     profile(&mut preset);
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 120.), egui::Sense::hover());
@@ -195,7 +222,7 @@ fn modes(ui: &mut Ui, c: Colors, cfg: &mut Settings) -> bool {
     let button = egui::Rect::from_center_size(r.right_center() - vec2(109., 0.), vec2(178., 38.));
     let usage = format!("Около {} с выбранными дорожками", per_hour(&preset));
     for (offset, text, size, heading, fg) in [
-        (27., "1080p60 · RTX 2060 Super", 16., true, c.fg),
+        (27., "Стандартный профиль · 1080p60", 16., true, c.fg),
         (50., "NVENC P4 · 20 Мбит/с · AAC 320 / 128 / 192 кбит/с", 13., false, c.sub),
         (72., "Клип за последние 30 секунд", 13., false, c.sub),
         (94., usage.as_str(), 13., false, c.accent),
@@ -217,15 +244,7 @@ fn modes(ui: &mut Ui, c: Colors, cfg: &mut Settings) -> bool {
     changed
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "the video and replay controls apply one coherent settings update per frame"
-)]
-pub fn render(ui: &mut Ui, state: &UiState, commands: &mut Vec<UiCommand>) {
-    let mut cfg = state.settings.clone();
-    let c = theme::colors(&cfg.theme, &cfg.accent);
-    let mut changed = modes(ui, c, &mut cfg);
-    ui.add_space(8.);
+fn video_controls(ui: &mut Ui, c: Colors, cfg: &mut Settings, changed: &mut bool, state: &UiState) {
     title(ui, "Параметры видео");
     card(ui, c, |ui| {
         ui.spacing_mut().item_spacing.y = 8.;
@@ -242,7 +261,7 @@ pub fn render(ui: &mut Ui, state: &UiState, commands: &mut Vec<UiCommand>) {
                         if ui.selectable_label(cfg.height == h, format!("{w} × {h}")).clicked() {
                             cfg.width = w;
                             cfg.height = h;
-                            changed = true;
+                            *changed = true;
                         }
                     }
                 });
@@ -258,7 +277,7 @@ pub fn render(ui: &mut Ui, state: &UiState, commands: &mut Vec<UiCommand>) {
             |ui| {
                 field(ui, c, "fps", &format!("{} кадр/с", cfg.fps), |ui| {
                     for fps in [60, 30] {
-                        changed |= ui
+                        *changed |= ui
                             .selectable_value(&mut cfg.fps, fps, format!("{fps} кадр/с"))
                             .changed();
                     }
@@ -273,7 +292,7 @@ pub fn render(ui: &mut Ui, state: &UiState, commands: &mut Vec<UiCommand>) {
                 ui.label(RichText::new("Битрейт видео").monospace());
             },
             |ui| {
-                changed |= range(ui, c, &mut cfg.mbps, 5..=80, " Мбит/с", 85.);
+                *changed |= range(ui, c, &mut cfg.mbps, 5..=80, " Мбит/с", 85.);
             },
         );
         ui.separator();
@@ -285,7 +304,7 @@ pub fn render(ui: &mut Ui, state: &UiState, commands: &mut Vec<UiCommand>) {
                 hint(ui, c, "При отключении вернётся P4 с текущим битрейтом и разрешением.");
             },
             |ui| {
-                changed |= toggle(ui, &mut cfg.fast_nvenc, c.accent);
+                *changed |= toggle(ui, &mut cfg.fast_nvenc, c.accent);
             },
         );
         ui.separator();
@@ -307,11 +326,53 @@ pub fn render(ui: &mut Ui, state: &UiState, commands: &mut Vec<UiCommand>) {
             },
             |ui| {
                 ui.add_enabled_ui(enabled, |ui| {
-                    changed |= toggle(ui, &mut cfg.auto, c.accent);
+                    *changed |= toggle(ui, &mut cfg.auto, c.accent);
                 });
             },
         );
     });
+}
+
+fn format_choice(ui: &mut Ui, c: Colors, cfg: &mut Settings) -> bool {
+    let mut changed = false;
+    ui.add_space(8.);
+    title(ui, "Формат файла");
+    card(ui, c, |ui| {
+        ui.horizontal(|ui| {
+            let width = (-3_f32).mul_add(ui.spacing().item_spacing.x, ui.available_width()) / 4.;
+            for (id, name) in [("mp4", "MP4"), ("mkv", "MKV"), ("mov", "MOV"), ("webm", "WebM")] {
+                if choice(ui, c, name, cfg.format == id, width, 36.) && cfg.format != id {
+                    id.clone_into(&mut cfg.format);
+                    changed = true;
+                }
+            }
+        });
+        hint(
+            ui,
+            c,
+            match cfg.format.as_str() {
+                "webm" => {
+                    "VP9 и Opus. После сохранения VOID конвертирует видео в фоне. Это займёт время и дополнительно нагрузит процессор."
+                }
+                "mkv" | "mov" => "Видео H.264 и звук AAC сохраняются без повторного кодирования.",
+                _ => "H.264 и AAC. Быстрое сохранение без конвертации.",
+            },
+        );
+    });
+    changed
+}
+
+pub fn render(ui: &mut Ui, state: &UiState, commands: &mut Vec<UiCommand>) {
+    let mut cfg = state.settings.clone();
+    let c = theme::colors(&cfg.theme, &cfg.accent);
+    let mut changed = modes(ui, c, &mut cfg);
+    changed |= format_choice(ui, c, &mut cfg);
+    if state.status.active {
+        hint(ui, c, "Изменения профиля и формата применятся при следующем запуске захвата.");
+    }
+    if !cfg.potato {
+        video_controls(ui, c, &mut cfg, &mut changed, state);
+    }
     ui.add_space(8.);
     title(ui, "Мгновенный повтор");
     card(ui, c, |ui| {
@@ -329,7 +390,7 @@ pub fn render(ui: &mut Ui, state: &UiState, commands: &mut Vec<UiCommand>) {
     hint(
         ui,
         c,
-        "Если в буфере меньше времени, сохранится доступный фрагмент. Для следующего клипа нужно до 3 секунд нового видео.",
+        "При долгом простое повтор ждёт активности и продолжает работу автоматически. Для следующего клипа нужно до 3 секунд нового видео.",
     );
     ui.add_space(8.);
     title(ui, "Рамка захвата");
@@ -364,7 +425,7 @@ pub fn render(ui: &mut Ui, state: &UiState, commands: &mut Vec<UiCommand>) {
             116.,
             |ui| {
                 ui.add(Label::new(&cfg.dir).truncate()).on_hover_text(&cfg.dir);
-                let mut space = per_hour(&cfg);
+                let mut space = per_hour(&cfg.effective_capture());
                 if let Some(free) = state.free_bytes {
                     space.push_str(" · Свободно ");
                     space.push_str(&format_bytes(free));

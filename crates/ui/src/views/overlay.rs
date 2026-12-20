@@ -18,6 +18,7 @@ const NAMES: [&str; 5] = ["Панель оверлея", "Захват", "Зву
 const GLYPHS: [&str; 5] = ["widgets", "camera", "wave", "film", "activity"];
 const HEIGHTS: [f32; 5] = [56., 317., 234., 274., 275.];
 const ALL: usize = NAMES.len();
+const WIDGET_KEYS: [&str; ALL] = ["toolbar", "capture", "audio", "clips", "quality"];
 const PAGE: &str = "void-overlay-page";
 const PAGES: [(Tab, &str, &str); 6] = [
     (Tab::Home, "screen", "Захват"),
@@ -40,6 +41,7 @@ struct Widget {
     hidden: bool,
     locked: bool,
     material: String,
+    theme: String,
     tone: String,
     scale: f32,
     opacity: f32,
@@ -56,6 +58,7 @@ impl Default for Widget {
             hidden: false,
             locked: false,
             material: "glass".into(),
+            theme: "global".into(),
             tone: "global".into(),
             scale: 100.,
             opacity: CARD_OPACITY,
@@ -124,9 +127,7 @@ impl OverlayLayout {
             {
                 l.page_position = pos.map(|v| v.clamp(0., 1.));
             }
-            for (i, id) in
-                ["toolbar", "capture", "audio", "clips", "quality"].into_iter().enumerate()
-            {
+            for (i, id) in WIDGET_KEYS.into_iter().enumerate() {
                 if let Some(value) = layout.get(id)
                     && let Ok(mut item) = serde_json::from_value::<Widget>(value.clone())
                 {
@@ -140,6 +141,18 @@ impl OverlayLayout {
         l.loaded = true;
         l
     }
+    pub(crate) fn follow_defaults(&mut self, theme: bool, accent: bool) {
+        for index in 0..ALL {
+            let item = self.edit(index);
+            if theme {
+                "global".clone_into(&mut item.theme);
+            }
+            if accent {
+                "global".clone_into(&mut item.tone);
+            }
+        }
+    }
+
     fn persist(&self, s: &mut Settings) {
         if let Ok(value) = serde_json::to_value(self) {
             s.other.insert("overlayLayout".into(), value);
@@ -147,23 +160,44 @@ impl OverlayLayout {
     }
 }
 
+// General settings store the base palette. An explicit global change resets
+// only the matching override and preserves layout, opacity and material.
+pub(super) fn synchronize_palette(cfg: &mut Settings, theme: bool, accent: bool) {
+    let Some(layout) = cfg.other.get_mut("overlayLayout") else { return };
+    for key in WIDGET_KEYS {
+        let Some(widget) = layout.get_mut(key) else { continue };
+        for (field, reset) in [("theme", theme), ("tone", accent)] {
+            if reset && let Some(value) = widget.get_mut(field) {
+                *value = "global".into();
+            }
+        }
+    }
+}
+
 fn overlay_colors(w: &Widget, s: &Settings) -> Colors {
-    let mut c = colors("void", &s.accent);
-    c.accent = accent_color(if w.tone == "global" { &s.accent } else { &w.tone });
-    c.line = C::from_white_alpha(32);
-    c.sub = C::from_rgb(189, 190, 208);
+    let name = if w.theme == "global" { &s.theme } else { &w.theme };
+    let accent = if w.tone == "global" { &s.accent } else { &w.tone };
+    let mut c = colors(name, accent);
+    if c.fg != theme::INK {
+        c.sub = C::from_rgb(189, 190, 208);
+    }
     c
 }
-fn draw_panel(ui: &Ui, r: Rect, w: &Widget, c: Colors) {
+
+fn draw_panel(ui: &Ui, r: Rect, w: &Widget, c: Colors, reduced: bool) {
     let a = w.opacity * 0.01;
-    let matte = w.material == "matte";
-    let base = if matte { C::from_rgb(23, 23, 31) } else { C::from_rgb(15, 15, 25) };
-    let from = if matte { base } else { theme::mix(base, c.accent, 0.07) };
-    design::glass(ui, r, from.gamma_multiply(a), base.gamma_multiply(a), 22);
+    let matte = w.material == "matte" || reduced;
+    let base = theme::mix(c.bg, c.fg, if matte { 0.006 } else { 0. });
+    if matte {
+        ui.painter().rect_filled(r, 22, base.gamma_multiply(a));
+    } else {
+        let from = theme::mix(base, c.accent, 0.06);
+        design::glass(ui, r, from.gamma_multiply(a), base.gamma_multiply(a), 22);
+    }
     ui.painter().rect_stroke(
         r,
         22,
-        Stroke::new(1.2, C::from_white_alpha(if matte { 34 } else { 60 })),
+        Stroke::new(1.2, c.fg.gamma_multiply(if matte { 0.13 } else { 0.24 })),
         StrokeKind::Inside,
     );
     if !matte {
@@ -328,7 +362,7 @@ fn recent_clips(
                 design::clipped(
                     ui,
                     title.translate(vec2(0., -10.)),
-                    gallery::game_name(clip),
+                    &gallery::clip_title(clip),
                     14.,
                     true,
                     if active { c.accent } else { c.fg },
@@ -341,11 +375,7 @@ fn recent_clips(
                     false,
                     c.sub,
                 );
-                let duration = if clip.duration > 0. {
-                    format_duration_mmss(clip.duration)
-                } else {
-                    "—".to_owned()
-                };
+                let duration = gallery::duration_or_format(clip);
                 label(
                     ui,
                     item.right_center() - vec2(3., 0.),
@@ -426,7 +456,7 @@ fn audio_rows(ui: &Ui, bounds: Rect, palette: Colors, state: &UiState) {
 
 fn quality_rows(ui: &Ui, bounds: Rect, palette: Colors, state: &UiState) {
     let st = &state.status;
-    let settings = state.live.as_ref().unwrap_or(&state.settings);
+    let settings = state.live.as_ref().unwrap_or(&state.settings).effective_capture();
     let at = |x, y| bounds.min + vec2(x, y);
     for (j, ((title, value), x)) in [
         ("Профиль", format!("{}p{}", settings.height, settings.fps)),
@@ -495,7 +525,13 @@ fn capture_rows(
         ui,
         at(32., 123.),
         Align2::LEFT_CENTER,
-        if st.paused { "Пауза" } else { "Запись видео" },
+        if st.waiting {
+            "Ожидание игры"
+        } else if st.paused {
+            "Пауза"
+        } else {
+            "Запись видео"
+        },
         13.,
         true,
         palette.sub,
@@ -658,6 +694,9 @@ impl VoidUi {
                 (radius * ppp).round() as i32,
             ]
         };
+        if self.player_fullscreen() {
+            return (vec![physical(screen, 0.)], Vec::new());
+        }
         let widgets = std::array::from_fn::<_, 5, _>(|i| Id::unique(("void-widget", i)));
         let layers = ctx.memory(|mem| {
             mem.areas()
@@ -692,6 +731,7 @@ impl VoidUi {
                         return None;
                     }
                     if self.widget_blur()
+                        && !self.reduced_effects
                         && widgets.iter().position(|v| *v == id.id).is_none_or(|i| {
                             let min_opacity = if i == 0 { BAR_OPACITY } else { CARD_OPACITY };
                             self.overlay_layout.get(i).opacity >= min_opacity
@@ -724,7 +764,9 @@ fn widgets(app: &mut VoidUi, ctx: &Context, state: &UiState, out: &mut Vec<UiCom
     let toolbar_skin = app.overlay_layout.toolbar.clone();
     let now = ctx.input(|i| i.time);
     let elapsed = design::fraction(now - *app.overlay_started.get_or_insert(now));
-    let opening = app.overlay_layout.animate && elapsed < 2_f32.mul_add(ROW_DELAY, ENTER_SECONDS);
+    let opening = !app.reduced_effects
+        && app.overlay_layout.animate
+        && elapsed < 2_f32.mul_add(ROW_DELAY, ENTER_SECONDS);
     if opening {
         ctx.request_repaint_after(std::time::Duration::from_millis(10));
     }
@@ -830,7 +872,7 @@ fn widgets(app: &mut VoidUi, ctx: &Context, state: &UiState, out: &mut Vec<UiCom
                 ui.multiply_opacity(reveal);
                 let r = Rect::from_min_size(ui.min_rect().min, size);
                 ui.set_clip_rect(r.expand(9.));
-                draw_panel(ui, r, &w, c);
+                draw_panel(ui, r, &w, c, app.reduced_effects);
                 if i == 0 {
                     toolbar(ui, app, r, c, out);
                     return;
@@ -995,6 +1037,33 @@ fn settings_page(app: &mut VoidUi, ctx: &Context, state: &UiState, out: &mut Vec
     }
 }
 
+fn choose_theme(
+    ui: &mut Ui,
+    widget: &Widget,
+    prefs: &Settings,
+    common: bool,
+) -> Option<&'static str> {
+    let current = if common { &prefs.theme } else { &widget.theme };
+    let selected = if current == "obsidian" { "oled" } else { current.as_str() };
+    let name = theme::THEMES
+        .iter()
+        .find(|(id, _)| *id == selected)
+        .map_or("Как в приложении", |(_, title)| *title);
+    let mut chosen = None;
+    egui::ComboBox::from_id_salt("widget-theme")
+        .width(214.)
+        .selected_text(format!("Тема · {name}"))
+        .show_ui(ui, |ui| {
+            let inherit = (!common).then_some(("global", "Как в приложении"));
+            for (id, title) in inherit.into_iter().chain(theme::THEMES.iter().copied()) {
+                if ui.selectable_label(id == selected, title).clicked() {
+                    chosen = Some(id);
+                }
+            }
+        });
+    chosen
+}
+
 #[expect(
     clippy::too_many_lines,
     reason = "the editor applies only touched fields to a shared draft for one or all widgets"
@@ -1004,7 +1073,11 @@ fn edit_widget(app: &mut VoidUi, ctx: &Context, state: &UiState, out: &mut Vec<U
         return;
     };
     let mut close = false;
-    let c = overlay_colors(app.overlay_layout.get(selection), &state.settings);
+    let c = if selection == ALL {
+        colors(&state.settings.theme, &state.settings.accent)
+    } else {
+        overlay_colors(app.overlay_layout.get(selection), &state.settings)
+    };
     let mut prefs = state.settings.clone();
     let mut changed = false;
     let result = egui::Modal::new(Id::unique("void-overlay-style"))
@@ -1013,13 +1086,14 @@ fn edit_widget(app: &mut VoidUi, ctx: &Context, state: &UiState, out: &mut Vec<U
             egui::Frame::new()
                 .inner_margin(21)
                 .corner_radius(22)
-                .fill(C::from_rgba_unmultiplied(22, 23, 36, 249))
+                .fill(theme::mix(c.bg, c.accent, 0.025).gamma_multiply(0.98))
                 .stroke(Stroke::new(1.2, C::from_white_alpha(63))),
         )
         .show(ctx, |ui| {
-            ui.visuals_mut().override_text_color = Some(C::from_rgb(239, 238, 250));
+            *ui.visuals_mut() = if c.fg == theme::INK { egui::Visuals::light() } else { egui::Visuals::dark() };
+            ui.visuals_mut().override_text_color = Some(c.fg);
             ui.visuals_mut().widgets.inactive.bg_fill = c.accent;
-            ui.visuals_mut().widgets.inactive.weak_bg_fill = C::from_rgb(40, 41, 56);
+            ui.visuals_mut().widgets.inactive.weak_bg_fill = theme::mix(c.bg, c.fg, 0.025);
             ui.set_width(420.);
             ui.spacing_mut().item_spacing.y = 11.;
             ui.horizontal(|ui| {
@@ -1064,7 +1138,7 @@ fn edit_widget(app: &mut VoidUi, ctx: &Context, state: &UiState, out: &mut Vec<U
                                 }
                             }
                         });
-                        ui.small("Меняются только выбранные свойства. Панель остаётся доступной.");
+                        ui.small("Общие тема и акцент применяются и в приложении.");
                     }
                     if selection == 0 || selection == ALL {
                         for (name, value) in [
@@ -1150,37 +1224,41 @@ fn edit_widget(app: &mut VoidUi, ctx: &Context, state: &UiState, out: &mut Vec<U
                         });
                     });
                     ui.separator();
-                    let mut apply_material = false;
-                    let mut apply_tone = false;
-                    let mixed_tone = selection == ALL && (1..ALL).any(|index| app.overlay_layout.get(index).tone != widget.tone);
                     let mixed_material = selection == ALL && (1..ALL).any(|index| app.overlay_layout.get(index).material != widget.material);
+                    let mut apply_tone = false;
+                    let mut apply_theme = false;
+                    let mut apply_material = false;
                     ui.horizontal(|ui| {
-                        for (id, title, g) in
-                            [("glass", "Liquid Glass", "drop"), ("matte", "Матовый", "layers")]
-                        {
-                            let (bounds, _) = ui.allocate_exact_size(vec2(199., 40.), Sense::hover());
-                            if Action::new(title, g)
-                                .kind(if !mixed_material && widget.material == id { Kind::Tinted } else { Kind::Normal })
-                                .draw(ui, bounds, c, ("material", id))
-                                .clicked()
-                            {
-                                id.clone_into(&mut widget.material);
-                                apply_material = true;
+                        ui.spacing_mut().interact_size.y = 36.;
+                        if let Some(id) = choose_theme(ui, widget, &prefs, selection == ALL) {
+                            if selection == ALL {
+                                id.clone_into(&mut prefs.theme);
+                                "global".clone_into(&mut widget.theme);
+                                changed = true;
+                                apply_theme = true;
+                            } else {
+                                id.clone_into(&mut widget.theme);
                             }
                         }
+                        let title = if mixed_material { "Разные материалы" } else if widget.material == "glass" { "Liquid Glass" } else { "Матовый" };
+                        egui::ComboBox::from_id_salt("widget-material")
+                            .width(188.).selected_text(title).show_ui(ui, |ui| {
+                                for (id, name) in [("glass", "Liquid Glass"), ("matte", "Матовый")] {
+                                    if ui.selectable_label(!mixed_material && widget.material == id, name).clicked() {
+                                        id.clone_into(&mut widget.material);
+                                        apply_material = true;
+                                    }
+                                }
+                            });
                     });
                     ui.horizontal(|ui| {
                         ui.label("Акцент");
                         ui.add_space(37.);
-                        for &(id, title, color) in std::iter::once(&(
-                            "global",
-                            "Как в приложении",
-                            accent_color(&prefs.accent),
-                        ))
-                        .chain(theme::ACCENTS)
+                        let inherit = (selection != ALL).then(|| ("global", "Как в приложении", accent_color(&prefs.accent)));
+                        for (id, title, color) in inherit.into_iter().chain(theme::ACCENTS.iter().copied())
                         {
                             let (bounds, response) = ui.allocate_exact_size(vec2(31., 32.), Sense::click());
-                            if !mixed_tone && widget.tone == id {
+                            if (selection == ALL && accent_color(&prefs.accent) == color) || (selection != ALL && widget.tone == id) {
                                 ui.painter().circle_stroke(
                                     bounds.center(),
                                     15.,
@@ -1193,8 +1271,14 @@ fn edit_widget(app: &mut VoidUi, ctx: &Context, state: &UiState, out: &mut Vec<U
                                 ui.painter().circle_filled(bounds.center(), 11.8, color);
                             }
                             if response.on_hover_text(title).clicked() {
-                                id.clone_into(&mut widget.tone);
-                                apply_tone = true;
+                                if selection == ALL {
+                                    id.clone_into(&mut prefs.accent);
+                                    "global".clone_into(&mut widget.tone);
+                                    apply_tone = true;
+                                    changed = true;
+                                } else {
+                                    id.clone_into(&mut widget.tone);
+                                }
                             }
                         }
                     });
@@ -1238,6 +1322,9 @@ fn edit_widget(app: &mut VoidUi, ctx: &Context, state: &UiState, out: &mut Vec<U
                             }
                             if apply_material {
                                 target.material.clone_from(&widget.material);
+                            }
+                            if apply_theme {
+                                target.theme.clone_from(&widget.theme);
                             }
                             if apply_tone {
                                 target.tone.clone_from(&widget.tone);
@@ -1312,6 +1399,14 @@ pub fn render(app: &mut VoidUi, ctx: &Context, state: &UiState, out: &mut Vec<Ui
         if app.overlay_page {
             ctx.request_repaint();
         }
+    }
+    if let Some(UiCommand::UpdateSettings(cfg)) =
+        out.iter_mut().rev().find(|cmd| matches!(cmd, UiCommand::UpdateSettings(_)))
+    {
+        app.overlay_layout.follow_defaults(
+            cfg.theme != state.settings.theme,
+            cfg.accent != state.settings.accent,
+        );
     }
     if app.overlay_layout != old {
         if let Some(UiCommand::UpdateSettings(cfg)) =
@@ -1837,6 +1932,121 @@ mod tests {
         layout.toolbar.dim = 23.;
         layout.persist(&mut cfg);
         assert_eq!(OverlayLayout::from_settings(&cfg), layout);
+    }
+
+    #[test]
+    fn editor_theme_picker_updates_all_or_only_the_selected_widget() {
+        for target in [ALL, 2] {
+            let ctx = Context::default();
+            let mut app = VoidUi::new();
+            app.customizer = Some(target);
+            let locate = |app: &mut VoidUi, text: &str| {
+                for _ in 0..5 {
+                    frame(&ctx, app, vec![]);
+                }
+                let output = ctx.run_ui(
+                    RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1920., 1080.))),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        let _ = app.render(ui, &UiState { overlay: true, ..Default::default() });
+                    },
+                );
+                let pos = output
+                    .shapes
+                    .iter()
+                    .find_map(|s| {
+                        if let egui::Shape::Text(t) = &s.shape
+                            && t.galley.text().starts_with(text)
+                        {
+                            Some(t.pos + t.galley.size() * 0.5)
+                        } else {
+                            None
+                        }
+                    })
+                    .unwrap_or_else(|| panic!("missing {text}, target {target}"));
+                output.drop_without_applying_deltas();
+                pos
+            };
+            let combo = locate(&mut app, "Тема · ");
+            click(&ctx, &mut app, combo);
+            let oled = locate(&mut app, "OLED");
+            let commands = click(&ctx, &mut app, oled);
+            let saved = commands
+                .iter()
+                .find_map(|cmd| match cmd {
+                    UiCommand::UpdateSettings(cfg) => Some(cfg),
+                    _ => None,
+                })
+                .expect("theme selection should persist");
+            let layout = OverlayLayout::from_settings(saved);
+            assert_eq!(saved.theme == "oled", target == ALL);
+            for i in 0..ALL {
+                let c = overlay_colors(layout.get(i), saved);
+                assert_eq!(c.bg == C::BLACK, target == ALL || target == i);
+            }
+        }
+    }
+
+    #[test]
+    fn theme_and_accent_propagate_independently_of_widget_layout() {
+        let mut cfg = Settings::default();
+        let mut layout = OverlayLayout::from_settings(&cfg);
+        layout.audio.theme = "light".into();
+        layout.clips.tone = "rose".into();
+        layout.capture.scale = 75.;
+        layout.persist(&mut cfg);
+        assert_eq!(overlay_colors(&layout.audio, &cfg).fg, theme::INK);
+        assert_eq!(overlay_colors(&layout.clips, &cfg).accent, accent_color("rose"));
+        cfg.accent = "blue".into();
+        synchronize_palette(&mut cfg, false, true);
+        let next = OverlayLayout::from_settings(&cfg);
+        assert_eq!(overlay_colors(&next.audio, &cfg).fg, theme::INK);
+        assert_eq!(overlay_colors(&next.clips, &cfg).accent, accent_color("blue"));
+        cfg.theme = "oled".into();
+        synchronize_palette(&mut cfg, true, false);
+        let next = OverlayLayout::from_settings(&cfg);
+        for i in 0..ALL {
+            let c = overlay_colors(next.get(i), &cfg);
+            assert_eq!(c.bg, C::BLACK);
+            assert_eq!(c.accent, accent_color("blue"));
+        }
+        assert!((next.capture.scale - 75.).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn potato_temporarily_skips_blur_and_motion_without_rewriting_layout() {
+        let ctx = Context::default();
+        let mut app = VoidUi::new();
+        let mut state = UiState { overlay: true, ..Default::default() };
+        let draw = |app: &mut VoidUi, state: &UiState| {
+            let mut surfaces = (Vec::new(), Vec::new());
+            ctx.run_ui(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1920., 1080.))),
+                    ..Default::default()
+                },
+                |ui| {
+                    let _ = app.render(ui, state);
+                    surfaces = app.overlay_surfaces(&ctx);
+                },
+            )
+            .drop_without_applying_deltas();
+            surfaces
+        };
+        state.settings.potato = true;
+        let _ = draw(&mut app, &state);
+        let (mask, panes) = draw(&mut app, &state);
+        assert_eq!(mask.len(), 5);
+        assert_eq!(panes.len(), 0);
+        let layout = app.overlay_layout.clone();
+        state.settings.potato = false;
+        for _ in 0..20 {
+            let _ = draw(&mut app, &state);
+        }
+        assert_eq!(draw(&mut app, &state), (mask.clone(), mask));
+        assert_eq!(layout, app.overlay_layout);
     }
 
     #[test]

@@ -539,7 +539,24 @@ impl Host {
         }
         Ok(())
     }
+    fn allow_capture(&self, cmd: CaptureCommand) -> Result<()> {
+        let config = self.live.as_ref().unwrap_or(&self.settings);
+        ensure!(
+            cmd != CaptureCommand::Record || self.status.recording || !config.potato,
+            "В режиме «Только клипы» запись видео отключена"
+        );
+        Ok(())
+    }
+
     fn capture(&mut self, cmd: CaptureCommand, at: i64) -> Result<()> {
+        self.allow_capture(cmd)?;
+        // A second hotkey while the renderer is still securing its windows
+        // cancels the pending start. Late protection acks cannot resurrect it.
+        if self.pending.as_ref().is_some_and(|p| cmd == p.cmd || cmd == CaptureCommand::Stop) {
+            self.pending = None;
+            self.say("Запуск захвата отменён");
+            return Ok(());
+        }
         if let Some(session) = &self.session {
             ensure!(session.send(cmd, at), "Не удалось отправить команду захвата");
             return Ok(());
@@ -570,20 +587,22 @@ impl Host {
         Ok(())
     }
     fn begin(&mut self, cmd: CaptureCommand, _at: i64) -> Result<()> {
+        self.allow_capture(cmd)?;
+        let profile = self.settings.effective_capture();
         let sources = win::sources();
         let target = sources
             .iter()
             .find(|x| x.id == self.settings.source)
             .context("Выберите доступное окно игры")?
             .clone();
-        self.settings.validate(&target, |pid| sources.iter().any(|x| x.pid == pid))?;
+        profile.validate(&target, |pid| sources.iter().any(|x| x.pid == pid))?;
         fs::create_dir_all(&self.settings.dir).context("Не удалось открыть папку записей")?;
         if target.monitor {
             self.invalidate_filter();
             ensure!(win::desktop::share_notice(false), "Не удалось защитить уведомления");
         }
         self.selected = target.window_handle();
-        self.live = Some(self.settings.clone());
+        self.live = Some(profile.clone());
         let _ = self.keys(&self.settings, false);
         self.status = Status {
             active: true,
@@ -592,7 +611,7 @@ impl Host {
             ..Status::default()
         };
         self.session = Some(Session::start(
-            self.settings.clone(),
+            profile,
             target,
             cmd,
             self.tx.clone().context("Канал экспорта закрыт")?,
@@ -652,7 +671,8 @@ impl Host {
         }
     }
     fn auto_record(&mut self) {
-        if !self.settings.auto
+        if self.settings.potato
+            || !self.settings.auto
             || self.auto_path.is_empty()
             || self.session.is_some()
             || self.pending.is_some()

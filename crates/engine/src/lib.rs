@@ -20,7 +20,11 @@ use void_core::{
     Budget, CaptureCommand, CaptureEvent, LIMIT, Packet, Request, Settings, Source, Track, TrackId,
     US, WindowHandle, encoder_reserve, trim_history,
 };
-use void_platform_win::{CaptureMsg, now, spawn_audio, spawn_video};
+use void_platform_win::{
+    CaptureMsg,
+    capture::{idle_ms, spawn_audio_controlled, spawn_video_controlled},
+    now,
+};
 use void_storage::{Job, Results, WriteCommand};
 
 const UPDATE_CAPACITY: usize = 256;
@@ -70,6 +74,8 @@ pub struct Status {
     pub clip_cooldown_ms: u64,
     pub active: bool,
     pub replay: bool,
+    #[serde(default)]
+    pub waiting: bool,
     pub recording: bool,
     pub paused: bool,
     pub seconds: f64,
@@ -92,6 +98,7 @@ pub struct Session {
     tx: Option<Sender<(CaptureCommand, i64)>>,
     pub rx: Receiver<Update>,
     handle: Option<JoinHandle<()>>,
+    diagnostic_idle: Arc<AtomicBool>,
 }
 
 impl Session {
@@ -105,16 +112,24 @@ impl Session {
     ) -> Self {
         let (tx, cmd_rx) = bounded(64);
         let (update_tx, update_rx) = bounded(UPDATE_CAPACITY);
+        let controller = Controller::new(settings, &source, update_tx.clone(), out, budget, now());
+        let diagnostic_idle = Arc::clone(&controller.clock.diagnostic_idle);
         let handle = thread::spawn(move || {
-            Controller::run(settings, source, &cmd_rx, &update_tx, initial, out, budget);
+            controller.run(source, &cmd_rx, initial);
             let _ = update_tx.try_send(Update::Done);
         });
-        Self { tx: Some(tx), rx: update_rx, handle: Some(handle) }
+        Self { tx: Some(tx), rx: update_rx, handle: Some(handle), diagnostic_idle }
     }
 
     #[must_use]
     pub fn send(&self, cmd: CaptureCommand, timestamp_us: i64) -> bool {
         self.tx.as_ref().is_some_and(|tx| tx.try_send((cmd, timestamp_us)).is_ok())
+    }
+
+    /// Exercise the ordinary inactivity path without injecting system input.
+    #[doc(hidden)]
+    pub fn diagnostic_idle(&self, enable: bool) {
+        self.diagnostic_idle.store(enable, Ordering::Release);
     }
 
     pub fn stop(&mut self) {
@@ -156,7 +171,54 @@ impl Target {
     }
 }
 
+const FRAME_TIMEOUT: i64 = 8 * US;
+const IDLE_MS: u32 = 300_000;
+
+/// Commands, video and AAC packets all use the same monotonic time base.
+/// Exclude idle gaps once, at the next keyframe, so a saved clip can span
+/// multiple breaks without a frozen picture or an extra audio-only tail.
+#[derive(Default)]
+struct CaptureClock {
+    started: i64,
+    skipped: i64,
+    earliest: i64,
+    frozen: Option<i64>,
+    video_idle: Arc<AtomicBool>,
+    audio_idle: Arc<AtomicBool>,
+    audio_until: i64,
+    diagnostic_idle: Arc<AtomicBool>,
+}
+
+impl CaptureClock {
+    fn at(&self, raw: i64) -> i64 {
+        // A hotkey enqueued just before the first resumed packet belongs
+        // exactly at the join, never several minutes back in the history.
+        let t = raw.max(self.earliest).saturating_sub(self.skipped);
+        self.frozen.map_or(t, |end| t.min(end))
+    }
+
+    fn set_video_idle(&mut self, idle: bool, now_us: i64) {
+        if self.video_idle.swap(idle, Ordering::AcqRel) && !idle {
+            // The WGC frame pool can still contain frames from before idle.
+            self.earliest = now_us;
+            // Prime WASAPI in parallel with WGC. If the game is still
+            // minimized, do not capture audio indefinitely.
+            self.audio_until = now_us.saturating_add(2 * US);
+            self.audio_idle.store(false, Ordering::Release);
+        }
+    }
+
+    fn resume(&mut self, pts: i64) {
+        if let Some(end) = self.frozen.take() {
+            self.skipped = pts.saturating_sub(end).max(self.skipped);
+            self.earliest = pts;
+            self.audio_idle.store(false, Ordering::Release);
+        }
+    }
+}
+
 struct Controller {
+    clock: CaptureClock,
     cfg: Settings,
     target: Target,
     recording_game: String,
@@ -209,6 +271,7 @@ impl Controller {
             dir: PathBuf::from(&self.cfg.dir),
             game,
             fps: self.cfg.fps,
+            format: self.cfg.format.clone(),
             tracks: self.tracks.clone(),
         }
     }
@@ -392,6 +455,9 @@ impl Controller {
             return;
         }
         let video_end = self.last_for(TrackId::Video);
+        // A hotkey can arrive in the gap between the last frame and the
+        // standby timer. Save the captured history right up to that frame.
+        let t = if t.saturating_sub(video_end) > 2 * US { video_end } else { t };
         let wait_ms = self.clip_cooldown.remaining_ms(t, video_end);
         if wait_ms != 0 {
             if !self.clip_cooldown.logged {
@@ -406,7 +472,7 @@ impl Controller {
         if self.budget.used().saturating_add(reserve) > LIMIT {
             self.sweep();
         }
-        if video_end.saturating_add(2 * US) < t || !self.ready() {
+        if video_end == 0 || !self.ready() {
             self.note("Буфер ещё не готов или окно свёрнуто");
             return;
         }
@@ -429,9 +495,9 @@ impl Controller {
         self.requests.push_back(request);
         self.clip_cooldown = ClipCooldown::start(t, self.cfg.before);
         self.note("Сохраняю клип…");
-        let current = now();
+        let current = self.clock.at(now());
         self.publish_state(current);
-        self.export(false, current);
+        self.export(self.clock.audio_idle.load(Ordering::Acquire), current);
     }
 
     fn export(&mut self, force: bool, current_us: i64) {
@@ -522,27 +588,23 @@ impl Controller {
         !self.status.recording && !self.status.replay
     }
 
-    #[allow(clippy::too_many_lines)]
-    fn run(
+    fn new(
         settings: Settings,
-        source: Source,
-        cmd_rx: &Receiver<(CaptureCommand, i64)>,
-        updates: &Sender<Update>,
-        init: CaptureCommand,
+        source: &Source,
+        updates: Sender<Update>,
         out: Results,
         budget: Budget,
-    ) {
-        let stop = Arc::new(AtomicBool::new(false));
-        let (tx, rx) = bounded(1024);
-        let mut threads = Vec::new();
-        let mut controller = Self {
-            cfg: settings.clone(),
-            target: Target::from_source(&source),
+        started: i64,
+    ) -> Self {
+        Self {
+            clock: CaptureClock { started, ..CaptureClock::default() },
+            cfg: settings,
+            target: Target::from_source(source),
             recording_game: String::new(),
             status: Status { active: true, ..Default::default() },
             tracks: Vec::new(),
-            budget: budget.clone(),
-            updates: updates.clone(),
+            budget,
+            updates,
             out,
             ring: VecDeque::new(),
             ids: VecDeque::new(),
@@ -558,18 +620,141 @@ impl Controller {
             pending_audio: VecDeque::new(),
             jobs: Arc::new(AtomicUsize::new(0)),
             replay_from: 0,
+        }
+    }
+
+    fn wait_for_video(&mut self, idle: bool) {
+        if self.status.waiting {
+            return;
+        }
+        let end = self.last_for(TrackId::Video).max(self.clock.started);
+        self.export(!idle, end);
+        self.clock.frozen = Some(end);
+        // On a live source the mixer holds back 100 ms plus AAC latency.
+        // Give it a bounded drain before suspending the clients. A stalled
+        // source has already drained its audio for eight seconds.
+        if idle {
+            self.clock.audio_until = end.saturating_add(self.clock.skipped).saturating_add(300_000);
+        } else {
+            self.clock.audio_until = 0;
+            self.clock.audio_idle.store(true, Ordering::Release);
+        }
+        self.status.waiting = true;
+        self.status.peaks = [0; 3];
+        self.pending_audio.clear();
+        // WASAPI can run ahead of the last available video sample. Remove
+        // precisely that tail before later packets are retimed across the gap.
+        self.ring.retain(|p| !p.track.is_audio() || p.pts_us.saturating_add(p.duration_us) <= end);
+        for last in &mut self.last {
+            *last = (*last).min(end);
+        }
+        self.publish(Update::Log(if idle {
+            "Повтор · ожидание активности после простоя".into()
+        } else {
+            "Захват · ожидание кадров от выбранного источника".into()
+        }));
+    }
+
+    fn receive(&mut self, mut packet: Packet) {
+        if packet.pts_us < self.clock.earliest {
+            return;
+        }
+        let end = self.last_for(TrackId::Video);
+        if self.status.waiting && packet.track.is_audio() {
+            packet.pts_us = packet.pts_us.saturating_sub(self.clock.skipped);
+            if packet.pts_us.saturating_add(packet.duration_us) <= end {
+                self.push(packet);
+            }
+            return;
+        }
+        if self.clock.video_idle.load(Ordering::Acquire) {
+            return;
+        }
+        if packet.track == TrackId::Video
+            && end != 0
+            && self.clock.at(packet.pts_us).saturating_sub(end) >= FRAME_TIMEOUT
+        {
+            // Windows can suspend the timer itself during sleep.
+            self.wait_for_video(false);
+        }
+        if self.status.waiting {
+            if !packet.is_idr() || self.clock.at(packet.pts_us) < end {
+                return;
+            }
+            self.export(true, end);
+            self.clock.resume(packet.pts_us);
+            self.status.waiting = false;
+            self.publish(Update::Log("Захват · кадры снова поступают, история сохранена".into()));
+        }
+        packet.pts_us = self.clock.at(packet.pts_us);
+        self.push(packet);
+    }
+
+    fn heartbeat(&mut self, wall: i64, idle_ms: Option<u32>) {
+        // Never suspend a recording just because its user is not interacting.
+        // The grace period also covers a deliberate launch on an idle desktop.
+        // A stalled source may restart on its own. In contrast, a true
+        // idle sleep ends only after input, never on a failed Win32 query.
+        let inactive = if self.clock.video_idle.load(Ordering::Acquire) {
+            idle_ms.is_none_or(|ms| ms >= 5000)
+        } else {
+            idle_ms.is_some_and(|ms| ms >= IDLE_MS)
         };
-        controller.act(init, now());
+        let idle = self.status.replay
+            && !self.status.recording
+            && (self.clock.diagnostic_idle.load(Ordering::Acquire)
+                || (wall.saturating_sub(self.clock.started) >= i64::from(IDLE_MS) * 1000
+                    && inactive));
+        let last = self.last_for(TrackId::Video).max(self.clock.started);
+        if idle || self.clock.at(wall).saturating_sub(last) >= FRAME_TIMEOUT {
+            self.wait_for_video(idle);
+        }
+        self.clock.set_video_idle(idle, wall);
+        if self.status.waiting && wall >= self.clock.audio_until {
+            self.clock.audio_idle.store(true, Ordering::Release);
+        }
+        let t = self.clock.at(wall);
+        // No more audio will arrive in standby. A pending manual pause or
+        // stop must still complete without waiting for the next keyframe.
+        if self.status.waiting
+            && let Some((cut, _)) = self.cut
+        {
+            self.finish_cut(cut.saturating_add(US));
+        } else {
+            self.finish_cut(t);
+        }
+        self.export(self.clock.audio_idle.load(Ordering::Acquire), t);
+        self.sweep();
+        self.publish_state(t);
+    }
+
+    fn run(
+        mut self,
+        source: Source,
+        cmd_rx: &Receiver<(CaptureCommand, i64)>,
+        init: CaptureCommand,
+    ) {
+        let stop = Arc::new(AtomicBool::new(false));
+        let (tx, rx) = bounded(1024);
+        self.act(init, self.clock.started);
         let monitor = source.monitor;
-        threads.push(spawn_video(
+        let mut threads = vec![spawn_video_controlled(
             source.clone(),
-            settings.clone(),
+            self.cfg.clone(),
             tx.clone(),
             Arc::clone(&stop),
-            budget.clone(),
-        ));
-        if settings.audio != "off" {
-            threads.push(spawn_audio(source, settings, tx.clone(), Arc::clone(&stop), budget));
+            self.budget.clone(),
+            Arc::clone(&self.clock.video_idle),
+        )];
+        if self.cfg.audio != "off" {
+            threads.push(spawn_audio_controlled(
+                source,
+                self.cfg.clone(),
+                tx.clone(),
+                Arc::clone(&stop),
+                self.budget.clone(),
+                Arc::clone(&self.clock.audio_idle),
+            ));
         }
         drop(tx);
 
@@ -582,36 +767,36 @@ impl Controller {
             select! {
                 recv(commands) -> action => {
                     if let Ok((cmd, t)) = action {
-                        stopping = controller.act(cmd, t);
+                        stopping = self.act(cmd, self.clock.at(t));
                     } else {
                         stopping = true;
                     }
                 },
                 recv(rx) -> msg => match msg {
                     Ok(CaptureMsg::Track(track)) => {
-                        controller.tracks.push(track);
-                        controller.tracks.sort_by_key(|x| x.id);
+                        self.tracks.push(track);
+                        self.tracks.sort_by_key(|x| x.id);
                     }
-                    Ok(CaptureMsg::Packet(packet)) => controller.push(packet),
+                    Ok(CaptureMsg::Packet(packet)) => self.receive(packet),
                     Ok(CaptureMsg::Event(event)) => match event {
                         CaptureEvent::Fatal(text) | CaptureEvent::SourceClosed(text) => {
-                            controller.note(text);
+                            self.note(text);
                             stopping = true;
                         }
                         CaptureEvent::OverlayFilter(id) if monitor && id > 0 => {
-                            controller.status.overlay_filter = id;
-                            controller.publish_state(now());
+                            self.status.overlay_filter = id;
+                            self.publish_state(self.clock.at(now()));
                         }
                         CaptureEvent::VideoDrops(count) => {
-                            controller.status.drops = controller.status.drops.saturating_add(count);
+                            self.status.drops = self.status.drops.saturating_add(count);
                         }
-                        CaptureEvent::AudioPeak { channel, percent } => {
-                            if let Some(slot) = controller.status.peaks.get_mut(channel) {
+                        CaptureEvent::AudioPeak { channel, percent } if !self.status.waiting => {
+                            if let Some(slot) = self.status.peaks.get_mut(channel) {
                                 *slot = percent;
                             }
                         }
                         CaptureEvent::Log(text) => {
-                            controller.publish(Update::Log(text));
+                            self.publish(Update::Log(text));
                         }
                         _ => {}
                     },
@@ -622,27 +807,18 @@ impl Controller {
                     Err(_) => break,
                 },
                 recv(timer) -> _ => {
-                    let t = now();
-                    controller.finish_cut(t);
-                    controller.export(false, t);
-                    controller.sweep();
-                    let video_last = controller.last_for(TrackId::Video);
-                    if video_last != 0 && t.saturating_sub(video_last) > 8 * US && !stopping {
-                        controller.note("Окно не отдаёт кадры. Захват остановлен");
-                        stopping = true;
+                    if !stopping {
+                        self.heartbeat(now(), idle_ms());
+                        stopping = !self.status.recording && !self.status.replay;
                     }
-                    if !controller.status.recording && !controller.status.replay {
-                        stopping = true;
-                    }
-                    controller.publish_state(t);
                 }
             }
             if stopping {
                 stop.store(true, Ordering::Release);
             }
         }
-        controller.export(true, now());
-        controller.close_writer();
+        self.export(true, self.clock.at(now()));
+        self.close_writer();
         for handle in threads {
             let _ = handle.join();
         }
@@ -652,6 +828,130 @@ impl Controller {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn replay() -> Controller {
+        let source = Source {
+            id: "w:1:1".into(),
+            pid: 1,
+            hwnd: 1,
+            monitor: false,
+            name: String::new(),
+            exe: "fixture.exe".into(),
+            path: String::new(),
+        };
+        let mut ctl = Controller::new(
+            Settings::default(),
+            &source,
+            bounded(16).0,
+            bounded(1).0,
+            Budget::default(),
+            US,
+        );
+        assert!(!ctl.act(CaptureCommand::Replay, US));
+        ctl
+    }
+
+    fn sample(track: TrackId, pts_us: i64, key: bool) -> Packet {
+        Packet {
+            track,
+            pts_us,
+            key,
+            duration_us: US,
+            data: Budget::default().allocate(b"fixture").unwrap(),
+        }
+    }
+
+    #[test]
+    fn missing_frames_preserve_history_but_never_fill_it_with_idle_audio() {
+        let mut ctl = replay();
+        ctl.receive(sample(TrackId::Video, US, true));
+        ctl.receive(sample(TrackId::Mix, US, true));
+        ctl.receive(sample(TrackId::Mix, 2 * US, true));
+        ctl.heartbeat(10 * US, Some(0));
+        assert!(ctl.status.active && ctl.status.waiting && ctl.status.replay);
+        assert!(!ctl.clock.video_idle.load(Ordering::Acquire));
+        assert!(ctl.clock.audio_idle.load(Ordering::Acquire));
+        assert_eq!(ctl.ring.len(), 2);
+        ctl.receive(sample(TrackId::Video, 29 * US, false));
+        ctl.receive(sample(TrackId::Mix, 29 * US, true));
+        assert!(ctl.status.waiting);
+        ctl.receive(sample(TrackId::Video, 30 * US, true));
+        ctl.receive(sample(TrackId::Mix, 29 * US, true));
+        ctl.receive(sample(TrackId::Mix, 30 * US, true));
+        assert!(!ctl.status.waiting);
+        assert!(!ctl.clock.audio_idle.load(Ordering::Acquire));
+        assert_eq!(ctl.clock.at(27 * US), 2 * US);
+        assert_eq!(ctl.ring.iter().map(|p| p.pts_us).collect::<Vec<_>>(), [US, US, 2 * US, 2 * US]);
+        assert_eq!(ctl.last_for(TrackId::Video), 3 * US);
+        assert_eq!(ctl.last_for(TrackId::Mix), 3 * US);
+        ctl.receive(sample(TrackId::Video, 600 * US, true));
+        assert_eq!(ctl.last_for(TrackId::Video), 4 * US);
+    }
+
+    #[test]
+    fn idle_blocks_stale_frames_and_requires_new_video_after_input() {
+        let mut ctl = replay();
+        ctl.receive(sample(TrackId::Video, 300 * US, true));
+        ctl.heartbeat(301 * US, Some(IDLE_MS));
+        assert!(ctl.clock.video_idle.load(Ordering::Acquire));
+        ctl.receive(sample(TrackId::Video, 310 * US, true));
+        ctl.heartbeat(311 * US, None);
+        assert!(ctl.clock.video_idle.load(Ordering::Acquire));
+        ctl.heartbeat(312 * US, Some(15_000));
+        assert!(ctl.clock.video_idle.load(Ordering::Acquire));
+        ctl.heartbeat(320 * US, Some(20));
+        assert!(!ctl.clock.video_idle.load(Ordering::Acquire));
+        ctl.receive(sample(TrackId::Video, 319 * US, true));
+        assert!(ctl.status.waiting);
+        ctl.receive(sample(TrackId::Video, 320 * US, true));
+        assert!(!ctl.status.waiting);
+        assert_eq!(ctl.ids.len(), 2);
+        ctl.heartbeat(640 * US, Some(IDLE_MS));
+        assert!(ctl.act(CaptureCommand::Replay, ctl.clock.at(640 * US)));
+        assert!(!ctl.status.replay);
+        assert_eq!(ctl.ring.len(), 0);
+    }
+
+    #[test]
+    fn idle_drains_late_aac_but_discards_the_inactive_interval() {
+        let mut ctl = replay();
+        ctl.receive(sample(TrackId::Video, 300 * US, true));
+        ctl.heartbeat(301 * US, Some(IDLE_MS));
+        assert!(!ctl.clock.audio_idle.load(Ordering::Acquire));
+        ctl.receive(sample(TrackId::Mix, 300 * US, true));
+        ctl.receive(sample(TrackId::Mix, 301 * US, true));
+        assert_eq!(ctl.ring.len(), 2);
+        ctl.heartbeat(302 * US, Some(IDLE_MS));
+        assert!(ctl.clock.audio_idle.load(Ordering::Acquire));
+        ctl.heartbeat(350 * US, Some(0));
+        assert!(!ctl.clock.audio_idle.load(Ordering::Acquire));
+        ctl.receive(sample(TrackId::Mix, 350 * US, true));
+        assert_eq!(ctl.ring.len(), 2);
+        ctl.receive(sample(TrackId::Video, 351 * US, true));
+        ctl.receive(sample(TrackId::Mix, 351 * US, true));
+        assert_eq!(ctl.last_for(TrackId::Video), 302 * US);
+        assert_eq!(ctl.last_for(TrackId::Mix), 302 * US);
+        assert_eq!(ctl.ring.len(), 4);
+    }
+
+    #[test]
+    fn recording_disables_idle_sleep_and_keeps_manual_pause_across_stalls() {
+        let mut ctl = replay();
+        assert!(!ctl.act(CaptureCommand::Record, US));
+        ctl.receive(sample(TrackId::Video, US, true));
+        ctl.heartbeat(2 * US, Some(0));
+        ctl.receive(sample(TrackId::Video, 300 * US, true));
+        ctl.heartbeat(301 * US, Some(IDLE_MS));
+        assert!(ctl.status.recording && !ctl.status.waiting);
+        assert!(!ctl.clock.video_idle.load(Ordering::Acquire));
+        ctl.heartbeat(310 * US, Some(IDLE_MS));
+        assert!(ctl.status.waiting);
+        assert!(!ctl.act(CaptureCommand::Pause, ctl.clock.at(310 * US)));
+        ctl.heartbeat(311 * US, Some(IDLE_MS));
+        assert!(ctl.status.paused);
+        ctl.receive(sample(TrackId::Video, 320 * US, true));
+        assert!(ctl.status.paused && ctl.status.recording && !ctl.status.waiting);
+    }
 
     #[test]
     fn output_labels_do_not_disclose_titles() {
@@ -728,7 +1028,8 @@ mod tests {
             assert!(send.try_send(Update::Done).is_err());
             ended.send(()).unwrap();
         });
-        let mut session = Session { tx: Some(tx), rx, handle: Some(worker) };
+        let mut session =
+            Session { tx: Some(tx), rx, handle: Some(worker), diagnostic_idle: Arc::default() };
         session.stop();
         assert!(joined.try_recv().is_ok());
         assert!(!session.send(CaptureCommand::Record, 0));

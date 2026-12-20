@@ -26,7 +26,7 @@ $previous = @($env:VOIDREPLAY_BENCH_1080, $env:VOIDREPLAY_BENCH_STEP_MS, $env:VO
 try {
     $env:VOIDREPLAY_BENCH_1080 = '1'
     $env:VOIDREPLAY_BENCH_STEP_MS = '3'
-    $fixture = Start-Process -FilePath (Join-Path $build 'fixture.exe') -ArgumentList '34' `
+    $fixture = Start-Process -FilePath (Join-Path $build 'fixture.exe') -ArgumentList '50' `
         -WorkingDirectory $build -WindowStyle Hidden -PassThru
     Start-Sleep -Milliseconds 700
     if ($fixture.HasExited) { throw "Fixture stopped early ($($fixture.ExitCode))" }

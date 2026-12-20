@@ -1,5 +1,6 @@
 //! Control path and single-slot frame handoff for both egui viewports.
 //! The WinRT player and D3D11 context never leave their owning worker.
+mod compat;
 use crossbeam_channel::{Receiver, Sender, bounded};
 use eframe::{egui_wgpu::RenderState, wgpu};
 use std::{
@@ -20,6 +21,7 @@ struct Mailbox {
     decoded: u64,
     quit: bool,
     overlay: bool,
+    fullscreen: bool,
 }
 impl Mailbox {
     fn push(&mut self, cmd: Cmd) {
@@ -30,6 +32,7 @@ impl Mailbox {
             self.state = None;
             self.warning = None;
             self.decoded = 0;
+            self.fullscreen = false;
         }
         // Keep only the last slider/seek value. A close or a new file always wins.
         self.commands.retain(|prev| std::mem::discriminant(prev) != std::mem::discriminant(&cmd));
@@ -84,6 +87,7 @@ fn run(shared: &Mutex<Mailbox>, rx: &Receiver<()>, ctx: &egui::Context) {
     // Declared first so the last player is released before WinRT shuts down.
     #[cfg(windows)]
     let mut runtime = None;
+    let mut retry = compat::Retry::default();
     let mut player = None;
     let mut last = Instant::now();
     let mut idle = false;
@@ -91,15 +95,20 @@ fn run(shared: &Mutex<Mailbox>, rx: &Receiver<()>, ctx: &egui::Context) {
         if player.is_none() && rx.recv().is_err() {
             break;
         }
-        let (serial, commands) = {
+        let (serial, commands, fullscreen) = {
             let Ok(mut m) = shared.lock() else { break };
             if m.quit {
                 break;
             }
             let _ = rx.try_recv();
-            (m.serial, std::mem::take(&mut m.commands))
+            (m.serial, std::mem::take(&mut m.commands), m.fullscreen)
         };
         let forced = !commands.is_empty();
+        if matches!(commands.first(), Some(Cmd::Open { .. } | Cmd::Close)) {
+            player = None;
+            idle = false;
+        }
+        retry.observe(&commands);
         let mut warning = None;
         let result = (|| {
             for cmd in commands {
@@ -117,6 +126,7 @@ fn run(shared: &Mutex<Mailbox>, rx: &Receiver<()>, ctx: &egui::Context) {
                 }
             }
             let Some(p) = &mut player else { return Ok(None) };
+            p.set_fullscreen(fullscreen)?;
             let wait = if forced {
                 0
             } else if idle {
@@ -137,10 +147,22 @@ fn run(shared: &Mutex<Mailbox>, rx: &Receiver<()>, ctx: &egui::Context) {
         })();
         let (update, frame) = match result {
             Ok(None) => continue,
-            Ok(Some((s, f))) => (Ok(s), f),
+            Ok(Some((s, f))) => {
+                if f.is_some() {
+                    retry.decoded();
+                }
+                (Ok(s), f)
+            }
             Err(e) => {
                 player = None;
-                (Err(e.to_string()), None)
+                match retry.reopen(shared, serial, ctx) {
+                    Ok(Some(p)) => {
+                        player = Some(p);
+                        continue;
+                    }
+                    Ok(None) => (Err(e.to_string()), None),
+                    Err(err) => (Err(format!("{e} · {err}")), None),
+                }
             }
         };
         last = Instant::now();
@@ -332,7 +354,7 @@ impl Hub {
             s.paused = true;
         }
     }
-    pub(super) fn poll(&mut self, rs: Option<&RenderState>) {
+    pub(super) fn poll(&mut self, rs: Option<&RenderState>, fullscreen: bool) {
         let Some(s) = &mut self.playback else {
             self.texture = None;
             return;
@@ -342,6 +364,7 @@ impl Hub {
         };
         let (result, frame, warning) = {
             let Ok(mut m) = w.shared.lock() else { return };
+            m.fullscreen = fullscreen;
             self.decoded = m.decoded;
             (m.state.take(), m.frame.take(), m.warning.clone())
         };
@@ -361,7 +384,10 @@ impl Hub {
                 self.fail(message);
                 return;
             }
-            None => return,
+            None => {
+                s.warning = warning;
+                return;
+            }
         }
         if let Some(f) = frame {
             let Some(rs) = rs else {

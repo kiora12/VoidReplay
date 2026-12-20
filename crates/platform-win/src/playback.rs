@@ -122,12 +122,12 @@ mod imp {
         width: u32,
         height: u32,
     }
-    fn fit(width: u32, height: u32) -> (u32, u32) {
+    fn fit(width: u32, height: u32, fullscreen: bool) -> (u32, u32) {
         // Use the tighter constraint and round to an even pixel size for 4:2:0 video.
         let (target, source) = if u64::from(width) * 540 >= u64::from(height) * 960 {
-            (960, width.max(1))
+            (if fullscreen { 1920 } else { 960 }, width.max(1))
         } else {
-            (540, height.max(1))
+            (if fullscreen { 1080 } else { 540 }, height.max(1))
         };
         let side = |n: u32| {
             let scaled = (u64::from(n) * u64::from(target.min(source)) + u64::from(source / 2))
@@ -148,8 +148,8 @@ mod imp {
     }
 
     impl Output {
-        fn new(width: u32, height: u32) -> Result<Self> {
-            let (width, height) = fit(width, height);
+        fn new(width: u32, height: u32, fullscreen: bool) -> Result<Self> {
+            let (width, height) = fit(width, height, fullscreen);
             let mut device = None;
             let mut ctx = None;
             // SAFETY: default hardware adapter, valid out pointers owned by this thread.
@@ -220,7 +220,7 @@ mod imp {
             if mapped.pData.is_null() || pitch < row || pitch > isize::MAX as usize / rows {
                 return Err(Message("Неверная ширина строки видео"));
             }
-            // fit() limits storage to 960 × 540 × 4 bytes, including extreme source sizes.
+            // fit() limits storage to 1920 × 1080 × 4 bytes, including extreme source sizes.
             let mut bgra = Vec::with_capacity(row * rows);
             for y in 0..rows {
                 let start = mapped.pData.cast::<u8>().wrapping_add(y * pitch);
@@ -257,11 +257,16 @@ mod imp {
     }
 
     #[derive(Debug)]
+    #[expect(
+        clippy::struct_excessive_bools,
+        reason = "Readiness, transport, end of stream and output size are independent"
+    )]
     pub struct Player {
         media: MediaPlayer,
         session: MediaPlaybackSession,
         item: MediaPlaybackItem,
         output: Option<Output>,
+        fullscreen: bool,
         flags: Arc<AtomicU8>,
         wake: Receiver<()>,
         opened_token: Option<i64>,
@@ -330,6 +335,7 @@ mod imp {
                 session,
                 item,
                 output: None,
+                fullscreen: false,
                 flags: Arc::clone(&notify.flags),
                 wake,
                 opened_token: None,
@@ -442,6 +448,21 @@ mod imp {
                 ended: self.ended,
             })
         }
+        pub fn set_fullscreen(&mut self, fullscreen: bool) -> Result<()> {
+            if self.fullscreen != fullscreen {
+                if self.output.is_some() {
+                    let width = self.session.NaturalVideoWidth()?;
+                    let height = self.session.NaturalVideoHeight()?;
+                    if fit(width, height, fullscreen) != fit(width, height, self.fullscreen) {
+                        self.output = Some(Output::new(width, height, fullscreen)?);
+                        // A paused decoder won't emit another callback until playback resumes.
+                        self.flags.fetch_or(FRAME, Ordering::Release);
+                    }
+                }
+                self.fullscreen = fullscreen;
+            }
+            Ok(())
+        }
         pub fn poll(&mut self, timeout: Duration) -> Result<Option<Frame>> {
             let _ = self.wake.recv_timeout(timeout);
             let events = self.flags.swap(0, Ordering::AcqRel);
@@ -509,7 +530,7 @@ mod imp {
                 if width == 0 || height == 0 {
                     return Ok(None);
                 }
-                self.output = Some(Output::new(width, height)?);
+                self.output = Some(Output::new(width, height, self.fullscreen)?);
             }
             self.output.as_ref().map(|output| output.read(&self.media)).transpose()
         }
@@ -520,10 +541,11 @@ mod imp {
         use super::*;
         #[test]
         fn fits_frame_without_enlarging_small_videos() {
-            assert_eq!(fit(1920, 1080), (960, 540));
-            assert_eq!(fit(640, 480), (640, 480));
-            assert_eq!(fit(1080, 1920), (304, 540));
-            assert_eq!(fit(3840, 1080), (960, 270));
+            assert_eq!(fit(1920, 1080, false), (960, 540));
+            assert_eq!(fit(640, 480, true), (640, 480));
+            assert_eq!(fit(1080, 1920, false), (304, 540));
+            assert_eq!(fit(3840, 2160, true), (1920, 1080));
+            assert_eq!(fit(3840, 1080, false), (960, 270));
         }
 
         fn pump(player: &mut Player, millis: u64) -> Result<u32> {
@@ -584,6 +606,9 @@ pub struct Player;
 #[cfg(not(windows))]
 impl Player {
     pub fn open(_: &Path, _: f64) -> Result<Self> {
+        Self::unsupported()
+    }
+    pub fn set_fullscreen(&mut self, _: bool) -> Result<()> {
         Self::unsupported()
     }
     pub fn poll(&mut self, _: Duration) -> Result<Option<Frame>> {

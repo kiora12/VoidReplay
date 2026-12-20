@@ -252,6 +252,26 @@ fn group<const N: usize>(
     (items.map(|(id, _)| id), moved.is_some())
 }
 
+fn widget_button(
+    ui: &mut Ui,
+    c: Colors,
+    overlay: bool,
+    keys: &[String],
+    commands: &mut Vec<UiCommand>,
+) {
+    let editor = row(ui, 38.);
+    let button = Rect::from_min_size(editor.min, vec2(278., 38.));
+    if Action::new(if overlay { "Настроить виджеты" } else { "Открыть оверлей" }, "widgets")
+        .key(keys.last().map_or("", String::as_str))
+        .kind(Kind::Tinted)
+        .draw(ui, button, c, "style-overlay")
+        .on_hover_text("В оверлее можно настроить каждый виджет")
+        .clicked()
+    {
+        commands.push(UiCommand::SetOverlay(true));
+    }
+}
+
 pub fn render(ui: &mut Ui, state: &UiState, commands: &mut Vec<UiCommand>) {
     let mut cfg = state.settings.clone();
     let c = theme::colors(&cfg.theme, &cfg.accent);
@@ -330,25 +350,11 @@ pub fn render(ui: &mut Ui, state: &UiState, commands: &mut Vec<UiCommand>) {
             changed = true;
         }
     });
-    let editor = row(ui, 38.);
-    let button = Rect::from_min_size(editor.min, vec2(278., 38.));
-    if Action::new(
-        if state.overlay {
-            "Настроить виджеты"
-        } else {
-            "Открыть оверлей"
-        },
-        "widgets",
-    )
-    .key(cfg.keys.last().map_or("", String::as_str))
-    .kind(Kind::Tinted)
-    .draw(ui, button, c, "style-overlay")
-    .on_hover_text("В оверлее можно настроить каждый виджет")
-    .clicked()
-    {
-        commands.push(UiCommand::SetOverlay(true));
-    }
+    widget_button(ui, c, state.overlay, &cfg.keys, commands);
     if changed {
+        let theme_changed = cfg.theme != state.settings.theme;
+        let accent_changed = cfg.accent != state.settings.accent;
+        super::overlay::synchronize_palette(&mut cfg, theme_changed, accent_changed);
         commands.push(UiCommand::UpdateSettings(Box::new(cfg)));
     }
 }

@@ -68,6 +68,90 @@ fn cycle_open(host: &mut Host, cycle: i32) -> Result<()> {
     Ok(())
 }
 
+fn check_resume(host: &mut Host) -> Result<()> {
+    let before = host.status.seconds;
+    host.session.as_ref().context("Нет тестового сеанса")?.diagnostic_idle(true);
+    until(host, "replay on standby", |h| h.status.waiting && h.status.replay)?;
+    let frozen = host.status.seconds;
+    pause(host, 1350)?;
+    ensure!(
+        host.status.active
+            && host.status.replay
+            && host.status.waiting
+            && frozen >= before
+            && (host.status.seconds - frozen).abs() < 0.001,
+        "Буфер не сохранился на время простоя"
+    );
+    let started = Instant::now();
+    host.session.as_ref().context("Пропал тестовый сеанс")?.diagnostic_idle(false);
+    until(host, "replay resumed", |h| {
+        !h.status.waiting && h.status.replay && h.status.seconds > frozen + 0.2
+    })?;
+    let elapsed = started.elapsed();
+    ensure!(elapsed <= Duration::from_secs(5), "Повтор не возобновился за 5 секунд");
+    ensure!(
+        host.status.seconds - frozen < elapsed.as_secs_f64() + 0.35,
+        "Временная шкала содержит пропуск"
+    );
+    log(&format!(
+        "CHECK standby history {frozen:.3} → {:.3} s, wake {} ms",
+        host.status.seconds,
+        elapsed.as_millis()
+    ));
+    Ok(())
+}
+
+fn check_potato(host: &mut Host) -> Result<()> {
+    host.settings.potato = true;
+    ensure!(
+        host.capture(CaptureCommand::Record, win::now()).is_err() && host.session.is_none(),
+        "Профиль для клипов запустил запись"
+    );
+    host.capture(CaptureCommand::Replay, win::now())?;
+    until(host, "potato replay", |h| h.status.replay && h.status.seconds >= 2.2)?;
+    let profile = host.live.as_ref().context("Нет профиля захвата")?;
+    ensure!(
+        profile.potato
+            && profile.fast_nvenc
+            && !profile.auto
+            && (profile.width, profile.height, profile.fps, profile.mbps) == (1280, 720, 30, 8)
+            && host.settings.mbps == 25,
+        "Неверные параметры режима для клипов"
+    );
+    // Editing the next profile should not unlock recording in this session.
+    host.settings.potato = false;
+    ensure!(
+        host.capture(CaptureCommand::Record, win::now()).is_err() && !host.status.recording,
+        "Профиль живого сеанса изменился во время повтора"
+    );
+    host.session.as_ref().context("Нет тестового сеанса")?.diagnostic_idle(true);
+    until(host, "potato standby", |h| h.status.waiting)?;
+    let revision = host.library;
+    host.capture(CaptureCommand::Clip, win::now())?;
+    until(host, "save paused history", |h| h.library > revision)?;
+    let (clips, unfinished) = files::gallery(std::path::Path::new(&host.settings.dir));
+    ensure!(
+        clips.len() == 3 && unfinished.is_empty() && host.status.waiting,
+        "Клип из сохранённой истории не получен"
+    );
+    host.capture(CaptureCommand::Replay, win::now())?;
+    until(host, "potato stopped", |h| h.session.is_none())?;
+    log("CHECK potato 1280x720 30 fps 8 Mbps · standby clip saved");
+    Ok(())
+}
+
+fn start_fixture(host: &mut Host, pid: &str) -> Result<()> {
+    let src = crate::fixture(pid.parse()?)?;
+    host.settings.source = src.id;
+    host.settings.fast_nvenc = true;
+    host.settings.before = 30;
+    host.settings.mbps = 25;
+    host.refresh_target();
+    host.action(8, win::now())?;
+    until(host, "replay without UI", |h| h.status.replay && h.status.seconds >= 1.8)?;
+    check_resume(host)
+}
+
 pub(super) fn run(host: &mut Host, args: &[String]) -> Result<()> {
     ensure!(host.diagnostic && host.ui.is_none(), "Недоступно вне тестового профиля");
     host.settings.share_overlay = true;
@@ -75,14 +159,7 @@ pub(super) fn run(host: &mut Host, args: &[String]) -> Result<()> {
     log("CHECK idle");
     pause(host, 1800)?;
     let recording = if let Some(pid) = args.get(3) {
-        let src = crate::fixture(pid.parse()?)?;
-        host.settings.source = src.id;
-        host.settings.fast_nvenc = true;
-        host.settings.before = 30;
-        host.settings.mbps = 25;
-        host.refresh_target();
-        host.action(8, win::now())?;
-        until(host, "replay without UI", |h| h.status.replay && h.status.seconds >= 1.8)?;
+        start_fixture(host, pid)?;
         true
     } else {
         false
@@ -148,11 +225,20 @@ pub(super) fn run(host: &mut Host, args: &[String]) -> Result<()> {
                 && clips.iter().any(|c| c.duration >= start - 1.),
             "Не сохранена общая история повтора"
         );
-        host.capture(CaptureCommand::Stop, win::now())?;
+        host.session.as_ref().context("Нет тестового сеанса")?.diagnostic_idle(true);
+        until(host, "standby before manual stop", |h| h.status.waiting)?;
+        host.capture(CaptureCommand::Replay, win::now())?;
         until(host, "session stopped", |h| h.session.is_none())?;
     }
     log("CHECK idle after UI");
     pause(host, 1500)?;
+    ensure!(
+        host.session.is_none() && !host.status.replay,
+        "Повтор включился после ручного выключения"
+    );
+    if recording {
+        check_potato(host)?;
+    }
     let lines = fs::read_to_string(data_dir().join("void.log"))?;
     ensure!(
         !lines.contains("unexpected visible panel"),

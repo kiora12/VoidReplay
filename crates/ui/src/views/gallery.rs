@@ -1,5 +1,8 @@
 //! Local clip library. Only the opened clip asks the host to start a player.
-use std::time::{Duration, Instant};
+use std::{
+    sync::{Arc, Weak},
+    time::{Duration, Instant},
+};
 
 use chrono::{DateTime, Datelike};
 use egui::{
@@ -16,6 +19,10 @@ use crate::{
 };
 
 #[derive(Debug, Clone)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "drag, looping, trim and presentation are independent player states"
+)]
 pub(crate) struct ClipPlayer {
     clip: ClipInfo,
     position: f64,
@@ -25,6 +32,9 @@ pub(crate) struct ClipPlayer {
     dragging: bool,
     pending_seek: Option<Instant>,
     restart_sent: bool,
+    fullscreen: bool,
+    click_deadline: Option<f64>,
+    last_input: Option<f64>,
 }
 
 impl ClipPlayer {
@@ -39,6 +49,9 @@ impl ClipPlayer {
             dragging: false,
             pending_seek: None,
             restart_sent: false,
+            fullscreen: false,
+            click_deadline: None,
+            last_input: None,
         }
     }
 
@@ -78,6 +91,29 @@ impl ClipPlayer {
         0. <= self.trim_start
             && self.trim_start < self.trim_end
             && self.trim_end <= self.clip.duration
+    }
+}
+
+impl VoidUi {
+    #[must_use]
+    pub fn player_fullscreen(&self) -> bool {
+        self.player_dialog.as_ref().is_some_and(|p| p.fullscreen)
+    }
+
+    pub fn set_player_fullscreen(&mut self, ctx: &Context, overlay: bool, enabled: bool) {
+        let Some(player) = &mut self.player_dialog else { return };
+        if player.fullscreen == enabled {
+            return;
+        }
+        player.fullscreen = enabled;
+        player.click_deadline = None;
+        player.last_input = None;
+        player.dragging = false;
+        // The overlay HWND already spans its monitor. Never expand the hidden root.
+        if !overlay {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(enabled));
+        }
+        ctx.request_repaint();
     }
 }
 
@@ -123,14 +159,35 @@ fn category(clip: &ClipInfo) -> &'static str {
     }
 }
 
-pub(super) fn game_name(clip: &ClipInfo) -> &str {
+fn file_stem(clip: &ClipInfo) -> &str {
+    std::path::Path::new(&clip.name)
+        .file_stem()
+        .and_then(std::ffi::OsStr::to_str)
+        .unwrap_or(&clip.name)
+}
+
+fn container_name(clip: &ClipInfo) -> String {
+    std::path::Path::new(&clip.name)
+        .extension()
+        .and_then(std::ffi::OsStr::to_str)
+        .filter(|ext| {
+            !ext.is_empty() && ext.len() <= 5 && ext.bytes().all(|v| v.is_ascii_alphanumeric())
+        })
+        .map_or_else(|| "—".into(), str::to_ascii_uppercase)
+}
+
+pub(super) fn duration_or_format(clip: &ClipInfo) -> String {
+    if clip.duration.is_finite() && clip.duration > 0. {
+        format_duration_mmss(clip.duration)
+    } else {
+        container_name(clip)
+    }
+}
+
+fn game_name(clip: &ClipInfo) -> &str {
     let game = clip.game.trim();
     if game.is_empty() || game == "VOID" {
-        return if clip.name.starts_with("VOID_") {
-            category(clip)
-        } else {
-            clip.name.strip_suffix(".mp4").unwrap_or(&clip.name)
-        };
+        return if clip.name.starts_with("VOID_") { category(clip) } else { file_stem(clip) };
     }
     let short = game
         .rsplit_once('.')
@@ -140,10 +197,18 @@ pub(super) fn game_name(clip: &ClipInfo) -> &str {
     if short.eq_ignore_ascii_case("deadlock") { "Deadlock" } else { short }
 }
 
-fn clip_title(clip: &ClipInfo) -> String {
+pub(super) fn clip_title(clip: &ClipInfo) -> String {
     let game = game_name(clip);
     if clip.game.trim().is_empty() || clip.game.trim() == "VOID" {
         game.into()
+    } else if category(clip) == "Видео" {
+        // NVIDIA titles frequently already begin with the game and a timestamp.
+        let stem = file_stem(clip);
+        if stem.get(..game.len()).is_some_and(|prefix| prefix.eq_ignore_ascii_case(game)) {
+            stem.into()
+        } else {
+            format!("{game} · {stem}")
+        }
     } else {
         format!("{game} · {}", category(clip))
     }
@@ -361,8 +426,7 @@ fn clip_row(
         false,
         c.sub,
     );
-    let duration =
-        if clip.duration > 0. { format_duration_mmss(clip.duration) } else { "—".to_owned() };
+    let duration = duration_or_format(clip);
     label(ui, r.right_center() - vec2(48., 0.), Align2::RIGHT_CENTER, &duration, 14., true, c.sub);
     icon(ui.painter(), r.right_center() - vec2(25., 0.), "right", 17., c.sub);
     if response.clicked() {
@@ -370,40 +434,75 @@ fn clip_row(
     }
 }
 
+#[derive(Debug, Default)]
+pub(crate) struct GalleryIndex {
+    source: Weak<Vec<ClipInfo>>,
+    query: String,
+    rows: Vec<GalleryRow>,
+    height: f32,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct GalleryRow {
+    index: usize,
+    top: f32,
+    bottom: f32,
+    new_day: bool,
+}
+
+impl GalleryIndex {
+    fn refresh(&mut self, clips: &Arc<Vec<ClipInfo>>, search: &str) {
+        if self.query == search && self.source.ptr_eq(&Arc::downgrade(clips)) {
+            return;
+        }
+        self.source = Arc::downgrade(clips);
+        search.clone_into(&mut self.query);
+        self.rows.clear();
+        self.height = 0.;
+        let query = search.trim().to_lowercase();
+        let mut previous_day = None;
+        for (index, clip) in clips.iter().enumerate() {
+            if !query.is_empty() {
+                let (day, time) = readable_date(&clip.date);
+                if ![clip.name.as_str(), &clip.game, &clip.date, &day, &time, &clip_title(clip)]
+                    .iter()
+                    .any(|s| s.to_lowercase().contains(&query))
+                {
+                    continue;
+                }
+            }
+            let day = clip.date.get(..10).unwrap_or_default();
+            let new_day = previous_day != Some(day);
+            previous_day = Some(day);
+            let top = self.height;
+            self.height += if new_day { 132. } else { 90. };
+            self.rows.push(GalleryRow { index, top, bottom: self.height, new_day });
+        }
+    }
+}
+
 pub fn render(ui_state: &mut VoidUi, ui: &mut Ui, state: &UiState, commands: &mut Vec<UiCommand>) {
     let c = colors(&state.settings.theme, &state.settings.accent);
     ui.spacing_mut().item_spacing.y = 0.;
     controls(ui, ui_state, state, c, commands);
-    let query = ui_state.search.trim().to_lowercase();
-    // The page already owns a vertical ScrollArea. Reserve space for skipped
-    // rows there, without parsing their dates, allocating widgets or decoding.
-    let mut previous_day = None;
-    let mut skip = 0.;
-    let top = ui.clip_rect().top() - 180.;
-    let bottom = ui.clip_rect().bottom() + 180.;
-    for clip in state.clips.iter() {
-        if !query.is_empty() {
-            let (day, time) = readable_date(&clip.date);
-            if ![clip.name.as_str(), &clip.game, &clip.date, &day, &time, &clip_title(clip)]
-                .iter()
-                .any(|s| s.to_lowercase().contains(&query))
-            {
-                continue;
-            }
+    // The parent owns scrolling. Jump straight to visible rows, plus two for preloading.
+    ui_state.gallery_index.refresh(&state.clips, &ui_state.search);
+    let viewport = ui.clip_rect().expand(180.).translate(-ui.next_widget_position().to_vec2());
+    let rows = &ui_state.gallery_index.rows;
+    let first = rows.partition_point(|row| row.bottom < viewport.top());
+    let last = rows.partition_point(|row| row.top <= viewport.bottom());
+    let mut consumed = 0.;
+    for slot in first..last {
+        let Some(&GalleryRow { index, top, bottom, new_day }) =
+            ui_state.gallery_index.rows.get(slot)
+        else {
+            break;
+        };
+        let Some(clip) = state.clips.get(index) else { continue };
+        if top > consumed {
+            ui.add_space(top - consumed);
         }
-        let day_key = clip.date.get(..10).unwrap_or_default();
-        let new_day = previous_day != Some(day_key);
-        previous_day = Some(day_key);
-        let row_height = if new_day { 132. } else { 90. };
-        let y = ui.next_widget_position().y + skip;
-        if y + row_height < top || y > bottom {
-            skip += row_height;
-            continue;
-        }
-        if skip > 0. {
-            ui.add_space(skip);
-            skip = 0.;
-        }
+        consumed = bottom;
         let (day, time) = readable_date(&clip.date);
         if new_day {
             ui.add_space(21.);
@@ -414,19 +513,26 @@ pub fn render(ui_state: &mut VoidUi, ui: &mut Ui, state: &UiState, commands: &mu
         ui.add_space(10.);
         clip_row(ui, ui_state, state, clip, &time, c, commands);
     }
-    if skip > 0. {
-        ui.add_space(skip);
+    if ui_state.gallery_index.height > consumed {
+        ui.add_space(ui_state.gallery_index.height - consumed);
     }
-    if previous_day.is_none() {
-        empty(ui, ui_state, c, !query.is_empty(), state.overlay, commands);
+    if ui_state.gallery_index.rows.is_empty() {
+        let filtering = !ui_state.search.trim().is_empty();
+        empty(ui, ui_state, c, filtering, state.overlay, commands);
     }
     ui.add_space(12.);
 }
 
 /// Only a texture identifier crosses the UI boundary. Playback never decodes on this thread.
-fn video(ui: &mut Ui, playback: Option<&Playback>, height: f32, c: Colors) -> bool {
-    let (screen, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
-    ui.painter().rect_filled(screen, 14, Color32::from_rgb(6, 6, 12));
+fn video(
+    ui: &Ui,
+    playback: Option<&Playback>,
+    screen: Rect,
+    c: Colors,
+    fullscreen: bool,
+) -> Option<egui::Response> {
+    let radius = if fullscreen { 0 } else { 14 };
+    ui.painter().rect_filled(screen, radius, Color32::BLACK);
     if let Some(error) = playback.and_then(|p| p.error.as_deref()) {
         label(
             ui,
@@ -439,18 +545,18 @@ fn video(ui: &mut Ui, playback: Option<&Playback>, height: f32, c: Colors) -> bo
         );
         let text = screen.shrink(18.).translate(vec2(0., 15.));
         clipped(ui, text, error, 13., false, c.sub);
-        return false;
+        return None;
     }
     let Some((p, texture)) = playback.and_then(|p| p.texture.map(|id| (p, id))) else {
         label(ui, screen.center(), Align2::CENTER_CENTER, "Открываем видео…", 14., false, c.sub);
-        return false;
+        return None;
     };
     let [width, height] = p.size;
     let extent = |value: u32| f32::from(u16::try_from(value.max(1)).unwrap_or(u16::MAX));
     let size = vec2(extent(width), extent(height));
     let scale = (screen.width() / size.x).min(screen.height() / size.y);
     let frame = Rect::from_center_size(screen.center(), scale * size);
-    egui::Image::new((texture, frame.size())).corner_radius(13).paint_at(ui, frame);
+    egui::Image::new((texture, frame.size())).corner_radius(radius).paint_at(ui, frame);
     let response = hit(ui, screen, "toggle-video", true);
     // End snapshots are transient during automatic looping.
     if p.paused && !p.ended {
@@ -462,8 +568,67 @@ fn video(ui: &mut Ui, playback: Option<&Playback>, height: f32, c: Colors) -> bo
         );
         icon(ui.painter(), screen.center(), "play", 28., Color32::WHITE);
     }
-    ui.painter().rect_stroke(screen, 14, Stroke::new(1., c.line), StrokeKind::Inside);
-    response.clicked()
+    if !fullscreen {
+        ui.painter().rect_stroke(screen, radius, Stroke::new(1., c.line), StrokeKind::Inside);
+    }
+    Some(response)
+}
+
+fn fullscreen_key(ctx: &Context, fullscreen: bool) -> bool {
+    !egui::Popup::is_any_open(ctx)
+        && ctx.input_mut(|input| {
+            let pressed = input.events.iter().any(|e| {
+                matches!(
+                    e,
+                    egui::Event::Key {
+                        key: egui::Key::F,
+                        pressed: true,
+                        repeat: false,
+                        modifiers: egui::Modifiers::NONE,
+                        ..
+                    }
+                )
+            });
+            (pressed && input.consume_key(egui::Modifiers::NONE, egui::Key::F))
+                || (fullscreen && input.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+        })
+}
+
+// Delay only clicks on the picture. A double click changes the presentation
+// without interrupting playback or toggling the worker twice.
+fn video_input(
+    ctx: &Context,
+    response: Option<&egui::Response>,
+    player: &mut ClipPlayer,
+    resize: &mut bool,
+) -> bool {
+    let now = ctx.input(|i| i.time);
+    if player.click_deadline.is_some() && response.is_some_and(egui::Response::double_clicked) {
+        *resize = true;
+    }
+    if *resize {
+        player.click_deadline = None;
+        return false;
+    }
+    if (!player.trim_open || player.fullscreen)
+        && !egui::Popup::is_any_open(ctx)
+        && ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Space))
+    {
+        player.click_deadline = None;
+        return true;
+    }
+    if response.is_some_and(egui::Response::clicked) {
+        let delay = ctx.options(|opt| opt.input_options.max_double_click_delay);
+        player.click_deadline = Some(now + delay);
+    }
+    if let Some(deadline) = player.click_deadline {
+        if now >= deadline {
+            player.click_deadline = None;
+            return true;
+        }
+        ctx.request_repaint_after(Duration::from_secs_f64(deadline - now));
+    }
+    false
 }
 
 fn timeline(ui: &mut Ui, player: &mut ClipPlayer, c: Colors, commands: &mut Vec<UiCommand>) {
@@ -484,7 +649,7 @@ fn timeline(ui: &mut Ui, player: &mut ClipPlayer, c: Colors, commands: &mut Vec<
     }
     player.dragging = seek.dragged();
     let mut request = seek.clicked() || seek.drag_stopped();
-    if !player.trim_open && !egui::Popup::is_any_open(ui.ctx()) {
+    if (!player.trim_open || player.fullscreen) && !egui::Popup::is_any_open(ui.ctx()) {
         let delta = ui.input_mut(|input| {
             if input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowLeft) {
                 -5.
@@ -731,7 +896,13 @@ fn trim(ui: &mut Ui, player: &mut ClipPlayer, c: Colors, commands: &mut Vec<UiCo
     false
 }
 
-fn title_bar(ui: &mut Ui, clip: &ClipInfo, c: Colors, commands: &mut Vec<UiCommand>) -> bool {
+fn title_bar(
+    ui: &mut Ui,
+    clip: &ClipInfo,
+    c: Colors,
+    commands: &mut Vec<UiCommand>,
+    expand: &mut bool,
+) -> bool {
     let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 40.), Sense::hover());
     let badge = Rect::from_center_size(row.left_center() + vec2(19., 0.), vec2(38., 38.));
     glass(ui, badge, c.accent.gamma_multiply(0.23), c.accent.gamma_multiply(0.055), 12);
@@ -747,20 +918,25 @@ fn title_bar(ui: &mut Ui, clip: &ClipInfo, c: Colors, commands: &mut Vec<UiComma
     };
     let caption = Rect::from_min_max(
         badge.right_top() + vec2(12., 0.),
-        button(2.).left_bottom() - vec2(10., 0.),
+        button(3.).left_bottom() - vec2(10., 0.),
     );
     clipped(ui, caption.translate(vec2(0., -10.)), &clip_title(clip), 16., true, c.fg);
     let (day, time) = readable_date(&clip.date);
     clipped(
         ui,
         caption.translate(vec2(0., 10.)),
-        &format!("{day}   {time}   ·   {}", format_bytes(clip.size)),
+        &format!("{}  ·  {day}  {time}  ·  {}", container_name(clip), format_bytes(clip.size)),
         12.5,
         false,
         c.sub,
     );
     ui.interact(caption, ui.make_persistent_id("clip-name"), Sense::hover())
         .on_hover_text(&clip.name);
+    *expand |= Action::new("", "expand")
+        .kind(Kind::Tinted)
+        .draw(ui, button(3.), c, "fullscreen")
+        .on_hover_text("Во весь экран · F или двойной щелчок")
+        .clicked();
     if Action::new("", "folder")
         .kind(Kind::Ghost)
         .draw(ui, button(2.), c, "show-clip")
@@ -883,6 +1059,125 @@ fn restart_on_end(
     }
 }
 
+fn player_notices<'a>(state: &UiState, available: Option<&'a Playback>) -> [Option<&'a str>; 2] {
+    let system_audio = state.status.active
+        && state.live.as_ref().is_some_and(|s| s.audio == "system")
+        && available.is_some_and(|p| !p.muted && p.volume > 0. && p.tracks > 0);
+    [
+        available.and_then(|p| p.warning.as_deref()),
+        system_audio.then_some("Звук плеера может попасть в запись Windows"),
+    ]
+}
+
+fn fullscreen_chrome(ui: &Ui, screen: Rect, player: &ClipPlayer, c: Colors) -> bool {
+    let header = Rect::from_min_size(
+        screen.min + vec2(22., 20.),
+        vec2((screen.width() - 44.).min(610.), 50.),
+    );
+    ui.painter().rect_filled(header, 16, Color32::from_rgba_unmultiplied(15, 15, 24, 225));
+    ui.painter().rect_stroke(header, 16, Stroke::new(1., c.line), StrokeKind::Inside);
+    let back = Rect::from_center_size(header.right_center() - vec2(80., 0.), vec2(144., 36.));
+    let caption =
+        Rect::from_min_max(header.min + vec2(18., 0.), back.left_bottom() - vec2(10., 0.));
+    clipped(ui, caption, &clip_title(&player.clip), 15., true, c.fg);
+    Action::new("В окно", "collapse")
+        .key("Esc")
+        .kind(Kind::Tinted)
+        .draw(ui, back, c, "exit-fullscreen")
+        .on_hover_text("В оконный режим · Esc или F")
+        .clicked()
+}
+
+fn controls_visible(
+    ctx: &Context,
+    player: &mut ClipPlayer,
+    p: Option<&Playback>,
+    panel: Rect,
+) -> bool {
+    let (now, active) = ctx.input(|input| {
+        (
+            input.time,
+            input.pointer.any_down()
+                || input.pointer.delta() != egui::Vec2::ZERO
+                || input.pointer.hover_pos().is_some_and(|p| panel.contains(p))
+                || input.events.iter().any(|e| matches!(e, egui::Event::Key { pressed: true, .. })),
+        )
+    });
+    if active
+        || player.dragging
+        || egui::Popup::is_any_open(ctx)
+        || p.is_none_or(|p| p.error.is_some() || p.warning.is_some() || (p.paused && !p.ended))
+    {
+        player.last_input = Some(now);
+    }
+    let remaining = 2.4 - (now - *player.last_input.get_or_insert(now));
+    if remaining > 0. {
+        ctx.request_repaint_after(Duration::from_secs_f64(remaining));
+        true
+    } else {
+        ctx.set_cursor_icon(egui::CursorIcon::None);
+        false
+    }
+}
+
+pub(crate) fn fullscreen(
+    app: &mut VoidUi,
+    ui: &mut Ui,
+    state: &UiState,
+    commands: &mut Vec<UiCommand>,
+) {
+    let Some(player) = &mut app.player_dialog else { return };
+    let ctx = ui.ctx().clone();
+    let screen = ctx.content_rect();
+    let playback = state.playback.as_ref().filter(|p| p.path == player.clip.path);
+    let start = commands.len();
+    if let Some(p) = playback {
+        player.update(p);
+    }
+    let c = colors("glass", &state.settings.accent);
+    let mut exit = fullscreen_key(&ctx, true);
+    let response = video(ui, playback, screen, c, true);
+    let available = playback.filter(|p| p.error.is_none());
+    let mut toggle = video_input(&ctx, response.as_ref(), player, &mut exit);
+    let notices = player_notices(state, available);
+    let mut height = 106.;
+    for _ in notices.iter().flatten() {
+        height += NOTICE_HEIGHT;
+    }
+    let width = (screen.width() - 44.).min(1000.);
+    let panel = Rect::from_center_size(
+        screen.center_bottom() - vec2(0., 22. + height / 2.),
+        vec2(width, height),
+    );
+    if controls_visible(&ctx, player, playback, panel) {
+        exit |= fullscreen_chrome(ui, screen, player, c);
+        if let Some(p) = available {
+            ui.painter().rect_filled(panel, 19, Color32::from_rgba_unmultiplied(10, 10, 18, 230));
+            let bounds = panel.shrink2(vec2(10., 0.));
+            let mut controls = ui.new_child(
+                egui::UiBuilder::new()
+                    .id_salt("fullscreen-controls")
+                    .max_rect(bounds)
+                    .layout(egui::Layout::top_down(egui::Align::Min)),
+            );
+            controls.spacing_mut().item_spacing.y = 0.;
+            controls.visuals_mut().override_text_color = Some(c.fg);
+            controls.visuals_mut().window_fill = Color32::from_rgb(35, 34, 52);
+            toggle |= transport(&mut controls, player, p, c, commands);
+            for text in notices.into_iter().flatten() {
+                player_notice(&mut controls, text);
+            }
+        }
+    }
+    if toggle && let Some(p) = available {
+        toggle_playback(p, commands);
+    }
+    restart_on_end(playback, player, commands, start);
+    if exit {
+        app.set_player_fullscreen(&ctx, state.overlay, false);
+    }
+}
+
 pub fn render_player(
     ui_state: &mut VoidUi,
     ctx: &Context,
@@ -900,13 +1195,8 @@ pub fn render_player(
     let c = colors("glass", &state.settings.accent);
     let height = (ctx.content_rect().height() - 70.).max(260.);
     let available = playback.filter(|p| p.error.is_none());
-    let system_audio = state.status.active
-        && state.live.as_ref().is_some_and(|s| s.audio == "system")
-        && available.is_some_and(|p| !p.muted && p.volume > 0. && p.tracks > 0);
-    let notices = [
-        available.and_then(|p| p.warning.as_deref()),
-        system_audio.then_some("Звук плеера может попасть в запись Windows"),
-    ];
+    let notices = player_notices(state, available);
+    let mut expand = fullscreen_key(ctx, false);
     let mut controls = if player.clip.marks.is_empty() { 207. } else { 247. };
     for _ in notices.iter().flatten() {
         controls += NOTICE_HEIGHT;
@@ -918,7 +1208,7 @@ pub fn render_player(
     let mut close = false;
     let modal = Modal::new(Id::unique("gallery-player"))
         .backdrop_color(if state.overlay {
-            Color32::from_black_alpha(86)
+            Color32::TRANSPARENT
         } else {
             Color32::from_rgba_unmultiplied(3, 3, 12, 182)
         })
@@ -931,20 +1221,21 @@ pub fn render_player(
         )
         .show(ctx, |ui| {
             player_frame(ui, width, height, c);
-            close |= title_bar(ui, &player.clip, c, commands);
+            close |= title_bar(ui, &player.clip, c, commands, &mut expand);
             ui.add_space(12.);
             egui::ScrollArea::vertical()
                 .max_height(height - 52.)
                 .auto_shrink([false, true])
                 .id_salt(("player", &player.clip.path))
                 .show(ui, |ui| {
-                    let mut toggle = video(ui, playback, image_height, c);
+                    let (screen, _) = ui.allocate_exact_size(
+                        vec2(ui.available_width(), image_height),
+                        Sense::hover(),
+                    );
+                    let response = video(ui, playback, screen, c, false);
                     if let Some(p) = available {
-                        if !player.trim_open && !egui::Popup::is_any_open(ctx) {
-                            toggle |= ctx.input_mut(|input| {
-                                input.consume_key(egui::Modifiers::NONE, egui::Key::Space)
-                            });
-                        }
+                        let mut toggle =
+                            video_input(ctx, response.as_ref(), &mut player, &mut expand);
                         toggle |= transport(ui, &mut player, p, c, commands);
                         if toggle {
                             toggle_playback(p, commands);
@@ -980,6 +1271,9 @@ pub fn render_player(
     } else {
         restart_on_end(playback, &mut player, commands, first_command);
         ui_state.player_dialog = Some(player);
+        if expand {
+            ui_state.set_player_fullscreen(ctx, state.overlay, true);
+        }
     }
 }
 
@@ -1096,13 +1390,12 @@ mod tests {
         use egui::{Event, Modifiers, PointerButton, RawInput};
         let ctx = Context::default();
         let mut app = VoidUi::new();
-        let clips = (0..500)
+        let clips = (0..1500)
             .map(|i| ClipInfo { path: format!("{i}.mp4").into(), ..sample() })
             .collect::<Vec<_>>();
         let mut state = UiState { clips: clips.into(), ..Default::default() };
         state.status.active = true;
-        std::sync::Arc::make_mut(&mut state.thumbnails)
-            .insert("0.mp4".into(), egui::TextureId::User(350));
+        Arc::make_mut(&mut state.thumbnails).insert("0.mp4".into(), egui::TextureId::User(350));
         let mut frame = |events| {
             let mut commands = Vec::new();
             let raw = RawInput {
@@ -1132,6 +1425,172 @@ mod tests {
         frame(vec![click(true)]);
         let result = frame(vec![click(false)]);
         assert!(result.iter().any(|cmd| matches!(cmd, UiCommand::PickFolder)));
+    }
+
+    #[test]
+    fn legacy_recordings_keep_the_original_name_and_show_the_file_type() {
+        let mut clip = ClipInfo {
+            name: "Deadlock 2026.01.01 - 18.37.30.10.DVR.WEBM".into(),
+            game: "deadlock".into(),
+            duration: 0.,
+            ..sample()
+        };
+        assert_eq!(clip_title(&clip), "Deadlock 2026.01.01 - 18.37.30.10.DVR");
+        assert_eq!(duration_or_format(&clip), "WEBM");
+        "Boss fight.Mp4".clone_into(&mut clip.name);
+        assert_eq!(clip_title(&clip), "Deadlock · Boss fight");
+        assert_eq!(duration_or_format(&clip), "MP4");
+        clip.game.clear();
+        assert_eq!(clip_title(&clip), "Boss fight");
+        let mut player = ClipPlayer::open(&clip);
+        player.update(&snapshot());
+        assert!(player.valid_range());
+        assert_eq!(duration_or_format(&player.clip), "00:08");
+    }
+
+    fn key_event(key: egui::Key) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    #[test]
+    fn fullscreen_owns_only_the_active_viewport_and_esc_restores_the_player() {
+        use egui::{Key, ViewportCommand};
+        for overlay in [false, true] {
+            let ctx = Context::default();
+            let state = UiState { overlay, playback: Some(snapshot()), ..UiState::default() };
+            let mut app = VoidUi::new();
+            let _ = app.open_player(&sample());
+            let draw = |app: &mut VoidUi, key: Option<Key>| {
+                let input = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1920., 1080.))),
+                    events: key.into_iter().map(key_event).collect(),
+                    ..Default::default()
+                };
+                let mut commands = Vec::new();
+                let output = ctx.run_ui(input, |ui| {
+                    commands.extend(app.render(ui, &state));
+                    if overlay && app.player_fullscreen() {
+                        assert_eq!(
+                            app.overlay_surfaces(&ctx),
+                            (vec![[0, 0, 1920, 1080, 0]], vec![])
+                        );
+                    }
+                });
+                let native =
+                    output.viewport_output.values().flat_map(|v| &v.commands).find_map(|cmd| {
+                        match cmd {
+                            ViewportCommand::Fullscreen(on) => Some(*on),
+                            _ => None,
+                        }
+                    });
+                output.drop_without_applying_deltas();
+                (commands, native)
+            };
+            for _ in 0..3 {
+                let _ = draw(&mut app, None);
+            }
+            let (commands, native) = draw(&mut app, Some(Key::F));
+            assert!(app.player_fullscreen());
+            assert!(commands.is_empty());
+            assert_eq!(native, (!overlay).then_some(true));
+            let _ = draw(&mut app, None);
+            let (commands, _) = draw(&mut app, Some(Key::Space));
+            assert!(matches!(commands.as_slice(), [UiCommand::Player(PlayerCommand::Pause(true))]));
+            let (commands, native) = draw(&mut app, Some(Key::Escape));
+            assert!(commands.is_empty());
+            assert_eq!(native, (!overlay).then_some(false));
+            assert!(!app.player_fullscreen() && app.player_dialog.is_some());
+        }
+    }
+
+    #[test]
+    fn fullscreen_buttons_pause_seek_and_return_to_the_same_clip() {
+        use egui::{Event, Modifiers, PointerButton, RawInput};
+        let ctx = Context::default();
+        let state = UiState { overlay: true, playback: Some(snapshot()), ..Default::default() };
+        let mut app = VoidUi::new();
+        let _ = app.open_player(&sample());
+        app.set_player_fullscreen(&ctx, true, true);
+        let mut click = |pos| {
+            let press = |pressed| Event::PointerButton {
+                pos,
+                pressed,
+                button: PointerButton::Primary,
+                modifiers: Modifiers::NONE,
+            };
+            let mut commands = Vec::new();
+            for events in
+                [vec![], vec![Event::PointerMoved(pos)], vec![press(true)], vec![press(false)]]
+            {
+                let input = RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1920., 1080.))),
+                    events,
+                    ..Default::default()
+                };
+                ctx.run_ui(input, |ui| commands.extend(app.render(ui, &state)))
+                    .drop_without_applying_deltas();
+            }
+            commands
+        };
+        let pause = click(pos2(501., 1013.));
+        assert!(
+            matches!(pause.as_slice(), [UiCommand::Player(PlayerCommand::Pause(true))]),
+            "{pause:?}"
+        );
+        let seek = click(pos2(960., 979.));
+        assert!(
+            matches!(seek.as_slice(), [UiCommand::Player(PlayerCommand::Seek(t))] if (*t - 4.).abs() < 0.02),
+            "{seek:?}"
+        );
+        assert!(click(pos2(552., 45.)).is_empty());
+        assert!(!app.player_fullscreen());
+        assert_eq!(app.player_dialog.as_ref().unwrap().clip.path, sample().path);
+    }
+
+    #[test]
+    fn double_click_changes_presentation_without_pausing() {
+        use egui::{Event, Modifiers, PointerButton, RawInput};
+        let ctx = Context::default();
+        let state = UiState { playback: Some(snapshot()), ..Default::default() };
+        let mut app = VoidUi::new();
+        let _ = app.open_player(&sample());
+        let pos = pos2(480., 260.);
+        let button = |pressed| Event::PointerButton {
+            pos,
+            pressed,
+            button: PointerButton::Primary,
+            modifiers: Modifiers::NONE,
+        };
+        let mut draw = |events| {
+            let raw = RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(960., 690.))),
+                events,
+                ..Default::default()
+            };
+            ctx.run_ui(raw, |ui| {
+                let cmds = app.render(ui, &state);
+                assert!(cmds.is_empty(), "{cmds:?}");
+            })
+            .drop_without_applying_deltas();
+        };
+        for _ in 0..4 {
+            draw(vec![]);
+        }
+        draw(vec![Event::PointerMoved(pos)]);
+        for _ in 0..2 {
+            draw(vec![button(true)]);
+            draw(vec![button(false)]);
+        }
+        for _ in 0..24 {
+            draw(vec![]);
+        }
+        assert!(app.player_fullscreen());
     }
 
     #[test]
@@ -1418,7 +1877,7 @@ mod tests {
                 let mut ui_state = VoidUi::new();
                 let state = UiState {
                     clips: vec![sample()].into(),
-                    thumbnails: std::sync::Arc::new(std::collections::HashMap::from([(
+                    thumbnails: Arc::new(std::collections::HashMap::from([(
                         sample().path,
                         egui::TextureId::User(501),
                     )])),

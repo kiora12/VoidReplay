@@ -131,6 +131,8 @@ pub struct VoidUi {
     pub(crate) monitor_dialog: Option<Source>,
     pub(crate) hotkey_dialog: Option<HotkeyEditor>,
     pub(crate) player_dialog: Option<ClipPlayer>,
+    gallery_index: views::gallery::GalleryIndex,
+    reduced_effects: bool,
     pub(crate) confirm_exit: bool,
     pub(crate) overlay_layout: OverlayLayout,
     pub(crate) overlay_started: Option<f64>,
@@ -165,6 +167,8 @@ impl VoidUi {
             monitor_dialog: None,
             hotkey_dialog: None,
             player_dialog: None,
+            gallery_index: views::gallery::GalleryIndex::default(),
+            reduced_effects: false,
             confirm_exit: false,
             overlay_layout: OverlayLayout::default(),
             overlay_started: None,
@@ -190,6 +194,7 @@ impl VoidUi {
         self.monitor_dialog = None;
         self.hotkey_dialog = None;
         self.player_dialog = None;
+        self.gallery_index = views::gallery::GalleryIndex::default();
         self.confirm_exit = false;
     }
     #[must_use]
@@ -203,10 +208,21 @@ impl VoidUi {
         let mut commands = Vec::new();
         let ctx = root_ui.ctx().clone();
         if self.last_theme.0 != state.settings.theme || self.last_theme.1 != state.settings.accent {
+            if !self.last_theme.0.is_empty() {
+                self.overlay_layout.follow_defaults(
+                    self.last_theme.0 != state.settings.theme,
+                    self.last_theme.1 != state.settings.accent,
+                );
+            }
             theme::apply_theme(&ctx, &state.settings.theme, &state.settings.accent);
             self.last_theme = (state.settings.theme.clone(), state.settings.accent.clone());
         }
 
+        self.reduced_effects = state.settings.potato;
+        if self.player_fullscreen() {
+            views::gallery::fullscreen(self, root_ui, state, &mut commands);
+            return commands;
+        }
         if state.overlay {
             views::overlay::render(self, &ctx, state, &mut commands);
             render_dialogs(self, &ctx, state, &mut commands);
@@ -249,7 +265,7 @@ fn render_sidebar(
     let palette = theme::colors(&settings.theme, &settings.accent);
     let bounds = ui.max_rect();
     ui.painter().rect_filled(bounds, 0, palette.bg);
-    if settings.theme == "glass" {
+    if settings.theme == "glass" && !settings.potato {
         // A low-frequency gradient is cheaper than a background blur pass every frame.
         let mut mesh = egui::Mesh::default();
         for j in 0_u16..=16 {
@@ -463,7 +479,9 @@ fn render_central(
                 cmds.push(UiCommand::SetOverlay(true));
             }
             let status = &state.status;
-            let (title, color) = if status.paused {
+            let (title, color) = if status.waiting {
+                ("Ждём игру", c.accent)
+            } else if status.paused {
                 ("Пауза", theme::RED)
             } else if status.recording && status.replay {
                 ("Идёт запись · Повтор включён", theme::RED)
@@ -496,7 +514,9 @@ fn render_page(
     small: bool,
     cmds: &mut Vec<UiCommand>,
 ) {
-    let s = &state.settings;
+    let selected = &state.settings;
+    let adjusted = (selected.potato && state.live.is_some()).then(|| selected.effective_capture());
+    let s = adjusted.as_ref().unwrap_or(selected);
     if state.live.as_ref().is_some_and(|prev| {
         prev.source != s.source
             || prev.width != s.width

@@ -22,6 +22,7 @@ struct Job {
 struct Reply {
     generation: u64,
     path: PathBuf,
+    duration: Option<f64>,
     pixels: Option<Vec<u8>>,
 }
 
@@ -39,10 +40,20 @@ impl Worker {
                 for job in jobs {
                     let frame =
                         |at| void_storage::extract_preview_frame(&job.path, at, WIDTH, HEIGHT).ok();
-                    let pixels = frame(job.seconds)
-                        .or_else(|| if job.seconds > 0. { frame(0.) } else { None });
+                    let duration = if job.seconds == 0. {
+                        void_storage::probe_duration(&job.path)
+                    } else {
+                        None
+                    };
+                    let at = duration.map_or(job.seconds, |d| (d * 0.15).clamp(0., 2.));
+                    let pixels = frame(at).or_else(|| if at > 0. { frame(0.) } else { None });
                     if send
-                        .send(Reply { generation: job.generation, path: job.path, pixels })
+                        .send(Reply {
+                            generation: job.generation,
+                            path: job.path,
+                            duration,
+                            pixels,
+                        })
                         .is_err()
                     {
                         break;
@@ -86,7 +97,7 @@ impl Thumbnails {
         self.busy =
             self.worker.as_ref().is_some_and(|worker| worker.input.try_send(request).is_ok());
     }
-    pub(super) fn poll(&mut self, ctx: &egui::Context) {
+    pub(super) fn poll(&mut self, ctx: &egui::Context, clips: &mut Arc<Vec<ClipInfo>>) {
         if !self.busy {
             return;
         }
@@ -105,6 +116,12 @@ impl Thumbnails {
         self.busy = false;
         if result.generation != self.generation {
             return;
+        }
+        if let Some(duration) = result.duration
+            && let Some(n) = clips.iter().position(|c| c.path == result.path && c.duration == 0.)
+            && let Some(clip) = Arc::make_mut(clips).get_mut(n)
+        {
+            clip.duration = duration;
         }
         let Some(pixels) = result.pixels else {
             self.failed.insert(result.path);

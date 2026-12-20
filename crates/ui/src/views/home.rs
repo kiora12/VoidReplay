@@ -201,6 +201,13 @@ pub(crate) fn record_actions(
 ) {
     let settings = &state.settings;
     let st = &state.status;
+    if !st.recording && state.live.as_ref().unwrap_or(settings).potato {
+        Action::new("Только клипы", "replay")
+            .kind(Kind::Disabled)
+            .draw(ui, bounds, c, "potato-only")
+            .on_hover_text("Для записи видео выключите Potato Mode в разделе «Видео и повтор».");
+        return;
+    }
     let mut button = bounds;
     if st.recording {
         let side_width = bounds.height().min(42.);
@@ -262,7 +269,8 @@ pub fn render(
     out: &mut Vec<UiCommand>,
 ) {
     let settings = &state.settings;
-    let cfg = state.live.as_ref().unwrap_or(settings);
+    let active = state.live.as_ref().unwrap_or(settings).effective_capture();
+    let cfg = &active;
     let st = &state.status;
     let c = colors(&settings.theme, &settings.accent);
     let small = ui.ctx().content_rect().height() < 620. || ui.available_width() < 610.;
@@ -325,7 +333,7 @@ pub fn render(
             );
             record_actions(ui, actions, c, state, out);
         } else {
-            if settings.theme != "minimal" {
+            if settings.theme != "minimal" && !settings.potato {
                 design::glass(ui, bounds, c.accent.gamma_multiply(0.08), C::TRANSPARENT, c.radius);
                 ribbon(ui, bounds, c.accent);
             }
@@ -334,7 +342,11 @@ pub fn render(
                 ui,
                 pos2(left + 32., top),
                 Align2::LEFT_CENTER,
-                "Мгновенный повтор",
+                if st.waiting {
+                    "Повтор · ожидание"
+                } else {
+                    "Мгновенный повтор"
+                },
                 font_size,
                 true,
                 c.fg,
@@ -400,7 +412,9 @@ pub fn render(
                 out.push(UiCommand::Capture(Cmd::Replay));
             }
             clip_action(ui, secondary_button, c, state, out);
-            let line = if on {
+            let line = if st.waiting {
+                "Повтор ждёт активности и продолжится автоматически.".to_owned()
+            } else if on {
                 format!(
                     "Повтор включён. Клавиша {} сохранит последние {} с игры.",
                     settings.keys[0], cfg.before
@@ -440,19 +454,32 @@ pub fn render(
         app.tab = Tab::Quality;
     }
     let eco = settings.fps == 60;
-    if Action::new(if eco { "Экономный · 1080p30" } else { "Обычный · 1080p60" }, "")
-        .kind(Kind::Tinted)
-        .draw(ui, box2, c, "fps")
-        .clicked()
+    if Action::new(
+        if settings.potato {
+            "Вернуть профиль"
+        } else if eco {
+            "Экономный · 1080p30"
+        } else {
+            "Обычный · 1080p60"
+        },
+        "",
+    )
+    .kind(Kind::Tinted)
+    .draw(ui, box2, c, "fps")
+    .clicked()
     {
         let mut next = settings.clone();
-        next.fps = if eco { 30 } else { 60 };
-        next.height = 1080;
-        next.width = 1920;
-        if next.fast_nvenc && next.mbps == 25 {
-            next.mbps = 20;
+        if next.potato {
+            next.potato = false;
+        } else {
+            next.fps = if eco { 30 } else { 60 };
+            next.height = 1080;
+            next.width = 1920;
+            if next.fast_nvenc && next.mbps == 25 {
+                next.mbps = 20;
+            }
+            next.fast_nvenc = false;
         }
-        next.fast_nvenc = false;
         out.push(UiCommand::UpdateSettings(Box::new(next)));
     }
     let mut audio = match cfg.audio.as_str() {

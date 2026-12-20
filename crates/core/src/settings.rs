@@ -14,6 +14,8 @@ use crate::types::Source;
 pub enum SettingsError {
     #[error("Неподдерживаемый профиль видео")]
     UnsupportedVideoProfile,
+    #[error("Выберите формат MP4, MKV, MOV или WebM")]
+    UnsupportedContainer,
     #[error("Проверьте длительность клипа")]
     InvalidClipDuration,
     #[error("Проверьте источник звука")]
@@ -46,6 +48,8 @@ pub struct Settings {
     pub fps: i32,
     pub mbps: i32,
     pub fast_nvenc: bool,
+    pub format: String,
+    pub potato: bool,
     pub before: i64,
     pub notifications: bool,
     pub dir: String,
@@ -86,6 +90,8 @@ impl Settings {
             fps: 60,
             mbps: 20,
             fast_nvenc: false,
+            format: "mp4".into(),
+            potato: false,
             before: 30,
             notifications: true,
             dir,
@@ -139,6 +145,21 @@ impl Settings {
         Ok((serde_json::from_value(Value::Object(obj))?, changed))
     }
 
+    /// Compute the session profile without overwriting the user's saved video or audio choices.
+    #[must_use]
+    pub fn effective_capture(&self) -> Self {
+        let mut cfg = self.clone();
+        if self.potato {
+            cfg.width = 1280;
+            cfg.height = 720;
+            cfg.fps = 30;
+            cfg.mbps = 8;
+            cfg.fast_nvenc = true;
+            cfg.auto = false;
+        }
+        cfg
+    }
+
     pub fn validate(
         &self,
         src: &Source,
@@ -149,6 +170,9 @@ impl Settings {
             || !(5..=80).contains(&self.mbps)
         {
             return Err(SettingsError::UnsupportedVideoProfile);
+        }
+        if !matches!(self.format.as_str(), "mp4" | "mkv" | "mov" | "webm") {
+            return Err(SettingsError::UnsupportedContainer);
         }
         if !(1..=90).contains(&self.before) {
             return Err(SettingsError::InvalidClipDuration);
@@ -207,12 +231,37 @@ mod tests {
     }
 
     #[test]
+    fn potato_is_reversible_and_does_not_change_sound_or_duration() {
+        let mut saved = Settings {
+            mbps: 35,
+            separate: true,
+            before: 75,
+            auto: true,
+            potato: true,
+            format: "mkv".into(),
+            ..Settings::default()
+        };
+        let live = saved.effective_capture();
+        assert_eq!((live.width, live.height, live.fps, live.mbps), (1280, 720, 30, 8));
+        assert!(live.fast_nvenc && !live.auto && live.separate);
+        assert_eq!(live.bitrates, saved.bitrates);
+        assert_eq!(live.before, 75);
+        assert_eq!(live.format, "mkv");
+        saved.potato = false;
+        let restored = saved.effective_capture();
+        assert!(restored.auto && !restored.fast_nvenc);
+        assert_eq!((restored.height, restored.fps, restored.mbps), (1080, 60, 35));
+    }
+
+    #[test]
     fn existing_settings_keep_p4_until_selected() {
         let old: Settings = serde_json::from_value(
             json!({"mbps": 20, "fps": 60, "overlayLayout": {"audio": {"hidden": true}}}),
         )
         .unwrap();
         assert!(!old.fast_nvenc);
+        assert!(!old.potato);
+        assert_eq!(old.format, "mp4");
         assert!(!old.share_overlay);
         assert!(old.notifications);
         assert_eq!((old.width, old.height, old.fps, old.mbps), (1920, 1080, 60, 20));

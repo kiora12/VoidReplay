@@ -44,20 +44,12 @@ impl Check {
         let path =
             PathBuf::from(args.get(if bench { 4 } else { 3 }).context("Укажите тестовый клип")?)
                 .canonicalize()?;
-        ensure!(
-            path.is_file() && path.extension().is_some_and(|e| e.eq_ignore_ascii_case("mp4")),
-            "Нужен локальный MP4"
-        );
-        let clip = ClipInfo {
-            id: "test".into(),
-            name: "VOID_Test_Clip_001.mp4".into(),
-            game: "VOID · Проверка".into(),
-            duration: 0.,
-            date: chrono::Local::now().to_rfc3339(),
-            size: path.metadata()?.len(),
-            marks: vec![],
-            path,
-        };
+        let parent = path.parent().context("Нет тестовой папки")?;
+        let clip = void_storage::gallery(parent)
+            .0
+            .into_iter()
+            .find(|c| c.path == path)
+            .context("Локальная запись не найдена в галерее")?;
         let phases =
             OpenOptions::new().create_new(true).write(true).open(dir.join("phases.txt"))?;
         Ok(Some(Self {
@@ -102,7 +94,7 @@ impl Check {
         self.enter(if overlay { 3 } else { 2 }, if overlay { "OVERLAY" } else { "PANEL" })
     }
     fn screenshot(&self, ctx: &egui::Context) {
-        let number = self.phase;
+        let number = if self.step == 6 { self.phase + 10 } else { self.phase };
         let done = Arc::clone(&self.shot);
         let id = if self.phase == 2 { egui::ViewportId::ROOT } else { overlay_id() };
         ctx.send_viewport_cmd_to(
@@ -124,10 +116,31 @@ impl Check {
         );
         ctx.request_repaint_of(id);
     }
-    fn controls(&mut self, app: &VoidApp, ctx: &egui::Context, t: f64) -> Result<()> {
+    fn fullscreen(app: &mut VoidApp, ctx: &egui::Context, enabled: bool) -> Result<()> {
+        if app.overlay {
+            let mut view =
+                app.overlay_view.lock().map_err(|_| anyhow::anyhow!("Ошибка оверлея"))?;
+            view.ui.set_player_fullscreen(ctx, true, enabled);
+            drop(view);
+            ctx.request_repaint_of(overlay_id());
+        } else {
+            app.ui.set_player_fullscreen(ctx, false, enabled);
+        }
+        Ok(())
+    }
+    fn check_fullscreen(app: &VoidApp, ctx: &egui::Context) -> Result<bool> {
+        if app.overlay {
+            let view = app.overlay_view.lock().map_err(|_| anyhow::anyhow!("Ошибка оверлея"))?;
+            return Ok(view.ui.player_fullscreen()
+                && view.panes.is_empty()
+                && matches!(view.regions.as_slice(), [[0, 0, _, _, 0]]));
+        }
+        Ok(app.ui.player_fullscreen() && ctx.input(|i| i.viewport().fullscreen == Some(true)))
+    }
+    fn controls(&mut self, app: &mut VoidApp, ctx: &egui::Context, t: f64) -> Result<()> {
         let p = app.playback().context("Плеер был закрыт")?;
         match self.step {
-            0 if t > 1.5 && p.texture.is_some() => {
+            0 if t > 1.5 && p.texture.is_some() && p.position > 0.25 => {
                 ensure!(
                     p.tracks >= 2 && p.track == 0 && p.position > 0.25 && !p.muted && p.volume > 0.,
                     "Для проверки нужен клип с двумя звуковыми дорожками · {p:?}"
@@ -157,7 +170,7 @@ impl Check {
                 app.control(ctx, PlayerCommand::Pause(false));
                 self.step = 3;
             }
-            3 if t > 4.5 => {
+            3 if t > 4.5 && p.position > 6. => {
                 ensure!(
                     self.shot.load(Ordering::Acquire) == self.phase,
                     "Не получен кадр интерфейса"
@@ -191,6 +204,28 @@ impl Check {
                     );
                     log(&format!("PLAYER OVERLAY PASS · panes={panes:?}"));
                 }
+                if self.round == 2 {
+                    Self::fullscreen(app, ctx, true)?;
+                    self.since = Instant::now();
+                    self.step = 6;
+                } else {
+                    self.step = 4;
+                }
+            }
+            6 if t > 0.7 && Self::check_fullscreen(app, ctx)? => {
+                log(&format!("PLAYER FULLSCREEN PASS · overlay={} size={:?}", app.overlay, p.size));
+                self.screenshot(ctx);
+                self.step = 7;
+            }
+            7 if self.shot.load(Ordering::Acquire) == self.phase + 10 => {
+                Self::fullscreen(app, ctx, false)?;
+                self.step = 8;
+            }
+            8 if t > 1.3
+                && !Self::check_fullscreen(app, ctx)?
+                && p.size[0] <= 960
+                && p.size[1] <= 540 =>
+            {
                 self.step = 4;
             }
             _ => {}
@@ -260,6 +295,10 @@ impl Check {
         if self.phase == 7 {
             ensure!(t < 9., "В галерее не появилась миниатюра");
             if app.thumbs.lock().is_ok_and(|thumbs| thumbs.ids.contains_key(&self.clip.path)) {
+                ensure!(
+                    app.clips.first().is_some_and(|c| c.duration > 0.),
+                    "Не получена длительность"
+                );
                 log("THUMBNAIL PASS · 224x126");
                 self.probe = Some(AudioProbe::start()?);
                 self.open(app, ctx, false)?;
@@ -284,7 +323,7 @@ impl Check {
             let p = app.playback().context("Плеер закрыт раньше времени")?;
             ensure!(p.error.is_none(), "Плеер · {:?}", p.error);
             if !bench {
-                if t > 8. {
+                if t > 18. {
                     anyhow::bail!("Плеер не ответил на шаге {} · {p:?}", self.step);
                 }
                 self.controls(app, ctx, t)?;

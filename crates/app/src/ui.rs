@@ -415,7 +415,8 @@ impl VoidApp {
             .into_iter()
             .find(|x| x.id == self.settings.source)
             .context("Выберите доступное окно игры")?;
-        self.settings.validate(&target, |pid| win::sources().iter().any(|x| x.pid == pid))?;
+        let capture = self.settings.effective_capture();
+        capture.validate(&target, |pid| win::sources().iter().any(|x| x.pid == pid))?;
         fs::create_dir_all(&self.settings.dir).context("Не удалось открыть папку записей")?;
         let out_tx = self.export_tx()?;
         if target.monitor {
@@ -425,7 +426,7 @@ impl VoidApp {
         self.monitor_session = target.monitor;
         self.reset_filter();
         self.notification_target = (target.window_handle(), target.monitor);
-        self.live = Some(self.settings.clone());
+        self.live = Some(capture.clone());
         // Refresh the selected HWND even if the source scan finished on a different tick.
         if !self.sources.iter().any(|s| s.id == target.id) {
             self.sources.push(target.clone());
@@ -436,8 +437,7 @@ impl VoidApp {
         self.status.active = true;
         self.status.replay = matches!(cmd, CaptureCommand::Replay);
         self.status.recording = matches!(cmd, CaptureCommand::Record);
-        self.session =
-            Some(Session::start(self.settings.clone(), target, cmd, out_tx, self.budget.clone()));
+        self.session = Some(Session::start(capture, target, cmd, out_tx, self.budget.clone()));
         Ok(())
     }
 
@@ -604,6 +604,7 @@ impl VoidApp {
         if let Ok(mut hub) = self.player.lock() {
             hub.close();
         }
+        self.ui.set_player_fullscreen(ctx, false, false);
         self.ui.reset_transient();
         if self.overlay {
             let _ = win::overlay_affinity(self.overlay_window, false);
@@ -871,7 +872,7 @@ impl VoidApp {
             return;
         }
         if let Ok(mut thumbs) = self.thumbs.lock() {
-            thumbs.poll(ctx);
+            thumbs.poll(ctx, &mut self.clips);
         }
         if let Some(rx) = &self.border_permission
             && let Ok(allowed) = rx.try_recv()
@@ -1090,7 +1091,7 @@ impl eframe::App for VoidApp {
         if !self.overlay
             && let Ok(mut hub) = self.player.lock()
         {
-            hub.poll(frame.wgpu_render_state());
+            hub.poll(frame.wgpu_render_state(), self.ui.player_fullscreen());
         }
         self.poll_background(ctx);
         if let Some(mut check) = self.player_check.take() {
@@ -1146,7 +1147,7 @@ impl eframe::App for VoidApp {
                 if let Some(p) = &player
                     && let Ok(mut hub) = p.lock()
                 {
-                    hub.poll(render_state.as_deref());
+                    hub.poll(render_state.as_deref(), ui.player_fullscreen());
                     snapshot.playback.clone_from(&hub.playback);
                 }
                 let actions = if ctx.input(|i| i.viewport().close_requested()) {

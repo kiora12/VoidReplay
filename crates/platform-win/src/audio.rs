@@ -583,6 +583,25 @@ mod imp {
             })
         }
 
+        fn suspend(&mut self) -> Result<(), PlatformError> {
+            // SAFETY: this worker owns the running client and holds no WASAPI buffer.
+            unsafe { self.client.Stop() }.map_err(|e| PlatformError::Win32 {
+                action: "Пауза WASAPI",
+                detail: e.to_string(),
+            })?;
+            self.running = false;
+            // SAFETY: the client is stopped. Discard frames from before standby.
+            unsafe { self.client.Reset() }.map_err(|e| PlatformError::Win32 {
+                action: "Очистка буфера WASAPI",
+                detail: e.to_string(),
+            })?;
+            self.resampler.reset()?;
+            self.window = PcmAlignmentWindow::new();
+            self.next_tick = -1;
+            self.peak = 0.0;
+            Ok(())
+        }
+
         fn start(&mut self) -> Result<(), PlatformError> {
             // SAFETY: starts the initialized WASAPI capture client.
             unsafe { self.client.Start() }.map_err(|e| PlatformError::Win32 {
@@ -779,6 +798,23 @@ mod imp {
 
         let block_i64 = i64::try_from(AUDIO_BLOCK_FRAMES).unwrap_or(1024);
         loop {
+            if sink.in_standby() {
+                for src in sources.iter_mut().flatten() {
+                    src.suspend()?;
+                }
+                while sink.in_standby() && !sink.is_stopped() {
+                    std::thread::sleep(std::time::Duration::from_millis(80));
+                }
+                if sink.is_stopped() {
+                    return Ok(());
+                }
+                for src in sources.iter_mut().flatten() {
+                    src.start()?;
+                }
+                cursor = clock_samples();
+                meter_at = cursor;
+                limiter = StereoLookaheadLimiter::new();
+            }
             let stopping = sink.is_stopped();
             for src in sources.iter_mut().flatten() {
                 src.drain(sink)?;

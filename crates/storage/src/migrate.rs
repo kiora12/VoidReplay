@@ -149,7 +149,14 @@ pub fn migrate_metadata(root: &Path, log: impl Fn(&str)) -> Result<usize, Storag
     let (movies, _) = folders::scan(root);
     let mut done = 0;
     let mut failed = 0;
-    for movie in movies {
+    for entry in movies {
+        let movie = entry.path;
+        // A wider gallery must not widen the legacy migration scope.
+        if !folders::legacy_movie(&movie)
+            || movie.strip_prefix(root).map_or(true, |r| r.components().count() > 2)
+        {
+            continue;
+        }
         let side = movie.with_extension("json");
         if !side.try_exists()? {
             continue;
@@ -191,6 +198,29 @@ mod tests {
             "name":"VOID_Test.mp4", "date":"2026-03-05T16:07:08+03:00",
             "duration":len, "marks":[0.05, 2.4, 6.7], "game":"Игра"
         }))?)
+    }
+
+    #[test]
+    fn leave_unrelated_media_and_matching_json_untouched() -> Result<(), StorageError> {
+        let dir = scratch()?;
+        for name in ["Deadlock 27.mp4", "VOID_Capture.mkv", "a.mov", "recording.WebM"] {
+            let movie = dir.join(name);
+            let side = movie.with_extension("json");
+            let payload = serde_json::to_vec(&json!({
+                "name": name, "date": "2026-03-05T16:07:08+03:00",
+                "duration": 12., "marks": [2.4], "game": "Игра"
+            }))?;
+            fs::write(&movie, b"foreign")?;
+            fs::write(&side, &payload)?;
+            assert_eq!(migrate_metadata(&dir, |_| {})?, 0);
+            assert_eq!(fs::read(&movie)?, b"foreign");
+            assert_eq!(fs::read(&side)?, payload);
+            assert!(metadata(&movie).is_null());
+            fs::remove_file(side)?;
+            fs::remove_file(movie)?;
+        }
+        fs::remove_dir(dir)?;
+        Ok(())
     }
 
     #[test]

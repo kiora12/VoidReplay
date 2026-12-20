@@ -17,6 +17,32 @@ use void_core::{Budget, CaptureEvent, Packet, Settings, Source, Track};
 
 use crate::{audio, video};
 
+/// Query only the elapsed idle interval of this session. The last-input
+/// timestamp wraps every 49.7 days, just like `GetTickCount`.
+#[cfg(windows)]
+#[must_use]
+pub fn idle_ms() -> Option<u32> {
+    use windows::Win32::{
+        System::SystemInformation::GetTickCount,
+        UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO},
+    };
+    let mut info =
+        LASTINPUTINFO { cbSize: u32::try_from(size_of::<LASTINPUTINFO>()).ok()?, dwTime: 0 };
+    // SAFETY: local buffer has the exact size requested by USER32.
+    if !unsafe { GetLastInputInfo(&raw mut info) }.as_bool() {
+        return None;
+    }
+    // SAFETY: no parameters. Ignore anomalous future input timestamps.
+    let elapsed = unsafe { GetTickCount() }.wrapping_sub(info.dwTime);
+    (elapsed <= u32::MAX / 2).then_some(elapsed)
+}
+
+#[cfg(not(windows))]
+#[must_use]
+pub const fn idle_ms() -> Option<u32> {
+    None
+}
+
 #[derive(Debug)]
 pub enum CaptureMsg {
     Packet(Packet),
@@ -29,10 +55,17 @@ pub(crate) struct WorkerSink {
     tx: Sender<CaptureMsg>,
     stop: Arc<AtomicBool>,
     #[cfg_attr(not(windows), allow(dead_code))]
+    standby: Arc<AtomicBool>,
+    #[cfg_attr(not(windows), allow(dead_code))]
     budget: Budget,
 }
 
 impl WorkerSink {
+    #[cfg(windows)]
+    pub(crate) fn in_standby(&self) -> bool {
+        self.standby.load(Ordering::Acquire)
+    }
+
     pub(crate) fn is_stopped(&self) -> bool {
         self.stop.load(Ordering::Acquire)
     }
@@ -87,8 +120,19 @@ pub fn spawn_video(
     stop: Arc<AtomicBool>,
     budget: Budget,
 ) -> JoinHandle<()> {
+    spawn_video_controlled(source, settings, tx, stop, budget, Arc::default())
+}
+
+pub fn spawn_video_controlled(
+    source: Source,
+    settings: Settings,
+    tx: Sender<CaptureMsg>,
+    stop: Arc<AtomicBool>,
+    budget: Budget,
+    standby: Arc<AtomicBool>,
+) -> JoinHandle<()> {
     thread::spawn(move || {
-        let sink = WorkerSink { tx: tx.clone(), stop, budget };
+        let sink = WorkerSink { tx: tx.clone(), stop, budget, standby };
         if let Err(err) = video::run_video(&sink, &source, &settings) {
             sink.emit_event(CaptureEvent::Fatal(err.to_string()));
         }
@@ -103,8 +147,19 @@ pub fn spawn_audio(
     stop: Arc<AtomicBool>,
     budget: Budget,
 ) -> JoinHandle<()> {
+    spawn_audio_controlled(source, settings, tx, stop, budget, Arc::default())
+}
+
+pub fn spawn_audio_controlled(
+    source: Source,
+    settings: Settings,
+    tx: Sender<CaptureMsg>,
+    stop: Arc<AtomicBool>,
+    budget: Budget,
+    standby: Arc<AtomicBool>,
+) -> JoinHandle<()> {
     thread::spawn(move || {
-        let sink = WorkerSink { tx: tx.clone(), stop, budget };
+        let sink = WorkerSink { tx: tx.clone(), stop, budget, standby };
         if let Err(err) = audio::run_audio(&sink, &source, &settings)
             && !sink.is_stopped()
         {
