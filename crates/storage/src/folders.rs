@@ -52,7 +52,7 @@ fn process_folder(exe: &str) -> String {
     }
 }
 
-fn ordinary(meta: &fs::Metadata) -> bool {
+pub(super) fn ordinary(meta: &fs::Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;

@@ -36,7 +36,8 @@ if (-not (Test-Path -LiteralPath $app -PathType Leaf)) { $app = Join-Path $Bin '
 $ff = Join-Path $Bin 'ffmpeg.exe'
 $probe = Join-Path $Bin 'ffprobe.exe'
 $analyzer = Join-Path $PSScriptRoot 'analyze.py'
-foreach ($file in @($app, $ff, $probe, $analyzer)) {
+$metadataReader = Join-Path $PSScriptRoot 'mp4_metadata.py'
+foreach ($file in @($app, $ff, $probe, $analyzer, $metadataReader)) {
     if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "Нет файла $file" }
 }
 $Python = (Get-Command $Python -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
@@ -165,7 +166,11 @@ foreach ($notice in 'Запись включена','Запись выключе
     }
 }
 
-$files = @(Get-ChildItem -LiteralPath (Join-Path $run 'fixture') -File -Filter '*.mp4' | Sort-Object Name)
+$entries = @(Get-ChildItem -LiteralPath (Join-Path $run 'fixture') -File -Force | Sort-Object Name)
+$files = @($entries | Where-Object Extension -eq '.mp4')
+foreach ($extra in ($entries | Where-Object Extension -ne '.mp4')) {
+    Add-TestFailure "В папке записей остался посторонний файл $($extra.Name)."
+}
 $pending = @($files | Where-Object Name -like '*.partial.mp4')
 $clips = @($files | Where-Object Name -match '_Clip_\d+\.mp4$')
 $sessions = @($files | Where-Object Name -match '_Session_\d+\.mp4$')
@@ -173,13 +178,19 @@ if ($pending.Count) { Add-TestFailure "Остались незавершённы
 if ($clips.Count -ne $expectedClips -or $sessions.Count -ne 1) {
     Add-TestFailure "Ожидалось $expectedClips Clip и 1 Session. Получено $($clips.Count) и $($sessions.Count)."
 }
-foreach ($video in ($clips + $sessions)) {
+foreach ($video in ($files | Where-Object Name -NotLike '*.partial.mp4')) {
     $name = $video.Name
     $path = $video.FullName
     $session = $name -like '*_Session_*'
+    $clip = $name -like '*_Clip_*'
     $check = [ordered]@{ name = $name; seconds = $null; marks = $null; decoded = $false; timestamps = $false; sync = @() }
     Write-Host "Проверка $name"
     try {
+        $rawMetadata = & $Python -B $metadataReader $path
+        if ($LASTEXITCODE -ne 0) { throw 'Ошибка проверки блока UUID с данными VOID.' }
+        $embedded = ($rawMetadata -join '') | ConvertFrom-Json
+        if ($embedded.name -cne $name) { throw 'Встроенное имя не совпадает с именем записи.' }
+        if (($clip -or $session) -and $embedded.game -ne 'fixture.exe') { throw 'Неверное имя игры.' }
         $details = & $probe -v error -show_entries 'format=duration:stream=codec_type,codec_name,width,height,sample_rate,channels' -of json $path
         if ($LASTEXITCODE -ne 0) { throw 'Ошибка ffprobe.' }
         $meta = ($details -join [Environment]::NewLine) | ConvertFrom-Json
@@ -192,9 +203,9 @@ foreach ($video in ($clips + $sessions)) {
         if ($a.Count -ne 2 -or @($a | Where-Object {
             $_.codec_name -ne 'aac' -or $_.channels -ne 2 -or $_.sample_rate -ne '48000'
         }).Count) { throw 'Ожидались две стереодорожки AAC 48 кГц.' }
-        $side = Get-Content -LiteralPath ([IO.Path]::ChangeExtension($path, '.json')) -Encoding UTF8 -Raw | ConvertFrom-Json
-        $check.marks = @($side.marks).Count
-        foreach ($mark in $side.marks) {
+        if ([math]::Abs($embedded.duration - $check.seconds) -gt 0.001) { throw 'Длительность в UUID отличается от данных ffprobe.' }
+        $check.marks = @($embedded.marks).Count
+        foreach ($mark in $embedded.marks) {
             if ($mark -lt 0 -or $mark -gt $check.seconds + 0.001) { throw 'Метка за границей файла.' }
         }
         if ($session) {
@@ -204,8 +215,8 @@ foreach ($video in ($clips + $sessions)) {
                 throw 'Длительность Session не согласуется с паузой в 11–13 с.'
             }
             if ($Stress -and $check.seconds -lt $duration - 5) { throw 'Запись Session завершилась раньше времени.' }
-        } elseif ($check.marks -ne 1) { throw 'В клипе должна быть одна отметка.' }
-        elseif ([math]::Abs($side.duration - $side.marks[0]) -gt 0.1) { throw 'Конец клипа не совпадает с отметкой.' }
+        } elseif ($clip -and $check.marks -ne 1) { throw 'В клипе должна быть одна отметка.' }
+        elseif ($clip -and [math]::Abs($embedded.duration - $embedded.marks[0]) -gt 0.1) { throw 'Конец клипа не совпадает с отметкой.' }
     } catch { Add-TestFailure "$name — $($_.Exception.Message)" }
     try {
         Test-PacketTimes $path
@@ -216,7 +227,7 @@ foreach ($video in ($clips + $sessions)) {
     if (-not $check.decoded) { Add-TestFailure "$name — ошибка полного декодирования." }
     # В Session две части соединены через паузу с ожиданием IDR. Для оценки
     # непрерывных импульсов используем только Clip, включая последний при soak.
-    if (-not $session) {
+    if ($clip) {
         foreach ($track in 0, 1) {
             try {
                 $raw = & $Python -B $analyzer $path --ffmpeg $ff --ffprobe $probe --audio $track --json

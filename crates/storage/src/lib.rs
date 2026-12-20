@@ -1,15 +1,20 @@
 // Module: void-storage
-// Purpose: Disk export jobs for instant clips and continuous recordings, atomic temp-file publish with JSON sidecars, ffprobe validation, remux/trim/recovery, gallery scan, and preview frame decoding.
+// Purpose: Disk export jobs for instant clips and continuous recordings, atomic publication with embedded MP4 metadata, ffprobe validation, remux/trim/recovery, gallery scan, and preview frame decoding.
 // Key items: WriteCommand, Results, Job, tmp, metadata, remux, gallery, extract_preview_frame.
 // Notes: Writes *.partial.mp4 first, verifies streams/duration via ffprobe in a child process with timeout, atomically renames without overwriting, and never uses unsafe code.
 
+// Keep pub(super) explicit on the internal file APIs, even if a module
+// is later made public. This also satisfies Rust's unreachable_pub lint.
+#[allow(clippy::redundant_pub_crate)]
+mod embedded;
 pub mod error;
+#[allow(clippy::redundant_pub_crate)]
 mod folders;
+mod migrate;
 pub mod process;
 
 use std::{
     fs,
-    io::Write,
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{
@@ -27,6 +32,7 @@ use void_media::MuxWriter;
 use void_platform_win::{free_space, move_file_no_replace};
 
 pub use error::StorageError;
+pub use migrate::migrate_metadata;
 use process::run_command;
 
 static SEQ: AtomicUsize = AtomicUsize::new(0);
@@ -241,17 +247,43 @@ fn check(path: &Path, streams: Option<usize>) -> Result<f64, StorageError> {
     Ok(len)
 }
 
+fn legacy_bytes(path: &Path) -> Result<Vec<u8>, StorageError> {
+    use std::io::Read;
+    let size = folders::check_file(path)?.len();
+    if size == 0 || size > embedded::MAX_JSON as u64 {
+        return Err(StorageError::msg("Неверный размер файла меток"));
+    }
+    let mut bytes = Vec::new();
+    fs::File::open(path)?.take(size + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 != size {
+        return Err(StorageError::msg("Файл меток изменился при чтении"));
+    }
+    Ok(bytes)
+}
+
+fn parse_meta(bytes: &[u8]) -> Option<Value> {
+    serde_json::from_slice::<Value>(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes))
+        .ok()
+        .filter(Value::is_object)
+}
+
+/// Prefer the movie itself. Older libraries remain readable without a write on scan.
 #[must_use]
 pub fn metadata(path: &Path) -> Value {
-    let json_path = path.with_extension("json");
-    if folders::check_file(&json_path).is_ok_and(|m| m.len() < 2_000_000) {
-        fs::read(json_path)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or(Value::Null)
-    } else {
-        Value::Null
+    embedded::read(path)
+        .ok()
+        .flatten()
+        .and_then(|bytes| parse_meta(&bytes))
+        .or_else(|| legacy_bytes(&path.with_extension("json")).ok().and_then(|b| parse_meta(&b)))
+        .unwrap_or(Value::Null)
+}
+
+fn embed_verified(path: &Path, payload: &[u8]) -> Result<(), StorageError> {
+    embedded::append(path, payload)?;
+    if embedded::read(path)?.as_deref() != Some(payload) {
+        return Err(StorageError::msg("Проверка встроенных метаданных MP4 не прошла"));
     }
+    Ok(())
 }
 
 fn publish(
@@ -268,9 +300,6 @@ fn publish(
         .to_string_lossy()
         .replace(".partial.mp4", ".mp4");
     let final_path = partial_path.with_file_name(&partial_name);
-    move_file_no_replace(partial_path, &final_path)
-        .map_err(|_| StorageError::msg("Не удалось переименовать файл. Исходник сохранён"))?;
-
     #[allow(clippy::cast_precision_loss)]
     let us_f64 = US as f64;
     let mark_secs: Vec<f64> = marks
@@ -288,32 +317,12 @@ fn publish(
         "game": game,
         "date": Local::now().to_rfc3339()
     });
-    let temp_json = final_path.with_extension("json.tmp");
-    let final_json = final_path.with_extension("json");
-    let sidecar_res = write_sidecar(&temp_json, &final_json, &meta);
-    Ok(format!(
-        "{} · {:.1} с",
-        if sidecar_res.is_ok() {
-            "Видео сохранено"
-        } else {
-            "Видео сохранено без меток"
-        },
-        len
-    ))
-}
+    // Never expose a final MP4 before both the media and its metadata are ready.
+    embed_verified(partial_path, &serde_json::to_vec(&meta)?)?;
+    move_file_no_replace(partial_path, &final_path)
+        .map_err(|_| StorageError::msg("Не удалось переименовать файл. Исходник сохранён"))?;
 
-fn write_sidecar(temp_json: &Path, final_json: &Path, meta: &Value) -> Result<(), StorageError> {
-    let mut file = fs::File::create_new(temp_json)?;
-    let write = file.write_all(&serde_json::to_vec_pretty(meta)?).and_then(|()| file.sync_all());
-    drop(file);
-    let result = write
-        .map_err(StorageError::from)
-        .and_then(|()| move_file_no_replace(temp_json, final_json).map_err(StorageError::from));
-    // Only clean up a temporary file we created ourselves.
-    if result.is_err() {
-        let _ = fs::remove_file(temp_json);
-    }
-    result
+    Ok(format!("Видео сохранено · {len:.1} с"))
 }
 
 pub fn remux(src: &Path, trim: Option<(f64, f64)>) -> Result<String, StorageError> {
@@ -461,10 +470,14 @@ pub fn gallery(dir: &Path) -> (Vec<ClipInfo>, Vec<PathBuf>) {
             let id = path.strip_prefix(dir).ok()?.with_extension("").to_string_lossy().into_owned();
             let meta = metadata(&path);
             let file_meta = folders::check_file(&path).ok()?;
-            let date = file_meta
-                .modified()
-                .ok()
-                .map(|v| DateTime::<Local>::from(v).to_rfc3339())
+            let date = meta
+                .get("date")
+                .and_then(Value::as_str)
+                .filter(|s| DateTime::parse_from_rfc3339(s).is_ok())
+                .map(str::to_owned)
+                .or_else(|| {
+                    file_meta.modified().ok().map(|v| DateTime::<Local>::from(v).to_rfc3339())
+                })
                 .unwrap_or_default();
             let size = file_meta.len();
             let game = meta
@@ -522,6 +535,7 @@ mod tests {
         let copy = gallery(&dir).0.into_iter().map(|c| c.path).find(|f| *f != stem).unwrap();
         let length = check(&copy, Some(3))?;
         assert!((2.3..=3.9).contains(&length));
+        assert!(!copy.with_extension("json").exists());
         assert_eq!(metadata(&copy)["marks"].as_array().unwrap().len(), 1);
         assert_eq!(original, fs::read(&stem)?);
         assert_eq!(copy.parent(), Some(game.as_path()));
@@ -546,6 +560,11 @@ mod tests {
         assert_eq!(clips.len(), 3);
         assert!(clips.iter().all(|clip| clip.path.parent() == Some(game.as_path())));
         assert!(partials.contains(&damaged));
+        for clip in clips.iter().filter(|clip| clip.path != stem) {
+            assert!(embedded::read(&clip.path)?.is_some());
+            assert!(!clip.path.with_extension("json").exists());
+            assert!(clip.duration > 0.);
+        }
         Ok(())
     }
 }

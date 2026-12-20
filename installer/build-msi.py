@@ -12,7 +12,7 @@ with warnings.catch_warnings():
     import msilib as m
     from msilib import schema, sequence
 
-VERSION = "0.1.14"
+VERSION = "0.1.15"
 UPGRADE = uuid.UUID("bb0c49b4-5203-4940-86b0-1f24cdd8fec5")
 ICO = Path(__file__).with_name("VoidReplay.ico").resolve()
 NAME = "VoidReplay"
@@ -64,7 +64,7 @@ def wizard(db):
                         "VOID  /  [ProductVersion]", first, first, cancel)
         page.control("Mark", "Icon", 16, 11, 37, 37, 0x600001, None, "Logo", None, None)
         page.text("Header", 63, 12, 309, 22, 3, r"{&Title}" + title)
-        page.text("Meta", 64, 36, 308, 14, 3, r"{&Accent}VOID  //  REPLAY     ·     0.1.14     ·     Windows x64")
+        page.text("Meta", 64, 36, 308, 14, 3, r"{&Accent}VOID  //  REPLAY     ·     0.1.15     ·     Windows x64")
         page.line("Rule", 0, 60, 390, 1)
         page.line("Foot", 0, 192, 390, 1)
         return page

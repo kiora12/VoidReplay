@@ -4,8 +4,12 @@ import json
 import subprocess as sp
 import sys
 
+from mp4_metadata import read_metadata
+
 
 def verify(file, before, bin_dir):
+    metadata = read_metadata(file)
+    assert metadata["name"] == file.name
     proc = sp.run([bin_dir / "ffmpeg.exe", "-nostdin", "-v", "error", "-xerror", "-threads", "4",
                    "-i", file, "-map", "0:v:0", "-map", "0:a", "-fps_mode", "passthrough",
                    "-enc_time_base:v", "demux", "-f", "null", "-"], capture_output=True, check=True)
@@ -17,7 +21,6 @@ def verify(file, before, bin_dir):
     video, audio = info["streams"]
     assert (video["codec_name"], video["width"], video["height"]) == ("h264", 1920, 1080)
     assert audio["codec_name"] == "aac"
-    metadata = json.loads(file.with_suffix(".json").read_text(encoding="utf-8-sig"))
     assert metadata["game"] == "fixture.exe"
     mark, = metadata["marks"]
     assert before - 0.1 <= mark <= before + 1.5

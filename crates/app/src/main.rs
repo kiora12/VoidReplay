@@ -206,6 +206,20 @@ fn main() {
         }
         return;
     }
+    if args.get(1).is_some_and(|s| s == "--migrate-metadata") {
+        let [_, _, root] = args.as_slice() else {
+            log("Укажите одну папку с записями VOID для переноса меток");
+            std::process::exit(2);
+        };
+        match void_storage::migrate_metadata(std::path::Path::new(root), log) {
+            Ok(total) => log(&format!("Перенос метаданных завершён · {total}")),
+            Err(error) => {
+                log(&format!("Перенос метаданных · {error}"));
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
     let result = if args.get(1).is_some_and(|s| s == "--test-fixture") {
         self_test(&args)
     } else {
