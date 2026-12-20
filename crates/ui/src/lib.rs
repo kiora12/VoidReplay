@@ -95,6 +95,7 @@ pub struct VoidUi {
     pub(crate) confirm_exit: bool,
     pub(crate) preview_texture: Option<(PathBuf, TextureHandle)>,
     pub(crate) overlay_layout: OverlayLayout,
+    pub(crate) overlay_started: Option<f64>,
     last_theme: (String, String),
     pub(crate) customizer: Option<usize>,
 }
@@ -128,6 +129,7 @@ impl VoidUi {
             confirm_exit: false,
             preview_texture: None,
             overlay_layout: OverlayLayout::default(),
+            overlay_started: None,
             last_theme: (String::new(), String::new()),
             customizer: None,
         }
@@ -137,6 +139,7 @@ impl VoidUi {
         self.customizer = Some(0);
     }
     pub fn reset_transient(&mut self) {
+        self.overlay_started = None;
         self.customizer = None;
         self.monitor_dialog = None;
         self.hotkey_dialog = None;

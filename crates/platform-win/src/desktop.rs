@@ -11,6 +11,7 @@ use crate::error::PlatformError;
 
 #[cfg(windows)]
 mod imp {
+    mod glass;
     use std::{
         cell::RefCell,
         collections::VecDeque,
@@ -29,17 +30,23 @@ mod imp {
                 HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WAIT_TIMEOUT, WPARAM,
             },
             Graphics::{
-                Dwm::{DWMWA_CLOAKED, DwmFlush, DwmGetWindowAttribute},
+                Dwm::{
+                    DWMSBT_NONE, DWMWA_CLOAKED, DWMWA_SYSTEMBACKDROP_TYPE, DwmFlush,
+                    DwmGetWindowAttribute, DwmSetWindowAttribute,
+                },
                 Gdi::{
-                    BeginPaint, CreateFontW, CreateRoundRectRgn, DC_BRUSH, DT_EDITCONTROL,
-                    DT_END_ELLIPSIS, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK,
-                    DeleteObject, DrawTextW, Ellipse, EndPaint, EnumDisplayMonitors, FONT_CHARSET,
-                    FONT_CLIP_PRECISION, FONT_OUTPUT_PRECISION, FONT_QUALITY, FillRect, GdiFlush,
-                    GetMonitorInfoW, GetStockObject, GetTextExtentPoint32W, HBRUSH, HDC, HMONITOR,
-                    HRGN, IntersectRect, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL,
-                    MONITORINFO, MONITORINFOEXW, MonitorFromWindow, NULL_PEN, PAINTSTRUCT, Polygon,
-                    RDW_INVALIDATE, RDW_UPDATENOW, RedrawWindow, RoundRect, SelectObject,
-                    SetBkMode, SetDCBrushColor, SetTextColor, SetWindowRgn, TRANSPARENT,
+                    BeginPaint, ClientToScreen, CombineRgn, CreateFontW, CreateRectRgn,
+                    CreateRoundRectRgn, DC_BRUSH, DT_EDITCONTROL, DT_END_ELLIPSIS, DT_NOPREFIX,
+                    DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK, DeleteObject, DrawTextW, Ellipse,
+                    EndPaint, EnumDisplayMonitors, EqualRgn, FONT_CHARSET, FONT_CLIP_PRECISION,
+                    FONT_OUTPUT_PRECISION, FONT_QUALITY, FillRect, GdiFlush, GetClipBox, GetDC,
+                    GetMonitorInfoW, GetPixel, GetStockObject, GetTextExtentPoint32W, GetWindowRgn,
+                    HBRUSH, HDC, HMONITOR, HRGN, IntersectRect, MONITOR_DEFAULTTONEAREST,
+                    MONITOR_DEFAULTTONULL, MONITORINFO, MONITORINFOEXW, MonitorFromWindow,
+                    NULL_PEN, NULLREGION, OffsetRgn, PAINTSTRUCT, Polygon, PtInRegion,
+                    RDW_INVALIDATE, RDW_UPDATENOW, RGN_ERROR, RGN_OR, RedrawWindow, ReleaseDC,
+                    RoundRect, SelectObject, SetBkMode, SetDCBrushColor, SetTextColor,
+                    SetWindowRgn, TRANSPARENT,
                 },
             },
             Storage::FileSystem::{GetDiskFreeSpaceExW, MoveFileW},
@@ -85,13 +92,13 @@ mod imp {
                 },
             },
         },
-        core::{BOOL, PCWSTR, PWSTR, w},
+        core::{BOOL, Owned, PCWSTR, PWSTR, w},
     };
 
     use crate::error::PlatformError;
 
     const HOST_CLASS: PCWSTR = w!("VoidReplayHostV1");
-    const HOST_TITLE: PCWSTR = w!("VoidReplay.Instance.0.1.9");
+    const HOST_TITLE: PCWSTR = w!("VoidReplay.Instance.0.1.10");
     const TRAY_CALLBACK_MSG: u32 = WM_APP + 10;
     const ACTIVATE_EXISTING_MSG: u32 = WM_APP + 11;
     const WAKE_MSG: u32 = WM_APP + 12;
@@ -499,6 +506,48 @@ mod imp {
                 // SAFETY: owned synthetic window, dropped on the thread that created it.
                 let _ = unsafe { DestroyWindow(self.0) };
             }
+        }
+
+        #[test]
+        #[ignore = "requires interactive Windows desktop with DWM"]
+        fn overlay_mask_preserves_holes_and_releases_regions() -> Result<(), PlatformError> {
+            let main = HiddenWindow::new(w!("VOID · Панель для теста"))?;
+            let _desktop = DesktopGuard::init(main.handle(), true, || {})?;
+            let overlay = HiddenWindow::new(w!("VOID · Оверлей"))?;
+            let handle = overlay.handle();
+            let initial = [[8, 8, 88, 108, 12], [208, 12, 290, 108, 20], [60, 4, 100, 36, 4]];
+            let moved = [[110, 15, 190, 105, 12]];
+            assert!(!set_overlay_regions(main.handle(), &initial));
+            assert!(set_overlay_regions(handle, &[]));
+            assert!(test_overlay_regions(handle, &[]));
+            let contains = |x, y| {
+                let region = diagnostic_region(overlay.0)
+                    .ok_or_else(|| PlatformError::msg("Missing window region"))?;
+                let offset = client_offset(overlay.0)
+                    .ok_or_else(|| PlatformError::msg("Missing client offset"))?;
+                Ok::<_, PlatformError>(region_contains(*region, offset, x, y))
+            };
+            assert!(set_overlay_regions(handle, &initial));
+            assert!(test_overlay_regions(handle, &initial));
+            assert!(contains(45, 55)? && contains(250, 50)? && contains(96, 18)?);
+            assert!(!contains(8, 8)? && !contains(150, 50)?);
+            let before = gdi_count();
+            for _ in 0..32 {
+                assert!(set_overlay_regions(handle, &moved));
+                assert!(test_overlay_regions(handle, &moved));
+                assert!(contains(150, 50)? && !contains(45, 55)? && !contains(250, 50)?);
+                // A rejected second rectangle must free the partial union and
+                // leave the prior window-owned mask unchanged.
+                assert!(!set_overlay_regions(handle, &[initial[0], [3, 0, 3, 9, 2]]));
+                assert!(test_overlay_regions(handle, &moved));
+                assert!(set_overlay_regions(handle, &[]));
+                assert!(!contains(150, 50)?);
+                assert!(set_overlay_regions(handle, &initial));
+            }
+            let after = gdi_count();
+            assert!(before > 0 && after > 0 && after <= before.saturating_add(2));
+            assert!(!visible(overlay.0));
+            Ok(())
         }
 
         #[test]
@@ -1038,6 +1087,7 @@ mod imp {
 
     impl Drop for DesktopGuard {
         fn drop(&mut self) {
+            glass::hide();
             DESKTOP.with(|cell| {
                 let Some(mut st) = cell.borrow_mut().take() else {
                     return;
@@ -1304,7 +1354,9 @@ mod imp {
         }) else {
             return;
         };
-        if next != main {
+        if next == main {
+            glass::hide();
+        } else {
             // SAFETY: this is our UI thread's overlay viewport.
             let ex = unsafe { GetWindowLongPtrW(next, GWL_EXSTYLE) };
             let style = (ex | WS_EX_TOOLWINDOW.0 as isize) & !(WS_EX_APPWINDOW.0 as isize);
@@ -1368,7 +1420,7 @@ mod imp {
     #[must_use]
     pub fn position_overlay(handle: WindowHandle, target: WindowHandle, is_monitor: bool) -> bool {
         let hwnd = HWND(handle.0 as *mut c_void);
-        if !own_window(hwnd)
+        if find_overlay_hidden() != Some(handle)
             || DESKTOP.with(|cell| {
                 let Ok(guard) = cell.try_borrow() else {
                     return true;
@@ -1402,6 +1454,12 @@ mod imp {
         {
             return false;
         }
+        // A backdrop on this monitor-sized window also blurs the holes in its HRGN.
+        let material = DWMSBT_NONE;
+        // SAFETY: DWM copies this 32-bit enum during the call for our own HWND.
+        let _ = unsafe {
+            DwmSetWindowAttribute(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, (&raw const material).cast(), 4)
+        };
         // SAFETY: own top-level viewport, never show or activate it here.
         unsafe {
             SetWindowPos(
@@ -1417,6 +1475,102 @@ mod imp {
         .is_ok()
     }
 
+    // SetWindowRgn uses the outer window's origin, including any invisible
+    // non-client border. ClientToScreen and GetWindowRect use the UI thread's DPI.
+    fn client_offset(hwnd: HWND) -> Option<POINT> {
+        let mut origin = POINT::default();
+        let mut window = RECT::default();
+        // SAFETY: both APIs fill stack values for our own overlay on this thread.
+        if !unsafe { ClientToScreen(hwnd, &raw mut origin) }.as_bool() {
+            return None;
+        }
+        // SAFETY: the output lives until the synchronous call returns.
+        unsafe { GetWindowRect(hwnd, &raw mut window) }.ok()?;
+        Some(POINT { x: origin.x.checked_sub(window.left)?, y: origin.y.checked_sub(window.top)? })
+    }
+
+    fn empty_region() -> Option<Owned<HRGN>> {
+        // SAFETY: valid empty bounds, newly allocated caller-owned region.
+        let region = unsafe { CreateRectRgn(0, 0, 0, 0) };
+        // SAFETY: only the new valid HRGN is adopted, released by DeleteObject.
+        (!region.is_invalid()).then(|| unsafe { Owned::new(region) })
+    }
+
+    fn widget_region(rects: &[[i32; 5]], offset: POINT) -> Option<Owned<HRGN>> {
+        let union = empty_region()?;
+        for &[left, top, right, bottom, radius] in rects {
+            let width = right.checked_sub(left)?;
+            let height = bottom.checked_sub(top)?;
+            if width <= 0 || height <= 0 || radius < 0 {
+                return None;
+            }
+            let diameter = radius.saturating_mul(2).min(width).min(height);
+            let piece = if diameter < 2 {
+                // SAFETY: finite integer coordinates, positive dimensions.
+                unsafe { CreateRectRgn(left, top, right, bottom) }
+            } else {
+                // Unlike CreateRectRgn, the rounded rasterizer subtracts a pixel
+                // from the right/bottom edges. Keep the same half-open bounds.
+                let x = right.checked_add(1)?;
+                let y = bottom.checked_add(1)?;
+                // SAFETY: valid rectangle and a bounded, positive ellipse diameter.
+                unsafe { CreateRoundRectRgn(left, top, x, y, diameter, diameter) }
+            };
+            if piece.is_invalid() {
+                return None;
+            }
+            // SAFETY: this call allocated a new, uniquely owned region above.
+            let piece = unsafe { Owned::new(piece) };
+            // SAFETY: CombineRgn permits the destination to alias the first source.
+            if unsafe { CombineRgn(Some(*union), Some(*union), Some(*piece), RGN_OR) } == RGN_ERROR
+            {
+                return None;
+            }
+        }
+        // SAFETY: uniquely owned, still independent from the window.
+        if unsafe { OffsetRgn(*union, offset.x, offset.y) } == RGN_ERROR {
+            return None;
+        }
+        Some(union)
+    }
+
+    /// Set the overlay's visible and clickable surface. Each entry is
+    /// [left, top, right, bottom, radius] in physical client pixels.
+    /// No entries means an empty region, never a rectangular full-screen window.
+    #[must_use]
+    pub fn set_overlay_regions(handle: WindowHandle, rects: &[[i32; 5]]) -> bool {
+        if find_overlay_hidden() != Some(handle) {
+            return false;
+        }
+        let hwnd = HWND(handle.0 as *mut c_void);
+        let Some(mut region) = client_offset(hwnd).and_then(|offset| widget_region(rects, offset))
+        else {
+            return false;
+        };
+        use windows::Win32::Graphics::Dwm::{
+            DWM_BB_BLURREGION, DWM_BB_ENABLE, DWM_BLURBEHIND, DwmEnableBlurBehindWindow,
+        };
+        let blur = DWM_BLURBEHIND {
+            dwFlags: DWM_BB_ENABLE | DWM_BB_BLURREGION,
+            fEnable: BOOL(1),
+            hRgnBlur: *region,
+            fTransitionOnMaximized: BOOL(0),
+        };
+        // SAFETY: DWM borrows our live mask before SetWindowRgn takes ownership.
+        let _ = unsafe { DwmEnableBlurBehindWindow(hwnd, &raw const blur) };
+        let redraw = visible(hwnd);
+        // SAFETY: own UI-thread viewport, no RefCell borrow held across this
+        // reentrant call. Windows takes ownership only if it succeeds.
+        if unsafe { SetWindowRgn(hwnd, Some(*region), redraw) } == 0 {
+            return false;
+        }
+        *region = HRGN::default();
+        if redraw {
+            glass::update(hwnd, rects);
+        }
+        true
+    }
+
     // DirectComposition draws above the HWND's own bitmap. An egui clear
     // cannot erase stale pixels underneath the transparent part of the visual.
     fn erase_underlay(hwnd: HWND, dc: HDC) -> bool {
@@ -1425,6 +1579,12 @@ mod imp {
         // SAFETY: called with the live viewport and its borrowed client DC.
         if dc.is_invalid() || unsafe { GetClientRect(hwnd, &raw mut rect) }.is_err() {
             return false;
+        }
+        let mut clip = RECT::default();
+        // SAFETY: the message's DC can be completely clipped before the first
+        // animation frame. There are no pixels to clear in that case.
+        if unsafe { GetClipBox(dc, &raw mut clip) } == NULLREGION {
+            return true;
         }
         // SAFETY: zero the clipped BGRA pixels. No GDI objects are retained.
         unsafe { PatBlt(dc, 0, 0, rect.right, rect.bottom, BLACKNESS) }.as_bool()
@@ -1445,6 +1605,11 @@ mod imp {
         if msg == WM_ERASEBKGND && erase_underlay(hwnd, HDC(wp.0 as *mut c_void)) {
             return LRESULT(1);
         }
+        if msg == WM_NCDESTROY
+            || (msg == windows::Win32::UI::WindowsAndMessaging::WM_SHOWWINDOW && wp.0 == 0)
+        {
+            glass::hide();
+        }
         if msg == WM_NCDESTROY {
             // SAFETY: final notification for the HWND that owns this subclass.
             let _ = unsafe { RemoveWindowSubclass(hwnd, Some(overlay_proc), id) };
@@ -1457,7 +1622,6 @@ mod imp {
     /// showing as well, even when Windows reuses the bitmap without an erase.
     #[must_use]
     pub fn clear_overlay_background(handle: WindowHandle) -> bool {
-        use windows::Win32::Graphics::Gdi::{GetDC, ReleaseDC};
         if find_overlay() != Some(handle) {
             return false;
         }
@@ -1488,6 +1652,9 @@ mod imp {
         {
             return ERROR_INVALID_WINDOW_HANDLE.0;
         }
+        if !share {
+            glass::share(false);
+        }
         let desired = if share { WDA_NONE } else { WDA_EXCLUDEFROMCAPTURE };
         // SAFETY: synchronizes the compositor before publishing a visible overlay.
         if share && visible(hwnd) && unsafe { DwmFlush() }.is_err() {
@@ -1512,15 +1679,80 @@ mod imp {
         0
     }
 
-    /// Inspect only our own diagnostic viewport's backing bitmap, below the
-    /// DirectComposition visual. An egui screenshot cannot see this layer.
-    #[must_use]
-    pub fn test_overlay_background() -> Option<[u32; 4]> {
-        use windows::Win32::Graphics::Gdi::{GetDC, GetPixel, ReleaseDC};
+    pub fn share_glass(share: bool) {
+        glass::share(share);
+    }
+    pub fn test_glass() -> (usize, bool) {
+        glass::status()
+    }
+
+    fn diagnostic_region(hwnd: HWND) -> Option<Owned<HRGN>> {
         if !DESKTOP.with(|cell| cell.borrow().as_ref().is_some_and(|st| st.diagnostic)) {
             return None;
         }
+        let region = empty_region()?;
+        // SAFETY: the API copies our diagnostic window's shape into a distinct,
+        // caller-owned region. A missing window region is an error here.
+        if unsafe { GetWindowRgn(hwnd, *region) } == RGN_ERROR {
+            return None;
+        }
+        Some(region)
+    }
+
+    fn region_contains(region: HRGN, offset: POINT, x: i32, y: i32) -> bool {
+        // SAFETY: queried while its owning guard is still alive.
+        unsafe { PtInRegion(region, x.saturating_add(offset.x), y.saturating_add(offset.y)) }
+            .as_bool()
+    }
+
+    /// Check the actual Windows region and one visible backing pixel per widget.
+    /// Only enabled for the in-process diagnostic viewport.
+    #[must_use]
+    pub fn test_overlay_regions(handle: WindowHandle, rects: &[[i32; 5]]) -> bool {
+        if find_overlay_hidden() != Some(handle) {
+            return false;
+        }
+        let hwnd = HWND(handle.0 as *mut c_void);
+        let Some(actual) = diagnostic_region(hwnd) else { return false };
+        let Some(offset) = client_offset(hwnd) else { return false };
+        let Some(expected) = widget_region(rects, offset) else { return false };
+        // SAFETY: live, independently owned copies of the two regions.
+        if !unsafe { EqualRgn(*actual, *expected) }.as_bool() {
+            return false;
+        }
+        if !visible(hwnd) || rects.is_empty() {
+            return true;
+        }
+        let mut client = RECT::default();
+        // SAFETY: the output is initialized and owned by this thread.
+        if unsafe { GetClientRect(hwnd, &raw mut client) }.is_err() {
+            return false;
+        }
+        // SAFETY: only the validated diagnostic window's client DC is borrowed.
+        let dc = unsafe { GetDC(Some(hwnd)) };
+        if dc.is_invalid() {
+            return false;
+        }
+        let clear = rects.iter().all(|&[x, y, right, bottom, _]| {
+            let x = i32::midpoint(x.max(0), right.min(client.right));
+            let y = i32::midpoint(y.max(0), bottom.min(client.bottom));
+            region_contains(*actual, offset, x, y)
+                // SAFETY: test the visible client DC synchronously. An invalid
+                // color inside a widget must fail the check as well.
+                && unsafe { GetPixel(dc, x, y) }.0 == 0
+        });
+        // SAFETY: balanced with the GetDC above on this thread and HWND.
+        unsafe { ReleaseDC(Some(hwnd), dc) };
+        clear
+    }
+
+    /// Inspect only our own diagnostic viewport's backing bitmap, below the
+    /// `DirectComposition` visual. An egui screenshot cannot see this layer.
+    #[must_use]
+    pub fn test_overlay_background() -> Option<[u32; 4]> {
         let hwnd = HWND(find_overlay()?.0 as *mut c_void);
+        let region = diagnostic_region(hwnd)?;
+        let offset = client_offset(hwnd)?;
         let mut rect = RECT::default();
         // SAFETY: find_overlay returns our visible viewport on this thread.
         unsafe { GetClientRect(hwnd, &raw mut rect) }.ok()?;
@@ -1532,6 +1764,11 @@ mod imp {
         }
         let samples =
             [(w / 4, h / 3), (w / 3, h / 2), (w / 2, h / 2), (w - w / 4, h / 2)].map(|(x, y)| {
+                if !region_contains(*region, offset, x, y) {
+                    // The desktop shows through here. There is no backing
+                    // pixel to sample and GetPixel may return CLR_INVALID.
+                    return 0;
+                }
                 // SAFETY: query the borrowed DC synchronously in client coordinates.
                 unsafe { GetPixel(dc, x, y) }.0
             });
@@ -2186,6 +2423,16 @@ mod imp {
         None
     }
     pub const fn set_root(_handle: WindowHandle) {}
+    pub const fn share_glass(_share: bool) {}
+    pub const fn test_glass() -> (usize, bool) {
+        (0, true)
+    }
+    pub const fn set_overlay_regions(_handle: WindowHandle, _rects: &[[i32; 5]]) -> bool {
+        false
+    }
+    pub const fn test_overlay_regions(_handle: WindowHandle, _rects: &[[i32; 5]]) -> bool {
+        false
+    }
     pub const fn clear_overlay_background(_handle: WindowHandle) -> bool {
         false
     }
@@ -2240,8 +2487,9 @@ mod imp {
 
 pub use imp::{
     DesktopGuard, SingleInstanceGuard, clear_overlay_background, find_overlay, find_overlay_hidden,
-    hide_notice, notice_target, overlay_affinity, position_overlay, restore_focus, set_root,
-    test_notice, test_open, test_overlay_background,
+    hide_notice, notice_target, overlay_affinity, position_overlay, restore_focus,
+    set_overlay_regions, set_root, share_glass, test_glass, test_notice, test_open,
+    test_overlay_background, test_overlay_regions,
 };
 
 #[must_use]

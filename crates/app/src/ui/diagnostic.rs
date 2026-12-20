@@ -56,6 +56,7 @@ impl Check {
                 let overlay = matches!(self.stage, 8 | 12 | 14);
                 if overlay
                     && (win::find_overlay().is_none()
+                        || elapsed < Duration::from_millis(450)
                         || app.settings.share_overlay != app.sharing_active)
                 {
                     return;
@@ -68,6 +69,26 @@ impl Check {
                 if !self.requested {
                     let id = self.stage;
                     if overlay {
+                        let Ok((rects, changes)) =
+                            app.overlay_view.lock().map(|v| (v.regions.clone(), v.changes))
+                        else {
+                            return;
+                        };
+                        let expected = if id == 14 { 6 } else { 5 };
+                        let (count, valid) = win::desktop::test_glass();
+                        log(&format!(
+                            "UI overlay {id} · {count} native backdrops · affinity ok={valid}"
+                        ));
+                        log(&format!("UI overlay {id} · {changes} region changes · {rects:?}"));
+                        if !valid
+                            || (count != 0 && count != rects.len())
+                            || rects.len() < expected
+                            || !win::desktop::test_overlay_regions(app.overlay_window, &rects)
+                        {
+                            log("UI FAIL · unexpected window region or stale widget background");
+                            let _ = app.handle_command(ctx, UiCommand::Quit, win::now());
+                            return;
+                        }
                         let pixels = win::desktop::test_overlay_background();
                         if pixels != Some([0; 4]) {
                             log(&format!(
@@ -115,6 +136,11 @@ impl Check {
                     }
                     if self.stage == 6 || overlay {
                         app.set_visible(ctx, false, false);
+                        if win::desktop::test_glass().0 != 0 {
+                            log("UI FAIL · native backdrops left visible");
+                            let _ = app.handle_command(ctx, UiCommand::Quit, win::now());
+                            return;
+                        }
                     }
                     self.next();
                 }

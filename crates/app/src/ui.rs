@@ -35,6 +35,9 @@ struct OverlayView {
     ui: VoidUi,
     snapshot: UiState,
     active: bool,
+    window: WindowHandle,
+    regions: Vec<[i32; 5]>,
+    changes: u32,
 }
 
 const PREVIEW_WIDTH: u32 = 560;
@@ -455,7 +458,8 @@ impl VoidApp {
             self.say("Окно оверлея изменилось. Откройте его ещё раз.");
             return;
         }
-        if self.pending_activation {
+        let activated = self.pending_activation;
+        if activated {
             self.pending_activation = false;
             if !win::desktop::clear_overlay_background(hwnd) {
                 self.set_visible(ctx, false, false);
@@ -480,8 +484,13 @@ impl VoidApp {
                 return;
             }
         }
+        win::desktop::share_glass(self.sharing_active && !self.monitor_session);
         let snap = self.snapshot(true);
         if let Ok(mut view) = self.overlay_view.lock() {
+            // A first paint may have run with the native viewport still hidden.
+            if activated {
+                view.regions.clear();
+            }
             view.active = true;
             view.snapshot = snap;
         }
@@ -526,7 +535,9 @@ impl VoidApp {
                 .iter()
                 .find(|s| s.id == target.source)
                 .map_or((WindowHandle(0), false), |s| (s.window_handle(), s.monitor));
-            if !win::position_overlay(hwnd, id, monitor) {
+            if !win::position_overlay(hwnd, id, monitor)
+                || !win::desktop::set_overlay_regions(hwnd, &[])
+            {
                 win::set_root(self.panel);
                 self.say("Не удалось подготовить окно оверлея на выбранном мониторе.");
                 return;
@@ -539,6 +550,9 @@ impl VoidApp {
                 view.active = true;
                 view.snapshot = self.snapshot(true);
                 view.ui = VoidUi::new();
+                view.window = hwnd;
+                view.regions.clear();
+                view.changes = 0;
             }
             ctx.send_viewport_cmd(ViewportCommand::Visible(false));
             ctx.send_viewport_cmd_to(overlay_id(), ViewportCommand::Visible(true));
@@ -926,6 +940,8 @@ impl eframe::App for VoidApp {
             .with_transparent(true)
             .with_decorations(false)
             .with_resizable(false)
+            .with_minimize_button(false)
+            .with_maximize_button(false)
             .with_taskbar(false)
             .with_active(false)
             .with_window_level(WindowLevel::AlwaysOnTop)
@@ -947,6 +963,21 @@ impl eframe::App for VoidApp {
                         let _ = tx.try_send((cmd, ui.tab));
                     }
                     ctx.request_repaint_of(egui::ViewportId::ROOT);
+                }
+                let regions = ui.overlay_regions(&ctx);
+                let tab = ui.tab;
+                if !regions.is_empty() && regions != view.regions && !ctx.will_discard() {
+                    let hwnd = view.window;
+                    view.regions.clone_from(&regions);
+                    view.changes = view.changes.saturating_add(1);
+                    // SetWindowRgn can synchronously send window messages. Never
+                    // keep the overlay mutex or an egui memory lock across it.
+                    drop(view);
+                    if !win::desktop::set_overlay_regions(hwnd, &regions) {
+                        log("Не удалось установить границы виджетов оверлея");
+                        let _ = tx.try_send((UiCommand::HideToTray, tab));
+                        ctx.request_repaint_of(egui::ViewportId::ROOT);
+                    }
                 }
             }
         });
@@ -1001,7 +1032,7 @@ pub(crate) fn launch() -> Result<()> {
             .with_title(if diagnostic {
                 "VOID · Проверка интерфейса"
             } else {
-                "VOID//REPLAY · 0.1.9"
+                "VOID//REPLAY · 0.1.10"
             })
             .with_active(!diagnostic && start.is_none())
             .with_inner_size([960.0, 690.0])
