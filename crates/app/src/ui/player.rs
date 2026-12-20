@@ -1,0 +1,369 @@
+//! Control path and single-slot frame handoff for both egui viewports.
+//! The WinRT player and D3D11 context never leave their owning worker.
+use crossbeam_channel::{Receiver, Sender, bounded};
+use eframe::{egui_wgpu::RenderState, wgpu};
+use std::{
+    sync::{Arc, Mutex},
+    thread::{self, JoinHandle},
+    time::{Duration, Instant},
+};
+use void_platform_win::playback::{Frame, Player, State};
+use void_ui::{Playback, PlayerCommand as Cmd};
+
+#[derive(Default)]
+struct Mailbox {
+    serial: u64,
+    commands: Vec<Cmd>,
+    state: Option<Result<State, String>>,
+    frame: Option<Frame>,
+    decoded: u64,
+    quit: bool,
+    overlay: bool,
+}
+impl Mailbox {
+    fn push(&mut self, cmd: Cmd) {
+        if matches!(cmd, Cmd::Open { .. } | Cmd::Close) {
+            self.serial = self.serial.wrapping_add(1);
+            self.commands.clear();
+            self.frame = None;
+            self.state = None;
+            self.decoded = 0;
+        }
+        // Keep only the last slider/seek value. A close or a new file always wins.
+        self.commands.retain(|prev| std::mem::discriminant(prev) != std::mem::discriminant(&cmd));
+        self.commands.push(cmd);
+    }
+
+    fn publish(
+        &mut self,
+        serial: u64,
+        update: Result<State, String>,
+        frame: Option<Frame>,
+    ) -> bool {
+        if serial != self.serial || self.quit {
+            return false;
+        }
+        if frame.is_some() {
+            self.frame = frame;
+            self.decoded = self.decoded.saturating_add(1);
+        }
+        self.state = Some(update);
+        true
+    }
+}
+
+fn apply(
+    player: &mut Option<Player>,
+    cmd: Cmd,
+) -> Result<(), void_platform_win::playback::PlaybackError> {
+    match cmd {
+        Cmd::Open { path, at_secs } => {
+            *player = None;
+            *player = Some(Player::open(&path, at_secs)?);
+        }
+        Cmd::Close => *player = None,
+        control => {
+            if let Some(p) = player {
+                match control {
+                    Cmd::Pause(b) => p.pause(b)?,
+                    Cmd::Seek(t) => p.seek(t)?,
+                    Cmd::Volume(v) => p.volume(v)?,
+                    Cmd::Mute(b) => p.mute(b)?,
+                    Cmd::Track(n) => p.track(n)?,
+                    _ => {}
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn run(shared: &Mutex<Mailbox>, rx: &Receiver<()>, ctx: &egui::Context) {
+    let mut player = None;
+    let mut last = Instant::now();
+    let mut idle = false;
+    loop {
+        if player.is_none() && rx.recv().is_err() {
+            break;
+        }
+        let (serial, commands) = {
+            let Ok(mut m) = shared.lock() else { break };
+            if m.quit {
+                break;
+            }
+            let _ = rx.try_recv();
+            (m.serial, std::mem::take(&mut m.commands))
+        };
+        let forced = !commands.is_empty();
+        let result = (|| {
+            for cmd in commands {
+                apply(&mut player, cmd)?;
+            }
+            let Some(p) = &mut player else { return Ok(None) };
+            let wait = if forced {
+                0
+            } else if idle {
+                40
+            } else {
+                14
+            };
+            let frame = p.poll(Duration::from_millis(wait))?;
+            if !forced && frame.is_none() && last.elapsed() < Duration::from_millis(150) {
+                return Ok(None);
+            }
+            let next = p.state()?;
+            if !forced && frame.is_none() && idle && next.paused {
+                return Ok(None);
+            }
+            idle = next.paused;
+            Ok::<_, void_platform_win::playback::PlaybackError>(Some((next, frame)))
+        })();
+        let (update, frame) = match result {
+            Ok(None) => continue,
+            Ok(Some((s, f))) => (Ok(s), f),
+            Err(e) => {
+                player = None;
+                (Err(e.to_string()), None)
+            }
+        };
+        last = Instant::now();
+        let wake = shared
+            .lock()
+            .ok()
+            .and_then(|mut m| m.publish(serial, update, frame).then_some(m.overlay));
+        if let Some(overlay) = wake {
+            ctx.request_repaint_of(if overlay {
+                super::overlay_id()
+            } else {
+                egui::ViewportId::ROOT
+            });
+        }
+    }
+}
+
+struct Worker {
+    shared: Arc<Mutex<Mailbox>>,
+    tx: Sender<()>,
+    handle: Option<JoinHandle<()>>,
+}
+impl Worker {
+    fn start(ctx: egui::Context) -> std::io::Result<Self> {
+        let shared = Arc::new(Mutex::new(Mailbox::default()));
+        let mailbox = Arc::clone(&shared);
+        let (tx, rx) = bounded(1);
+        let handle = thread::Builder::new()
+            .name("void-player".into())
+            .spawn(move || run(&mailbox, &rx, &ctx))?;
+        Ok(Self { shared, tx, handle: Some(handle) })
+    }
+    fn send(&self, cmd: Cmd) {
+        if let Ok(mut m) = self.shared.lock() {
+            m.push(cmd);
+        }
+        let _ = self.tx.try_send(());
+    }
+}
+impl Drop for Worker {
+    fn drop(&mut self) {
+        if let Ok(mut m) = self.shared.lock() {
+            m.quit = true;
+        }
+        let _ = self.tx.try_send(());
+        if let Some(thread) = self.handle.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+struct VideoTexture {
+    size: [u32; 2],
+    image: wgpu::Texture,
+    id: egui::TextureId,
+    renderer: RenderState,
+}
+impl VideoTexture {
+    fn new(rs: &RenderState, size: [u32; 2]) -> Self {
+        let image = rs.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("VOID clip"),
+            size: wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Bgra8Unorm,
+            view_formats: &[],
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        });
+        let view = image.create_view(&wgpu::TextureViewDescriptor::default());
+        let id = rs.renderer.write().register_native_texture(
+            &rs.device,
+            &view,
+            wgpu::FilterMode::Linear,
+        );
+        Self { size, image, id, renderer: rs.clone() }
+    }
+    fn upload(&self, f: &Frame) {
+        self.renderer.queue.write_texture(
+            self.image.as_image_copy(),
+            &f.bgra,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(4 * f.width),
+                rows_per_image: Some(f.height),
+            },
+            self.image.size(),
+        );
+    }
+}
+impl Drop for VideoTexture {
+    fn drop(&mut self) {
+        self.renderer.renderer.write().free_texture(&self.id);
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Hub {
+    worker: Option<Worker>,
+    pub(super) playback: Option<Playback>,
+    texture: Option<VideoTexture>,
+    pub(super) uploads: u64,
+    pub(super) decoded: u64,
+    sound: Option<(f64, bool)>,
+}
+impl Hub {
+    pub(super) fn command(&mut self, ctx: &egui::Context, cmd: Cmd, overlay: bool) {
+        match &cmd {
+            Cmd::Open { path, at_secs } => {
+                let (volume, muted) = self.sound.unwrap_or((1., false));
+                self.playback = Some(Playback {
+                    path: path.clone(),
+                    texture: None,
+                    size: [0, 0],
+                    position: *at_secs,
+                    duration: 0.,
+                    paused: false,
+                    ended: false,
+                    volume,
+                    muted,
+                    tracks: 0,
+                    track: 0,
+                    error: None,
+                });
+                self.uploads = 0;
+                self.decoded = 0;
+                if self.worker.is_none() {
+                    match Worker::start(ctx.clone()) {
+                        Ok(w) => self.worker = Some(w),
+                        Err(e) => {
+                            self.fail(format!("Не удалось открыть плеер · {e}"));
+                            return;
+                        }
+                    }
+                }
+                if let Some(w) = &self.worker {
+                    if let Ok(mut m) = w.shared.lock() {
+                        m.overlay = overlay;
+                        m.push(cmd);
+                        m.push(Cmd::Volume(volume));
+                        m.push(Cmd::Mute(muted));
+                    }
+                    let _ = w.tx.try_send(());
+                }
+                return;
+            }
+            Cmd::Close => {
+                self.close();
+                return;
+            }
+            Cmd::Volume(value) => self.sound.get_or_insert((1., false)).0 = value.clamp(0., 1.),
+            Cmd::Mute(muted) => self.sound.get_or_insert((1., false)).1 = *muted,
+            _ => {}
+        }
+        if let Some(w) = &self.worker {
+            w.send(cmd);
+        }
+    }
+    pub(super) fn close(&mut self) {
+        if self.playback.take().is_some()
+            && let Some(w) = &self.worker
+        {
+            w.send(Cmd::Close);
+        }
+        // Drop the binding on the next logic pass, after this frame was painted.
+    }
+    fn fail(&mut self, message: String) {
+        super::log(&format!("Плеер · {message}"));
+        if let Some(s) = &mut self.playback {
+            s.error = Some(message);
+            s.paused = true;
+        }
+    }
+    pub(super) fn poll(&mut self, rs: Option<&RenderState>) {
+        let Some(s) = &mut self.playback else {
+            self.texture = None;
+            return;
+        };
+        let Some(w) = &self.worker else {
+            return;
+        };
+        let (result, frame) = {
+            let Ok(mut m) = w.shared.lock() else { return };
+            self.decoded = m.decoded;
+            (m.state.take(), m.frame.take())
+        };
+        match result {
+            Some(Ok(v)) => {
+                s.position = v.position;
+                s.duration = v.duration;
+                s.paused = v.paused;
+                s.ended = v.ended;
+                s.volume = v.volume;
+                s.muted = v.muted;
+                s.tracks = v.tracks;
+                s.track = v.track;
+            }
+            Some(Err(message)) => {
+                self.fail(message);
+                return;
+            }
+            None => return,
+        }
+        if let Some(f) = frame {
+            let Some(rs) = rs else {
+                w.send(Cmd::Close);
+                self.fail("Графическое устройство недоступно".to_owned());
+                return;
+            };
+            let size = [f.width, f.height];
+            if self.texture.as_ref().is_none_or(|t| t.size != size) {
+                self.texture = Some(VideoTexture::new(rs, size));
+            }
+            if let Some(texture) = &self.texture {
+                texture.upload(&f);
+                s.texture = Some(texture.id);
+                s.size = size;
+                self.uploads = self.uploads.saturating_add(1);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn bounded_control_and_stale_frames() {
+        let mut m = Mailbox::default();
+        for n in 0..500 {
+            m.push(Cmd::Seek(f64::from(n)));
+            m.push(Cmd::Volume(0.5));
+        }
+        assert!(
+            matches!(m.commands.as_slice(),[Cmd::Seek(t),Cmd::Volume(_)] if (*t-499.).abs()<f64::EPSILON)
+        );
+        let serial = m.serial;
+        m.push(Cmd::Close);
+        assert!(!m.publish(serial, Err("старый файл".into()), None));
+        assert!(m.state.is_none());
+        assert!(matches!(m.commands.as_slice(), [Cmd::Close]));
+    }
+}

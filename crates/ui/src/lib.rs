@@ -1,6 +1,6 @@
 // Module: void-ui
 // Purpose: Pure cross-platform egui 0.38.1 user interface state, command enum, sidebar/central layout, and modal dialogs.
-// Key items: Tab, PreviewFrame, UiState, UiCommand, VoidUi, format_duration_mmss, format_duration_hhmmss, format_bytes.
+// Key items: Tab, Playback, PlayerCommand, UiState, UiCommand, VoidUi.
 // Notes: Renders either the main control panel or the transparent overlay based on UiState::overlay and returns UiCommand values for the host app to execute.
 
 mod design;
@@ -10,7 +10,7 @@ pub mod views;
 
 use std::path::PathBuf;
 
-use egui::{ColorImage, Context, TextureHandle, TextureOptions};
+use egui::Context;
 use void_core::{CaptureCommand, ClipInfo, MicDevice, Settings, Source};
 use void_engine::Status;
 
@@ -41,12 +41,31 @@ impl Tab {
 }
 
 #[derive(Debug, Clone)]
-pub struct PreviewFrame {
+pub enum PlayerCommand {
+    Open { path: PathBuf, at_secs: f64 },
+    Pause(bool),
+    Seek(f64),
+    Volume(f64),
+    Mute(bool),
+    Track(u32),
+    Close,
+}
+
+/// Read-only snapshot. The host owns the texture and all playback resources.
+#[derive(Debug, Clone)]
+pub struct Playback {
     pub path: PathBuf,
-    pub at_secs: f64,
-    pub width: usize,
-    pub height: usize,
-    pub rgba: Vec<u8>,
+    pub texture: Option<egui::TextureId>,
+    pub size: [u32; 2],
+    pub position: f64,
+    pub duration: f64,
+    pub paused: bool,
+    pub ended: bool,
+    pub volume: f64,
+    pub muted: bool,
+    pub tracks: u32,
+    pub track: u32,
+    pub error: Option<String>,
 }
 
 #[derive(Debug, Default)]
@@ -64,6 +83,7 @@ pub struct UiState {
     pub overlay: bool,
     pub exporting: bool,
     pub sharing_active: bool,
+    pub playback: Option<Playback>,
 }
 
 #[non_exhaustive]
@@ -78,7 +98,7 @@ pub enum UiCommand {
     PlayExternal(PathBuf),
     ShowInFolder(PathBuf),
     TrimClip { path: PathBuf, start: f64, end: f64 },
-    RequestPreview { path: PathBuf, at_secs: f64 },
+    Player(PlayerCommand),
     RecoverPartials,
     SetOverlay(bool),
     TestNotice,
@@ -93,7 +113,6 @@ pub struct VoidUi {
     pub(crate) hotkey_dialog: Option<HotkeyEditor>,
     pub(crate) player_dialog: Option<ClipPlayer>,
     pub(crate) confirm_exit: bool,
-    pub(crate) preview_texture: Option<(PathBuf, TextureHandle)>,
     pub(crate) overlay_layout: OverlayLayout,
     pub(crate) overlay_started: Option<f64>,
     last_theme: (String, String),
@@ -106,7 +125,7 @@ impl std::fmt::Debug for VoidUi {
             .field("tab", &self.tab)
             .field("search", &self.search)
             .field("confirm_exit", &self.confirm_exit)
-            .field("has_preview", &self.preview_texture.is_some())
+            .field("has_player", &self.player_dialog.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -127,7 +146,6 @@ impl VoidUi {
             hotkey_dialog: None,
             player_dialog: None,
             confirm_exit: false,
-            preview_texture: None,
             overlay_layout: OverlayLayout::default(),
             overlay_started: None,
             last_theme: (String::new(), String::new()),
@@ -145,19 +163,12 @@ impl VoidUi {
         self.hotkey_dialog = None;
         self.player_dialog = None;
         self.confirm_exit = false;
-        self.preview_texture = None;
     }
-    pub fn set_preview(&mut self, ctx: &Context, frame: &PreviewFrame) {
-        if !self.player_dialog.as_ref().is_some_and(|p| p.accepts(frame)) {
-            return;
-        }
-        let expected = frame.width.saturating_mul(frame.height).saturating_mul(4);
-        if frame.width == 0 || frame.height == 0 || frame.rgba.len() != expected {
-            return;
-        }
-        let image = ColorImage::from_rgba_unmultiplied([frame.width, frame.height], &frame.rgba);
-        let handle = ctx.load_texture("clip-preview", image, TextureOptions::LINEAR);
-        self.preview_texture = Some((frame.path.clone(), handle));
+    #[must_use]
+    pub fn open_player(&mut self, clip: &ClipInfo) -> Vec<UiCommand> {
+        let mut commands = Vec::new();
+        views::gallery::open_clip(self, clip, &mut commands);
+        commands
     }
 
     pub fn render(&mut self, root_ui: &mut egui::Ui, state: &UiState) -> Vec<UiCommand> {
@@ -514,7 +525,7 @@ fn render_dialogs(
     }
 
     views::hotkeys::render_dialog(ui_state, ctx, state, commands);
-    views::gallery::render_player(ui_state, ctx, commands);
+    views::gallery::render_player(ui_state, ctx, state, commands);
 
     if ui_state.confirm_exit {
         let mut close = false;
@@ -636,6 +647,7 @@ mod tests {
             overlay,
             exporting: false,
             sharing_active: false,
+            playback: None,
         }
     }
 

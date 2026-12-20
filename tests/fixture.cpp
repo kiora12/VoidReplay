@@ -36,7 +36,7 @@ class Trace {
     std::vector<Row> rows;
     int64_t frequency = 0;
 public:
-    explicit Trace(long seconds) {
+    Trace(long seconds, LONG period) {
         constexpr auto key = L"VOIDREPLAY_FIXTURE_TRACE";
         const auto n = GetEnvironmentVariableW(key, nullptr, 0);
         if (!n) return;
@@ -45,7 +45,7 @@ public:
         path.resize(n - 1);
         LARGE_INTEGER hz{};
         if (!QueryPerformanceFrequency(&hz)) return;
-        rows.reserve(size_t(seconds) * 70);
+        rows.reserve(size_t(seconds) * (1000 / period + 12));
         frequency = hz.QuadPart;
     }
 
@@ -252,14 +252,20 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR args, int) {
     ShowWindow(window, SW_SHOWNOACTIVATE);
     if (bench) SetWindowPos(window, HWND_BOTTOM, 0, 0, 0, 0,
                            SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
-    Trace trace(seconds);
+    // Give WGC enough fresh frames for a 60 Hz recording despite variable
+    // GDI present times. Only the player benchmark opts into a shorter period.
+    wchar_t step[4]{};
+    if (bench) GetEnvironmentVariableW(L"VOIDREPLAY_BENCH_STEP_MS", step, 4);
+    const LONG period = step[1] == 0 && step[0] == L'3' ? 3 :
+                        step[1] == 0 && step[0] == L'6' ? 6 : 16;
+    Trace trace(seconds, period);
     Pulse pulse;
-    pattern.audio = pulse.start(bench);
+    pattern.audio = pulse.start(bench && !GetEnvironmentVariableW(L"VOIDREPLAY_BENCH_SOUND", nullptr, 0));
     const auto start = GetTickCount64();
     HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
     LARGE_INTEGER first{};
     first.QuadPart = -10000;
-    if (timer && !SetWaitableTimer(timer, &first, 16, nullptr, nullptr, FALSE)) {
+    if (timer && !SetWaitableTimer(timer, &first, period, nullptr, nullptr, FALSE)) {
         CloseHandle(timer);
         timer = nullptr;
     }

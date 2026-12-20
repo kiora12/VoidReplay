@@ -547,12 +547,14 @@ impl VoidUi {
                 .filter_map(|id| {
                     let transform = mem.to_global.get(&id).copied().unwrap_or_default();
                     let rect = (transform * mem.area_rect(id.id)?).intersect(screen);
-                    let radius =
-                        if widgets.contains(&id.id) || id.id == Id::unique("void-overlay-style") {
-                            22.
-                        } else {
-                            6.
-                        };
+                    let radius = if widgets.contains(&id.id)
+                        || id.id == Id::unique("void-overlay-style")
+                        || id.id == Id::unique("gallery-player")
+                    {
+                        22.
+                    } else {
+                        6.
+                    };
                     (rect.is_positive() && rect.is_finite())
                         .then_some((id, physical(rect, radius * transform.scaling)))
                 })

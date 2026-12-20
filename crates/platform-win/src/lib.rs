@@ -7,6 +7,7 @@ pub mod audio;
 pub mod capture;
 pub mod desktop;
 pub mod error;
+pub mod playback;
 pub mod video;
 
 pub use capture::{CaptureMsg, spawn_audio, spawn_video};

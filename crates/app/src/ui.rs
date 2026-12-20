@@ -1,7 +1,7 @@
 // Module: void-replay::ui
 // Purpose: Native eframe/wgpu desktop host bridging void-ui commands to void-engine Session, void-platform-win Win32 services, and background workers.
 // Key items: Scan, VoidApp, extract_window_handle, launch.
-// Notes: Runs background threads for window/mic/gallery/disk/preview polling, keeps logic() ticking when hidden in tray, manages live WDA_EXCLUDEFROMCAPTURE toggling via settings.share_overlay, and drains exports cleanly on shutdown.
+// Notes: Runs background threads for window/mic/gallery/disk polling and local media playback, keeps logic() ticking when hidden in tray, manages live WDA_EXCLUDEFROMCAPTURE toggling via settings.share_overlay, and drains exports cleanly on shutdown.
 
 use std::{
     fs,
@@ -23,10 +23,12 @@ use void_core::{
 use void_engine::{Session, Status, Update};
 use void_platform_win::{self as win, DesktopGuard, SingleInstanceGuard};
 use void_storage::{self as files, StorageError};
-use void_ui::{PreviewFrame, UiCommand, UiState, VoidUi};
+use void_ui::{UiCommand, UiState, VoidUi};
 
 use crate::{TEST_DATA, data_dir, default_output_dir, log};
 mod diagnostic;
+mod player;
+mod player_check;
 fn overlay_id() -> egui::ViewportId {
     egui::ViewportId::from_hash_of("void-floating-tools")
 }
@@ -40,8 +42,6 @@ struct OverlayView {
     changes: u32,
 }
 
-const PREVIEW_WIDTH: u32 = 560;
-const PREVIEW_HEIGHT: u32 = 315;
 const TRAY_COMMANDS: [Option<UiCommand>; 10] = [
     Some(UiCommand::Capture(CaptureCommand::Clip)),
     Some(UiCommand::Capture(CaptureCommand::Record)),
@@ -178,6 +178,7 @@ struct VoidApp {
     notification_target: (WindowHandle, bool),
     save_after: Option<Instant>,
     diagnostic: Option<diagnostic::Check>,
+    player_check: Option<player_check::Check>,
     overlay: bool,
     visible: bool,
     quitting: bool,
@@ -185,7 +186,8 @@ struct VoidApp {
     inputs: Scan<(), Vec<MicDevice>>,
     library: Scan<String, Catalog>,
     disk: Scan<String, (String, Option<u64>)>,
-    preview: Scan<(PathBuf, f64), Option<PreviewFrame>>,
+    player: Arc<Mutex<player::Hub>>,
+    render_state: Option<Arc<eframe::egui_wgpu::RenderState>>,
     free: Option<u64>,
     last_free: Instant,
     _single_guard: Option<SingleInstanceGuard>,
@@ -257,6 +259,7 @@ impl VoidApp {
             notification_target: (WindowHandle(0), false),
             save_after: None,
             diagnostic,
+            player_check: None,
             overlay: false,
             visible: true,
             quitting: false,
@@ -270,18 +273,8 @@ impl VoidApp {
                 let free = win::free_space(Path::new(&dir));
                 (dir, free)
             }),
-            preview: Scan::new(|(path, at_secs): (PathBuf, f64)| {
-                let rgba =
-                    files::extract_preview_frame(&path, at_secs, PREVIEW_WIDTH, PREVIEW_HEIGHT)
-                        .ok()?;
-                Some(PreviewFrame {
-                    path,
-                    at_secs,
-                    width: usize::try_from(PREVIEW_WIDTH).unwrap_or(0),
-                    height: usize::try_from(PREVIEW_HEIGHT).unwrap_or(0),
-                    rgba,
-                })
-            }),
+            player: Arc::default(),
+            render_state: None,
             free: None,
             last_free: Instant::now(),
             _single_guard: single_guard,
@@ -297,6 +290,14 @@ impl VoidApp {
         app
     }
 
+    fn control(&self, ctx: &egui::Context, cmd: void_ui::PlayerCommand) {
+        if let Ok(mut hub) = self.player.lock() {
+            hub.command(ctx, cmd, self.overlay);
+        }
+    }
+    fn playback(&self) -> Option<void_ui::Playback> {
+        self.player.lock().ok()?.playback.clone()
+    }
     fn persist(&self) -> Result<()> {
         if TEST_DATA.get().is_some() {
             return Ok(());
@@ -501,6 +502,9 @@ impl VoidApp {
             self.editing = false;
             let _ = self.shortcuts(false);
         }
+        if let Ok(mut hub) = self.player.lock() {
+            hub.close();
+        }
         self.ui.reset_transient();
         if self.overlay {
             let _ = win::overlay_affinity(self.overlay_window, false);
@@ -639,9 +643,7 @@ impl VoidApp {
                 });
                 self.say("Сохраняю копию");
             }
-            UiCommand::RequestPreview { path, at_secs } => {
-                self.preview.request((path, at_secs));
-            }
+            UiCommand::Player(control) => self.control(ctx, control),
             UiCommand::RecoverPartials => {
                 ensure!(!self.status.active, "Для восстановления остановите захват");
                 ensure!(!self.exporting, "Восстановление уже запущено");
@@ -673,7 +675,7 @@ impl VoidApp {
                 self.say(format!("Настройки не сохранены · {err}"));
             }
         }
-        self.poll_workers(ctx);
+        self.poll_workers();
         self.poll_session_and_auto();
         let mode = i32::from(self.status.replay)
             + 2 * i32::from(self.status.recording)
@@ -695,7 +697,7 @@ impl VoidApp {
         self.sync_overlay(ctx);
     }
 
-    fn poll_workers(&mut self, ctx: &egui::Context) {
+    fn poll_workers(&mut self) {
         if let Some(mics) = self.inputs.result() {
             self.mics = mics;
         }
@@ -709,15 +711,6 @@ impl VoidApp {
             && dir == self.settings.dir
         {
             self.free = free;
-        }
-        if let Some(Some(frame)) = self.preview.result() {
-            if self.overlay {
-                if let Ok(mut v) = self.overlay_view.lock() {
-                    v.ui.set_preview(ctx, &frame);
-                }
-            } else {
-                self.ui.set_preview(ctx, &frame);
-            }
         }
         if self.visible && self.last_free.elapsed() >= Duration::from_secs(8) {
             self.last_free = Instant::now();
@@ -865,9 +858,11 @@ impl VoidApp {
             overlay,
             exporting: self.exporting,
             sharing_active: self.sharing_active,
+            playback: self.playback(),
         }
     }
     fn shutdown(&mut self) {
+        self.player = Arc::default();
         if self.save_after.take().is_some()
             && let Err(err) = self.persist()
         {
@@ -891,7 +886,7 @@ impl eframe::App for VoidApp {
         [0.; 4]
     }
 
-    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         if self.quitting {
             return;
         }
@@ -907,8 +902,16 @@ impl eframe::App for VoidApp {
             let overlay = self.pending_open.take().unwrap_or(false);
             self.set_visible(ctx, overlay, overlay);
         }
+        if !self.overlay
+            && let Ok(mut hub) = self.player.lock()
+        {
+            hub.poll(frame.wgpu_render_state());
+        }
         self.poll_background(ctx);
-        if let Some(mut check) = self.diagnostic.take() {
+        if let Some(mut check) = self.player_check.take() {
+            check.tick(self, ctx);
+            self.player_check = Some(check);
+        } else if let Some(mut check) = self.diagnostic.take() {
             check.tick(self, ctx);
             self.diagnostic = Some(check);
         }
@@ -934,6 +937,10 @@ impl eframe::App for VoidApp {
         let ctx = root.ctx().clone();
         // Keep the child HWND available for hotkeys when the root has no paint pass.
         let shared = Arc::clone(&self.overlay_view);
+        // The root viewport can be hidden and throttled by eframe. Paint and
+        // control the current clip directly from the visible child instead.
+        let player = Arc::downgrade(&self.player);
+        let render_state = self.render_state.clone();
         let tx = self.to_host.clone();
         let builder = egui::ViewportBuilder::default()
             .with_title("VOID · Оверлей")
@@ -952,6 +959,13 @@ impl eframe::App for VoidApp {
                 && view.active
             {
                 let OverlayView { ui, snapshot, .. } = &mut *view;
+                let player = player.upgrade();
+                if let Some(p) = &player
+                    && let Ok(mut hub) = p.lock()
+                {
+                    hub.poll(render_state.as_deref());
+                    snapshot.playback.clone_from(&hub.playback);
+                }
                 let actions = if ctx.input(|i| i.viewport().close_requested()) {
                     ctx.send_viewport_cmd(ViewportCommand::CancelClose);
                     vec![UiCommand::HideToTray]
@@ -960,7 +974,15 @@ impl eframe::App for VoidApp {
                 };
                 if !actions.is_empty() {
                     for cmd in actions {
-                        let _ = tx.try_send((cmd, ui.tab));
+                        if let UiCommand::Player(control) = cmd {
+                            if let Some(p) = &player
+                                && let Ok(mut hub) = p.lock()
+                            {
+                                hub.command(&ctx, control, true);
+                            }
+                        } else {
+                            let _ = tx.try_send((cmd, ui.tab));
+                        }
                     }
                     ctx.request_repaint_of(egui::ViewportId::ROOT);
                 }
@@ -1009,7 +1031,10 @@ fn extract_window_handle(cc: &eframe::CreationContext<'_>) -> WindowHandle {
 #[allow(clippy::redundant_pub_crate)]
 pub(crate) fn launch() -> Result<()> {
     let args = std::env::args().collect::<Vec<_>>();
-    let diagnostic = args.get(1).is_some_and(|a| a == "--check-ui");
+    let diagnostic = matches!(
+        args.get(1).map(String::as_str),
+        Some("--check-ui" | "--check-player" | "--bench-player")
+    );
     if diagnostic {
         let dir = PathBuf::from(args.get(2).context("Нужна папка проверки")?)
             .canonicalize()?
@@ -1017,6 +1042,7 @@ pub(crate) fn launch() -> Result<()> {
         fs::create_dir_all(&dir)?;
         let _ = TEST_DATA.set(dir);
     }
+    let player_check = player_check::Check::from_args(&args)?;
     let start = match args.get(1).map(String::as_str) {
         Some("--tray") => Some(false),
         Some("--overlay") => Some(true),
@@ -1032,7 +1058,7 @@ pub(crate) fn launch() -> Result<()> {
             .with_title(if diagnostic {
                 "VOID · Проверка интерфейса"
             } else {
-                "VOID//REPLAY · 0.1.10"
+                "VOID//REPLAY · 0.1.11"
             })
             .with_active(!diagnostic && start.is_none())
             .with_inner_size([960.0, 690.0])
@@ -1071,7 +1097,9 @@ pub(crate) fn launch() -> Result<()> {
             } else {
                 None
             };
-            let app = VoidApp::new(single_guard, desktop_guard, hwnd, start);
+            let mut app = VoidApp::new(single_guard, desktop_guard, hwnd, start);
+            app.render_state = cc.wgpu_render_state.clone().map(Arc::new);
+            app.player_check = player_check;
             void_ui::theme::apply_theme(&cc.egui_ctx, &app.settings.theme, &app.settings.accent);
             if diagnostic {
                 log("UI ready");

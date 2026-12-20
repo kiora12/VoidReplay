@@ -52,6 +52,8 @@ windows = { workspace = true, features = [
     "Graphics_Capture",
     "Graphics_DirectX",
     "Graphics_DirectX_Direct3D11",
+    "Media_Core",
+    "Media_Playback",
     "System_Profile",
     "Win32_Devices_FunctionDiscovery",
     "Win32_Foundation",

@@ -1,0 +1,393 @@
+//! Isolated playback and replay benchmarks. No hooks, user media scan or global hotkeys.
+use super::{VoidApp, data_dir, diagnostic::PASSED, log, overlay_id, win};
+use anyhow::{Context, Result, ensure};
+use std::{
+    fs::{self, File, OpenOptions},
+    io::Write,
+    path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    },
+    thread::JoinHandle,
+    time::Instant,
+};
+use void_core::{Budget, CaptureCommand, ClipInfo, Settings, Source, TrackId};
+use void_ui::{PlayerCommand, Tab, UiCommand};
+
+pub(super) struct Check {
+    clip: ClipInfo,
+    source: Option<Source>,
+    phases: File,
+    phase: usize,
+    since: Instant,
+    shot: Arc<AtomicUsize>,
+    step: u8,
+    probe: Option<AudioProbe>,
+    steady: Option<(Instant, u64, u64)>,
+}
+
+impl Check {
+    pub(super) fn from_args(args: &[String]) -> Result<Option<Self>> {
+        let bench = match args.get(1).map(String::as_str) {
+            Some("--bench-player") => true,
+            Some("--check-player") => false,
+            _ => return Ok(None),
+        };
+        let dir = PathBuf::from(args.get(2).context("Не указан каталог теста")?).canonicalize()?;
+        let source = if bench {
+            Some(crate::fixture(args.get(3).context("Укажите PID fixture.exe")?.parse()?)?)
+        } else {
+            None
+        };
+        let path =
+            PathBuf::from(args.get(if bench { 4 } else { 3 }).context("Укажите тестовый клип")?)
+                .canonicalize()?;
+        ensure!(
+            path.is_file() && path.extension().is_some_and(|e| e.eq_ignore_ascii_case("mp4")),
+            "Нужен локальный MP4"
+        );
+        let clip = ClipInfo {
+            id: "test".into(),
+            name: "VOID_Test_Clip_001.mp4".into(),
+            game: "VOID · Проверка".into(),
+            duration: 0.,
+            date: chrono::Local::now().to_rfc3339(),
+            size: path.metadata()?.len(),
+            marks: vec![],
+            path,
+        };
+        let phases =
+            OpenOptions::new().create_new(true).write(true).open(dir.join("phases.txt"))?;
+        Ok(Some(Self {
+            clip,
+            source,
+            phases,
+            phase: 0,
+            since: Instant::now(),
+            shot: Arc::default(),
+            step: 0,
+            probe: None,
+            steady: None,
+        }))
+    }
+    fn enter(&mut self, phase: usize, name: &str) -> Result<()> {
+        writeln!(self.phases, "{name}")?;
+        self.phases.flush()?;
+        self.phase = phase;
+        self.since = Instant::now();
+        self.step = 0;
+        self.steady = None;
+        log(&format!("PLAYER {name}"));
+        Ok(())
+    }
+    fn open(&mut self, app: &mut VoidApp, ctx: &egui::Context, overlay: bool) -> Result<()> {
+        app.set_visible(ctx, true, overlay);
+        ensure!(app.visible && app.overlay == overlay, "Окно плеера недоступно");
+        app.clips = vec![self.clip.clone()];
+        let commands = if overlay {
+            let mut view =
+                app.overlay_view.lock().map_err(|_| anyhow::anyhow!("Ошибка оверлея"))?;
+            view.ui.open_player(&self.clip)
+        } else {
+            app.ui.tab = Tab::Gallery;
+            app.ui.open_player(&self.clip)
+        };
+        for cmd in commands {
+            app.handle_command(ctx, cmd, win::now())?;
+        }
+        self.enter(if overlay { 3 } else { 2 }, if overlay { "OVERLAY" } else { "PANEL" })
+    }
+    fn screenshot(&self, ctx: &egui::Context) {
+        let number = self.phase;
+        let done = Arc::clone(&self.shot);
+        let id = if self.phase == 2 { egui::ViewportId::ROOT } else { overlay_id() };
+        ctx.send_viewport_cmd_to(
+            id,
+            egui::ViewportCommand::Screenshot(egui::ScreenshotCallback::new(move |image| {
+                let path = data_dir().join(format!(
+                    "player-{number}-{}x{}.rgba",
+                    image.width(),
+                    image.height()
+                ));
+                let mut pixels = Vec::with_capacity(image.pixels().len() * 4);
+                for p in image.pixels() {
+                    pixels.extend_from_slice(&p.to_array());
+                }
+                if fs::write(path, pixels).is_ok() {
+                    done.store(number, Ordering::Release);
+                }
+            })),
+        );
+        ctx.request_repaint_of(id);
+    }
+    fn controls(&mut self, app: &VoidApp, ctx: &egui::Context, t: f64) -> Result<()> {
+        let p = app.playback().context("Плеер был закрыт")?;
+        match self.step {
+            0 if t > 1.5 && p.texture.is_some() => {
+                ensure!(
+                    p.tracks >= 2 && p.track == 0 && p.position > 0.25 && !p.muted && p.volume > 0.,
+                    "Для проверки нужен клип с двумя звуковыми дорожками · {p:?}"
+                );
+                self.screenshot(ctx);
+                app.control(ctx, PlayerCommand::Pause(true));
+                app.control(ctx, PlayerCommand::Seek(5.));
+                self.step = 1;
+            }
+            1 if t > 2.0 && p.paused && (p.position - 5.).abs() < 0.25 => {
+                app.control(ctx, PlayerCommand::Track(1));
+                app.control(ctx, PlayerCommand::Mute(true));
+                app.control(ctx, PlayerCommand::Volume(0.8));
+                self.step = 2;
+            }
+            2 if t > 2.4 && p.muted && p.track == 1 && (p.volume - 0.8).abs() < 0.02 => {
+                app.control(ctx, PlayerCommand::Mute(false));
+                app.control(ctx, PlayerCommand::Pause(false));
+                self.step = 3;
+            }
+            3 if t > 4.5 => {
+                ensure!(
+                    self.shot.load(Ordering::Acquire) == self.phase,
+                    "Не получен кадр интерфейса"
+                );
+                ensure!(
+                    !p.paused && !p.muted && p.track == 1 && p.position > 6.,
+                    "Проверка воспроизведения после перемотки не пройдена"
+                );
+                if self.phase == 3 {
+                    let v = app
+                        .overlay_view
+                        .lock()
+                        .map(|view| view.regions.clone())
+                        .map_err(|_| anyhow::anyhow!("Ошибка оверлея"))?;
+                    ensure!(
+                        v.len() >= 6 && win::desktop::test_overlay_regions(app.overlay_window, &v),
+                        "Не виден плеер оверлея"
+                    );
+                }
+                self.step = 4;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+    fn check_position(&self, app: &VoidApp, bench: bool, decoded: u64, uploads: u64) -> Result<()> {
+        if matches!(self.phase, 2 | 3) {
+            let p = app.playback().context("Плеер недоступен")?;
+            log(&format!(
+                "PLAYER position={:.3} duration={:.3} tracks={} selected={} muted={} size={:?} received={} uploaded={}",
+                p.position, p.duration, p.tracks, p.track, p.muted, p.size, decoded, uploads
+            ));
+            if let Some((at, d, u)) = self.steady {
+                let secs = at.elapsed().as_secs_f64();
+                log(&format!(
+                    "PLAYER steady {secs:.3}s · received={:.2}/s uploaded={:.2}/s",
+                    f64::from(u32::try_from(decoded.saturating_sub(d))?) / secs,
+                    f64::from(u32::try_from(uploads.saturating_sub(u))?) / secs
+                ));
+            }
+            ensure!(
+                uploads > 20
+                    && p.texture.is_some()
+                    && (!bench
+                        || (p.position > 10.
+                            && !p.paused
+                            && p.tracks > 0
+                            && !p.muted
+                            && p.volume > 0.)),
+                "Нет непрерывного воспроизведения со звуком"
+            );
+        }
+        Ok(())
+    }
+    fn advance(&mut self, app: &mut VoidApp, ctx: &egui::Context) -> Result<bool> {
+        let t = self.since.elapsed().as_secs_f64();
+        let bench = self.source.is_some();
+        let (decoded, uploads) = app
+            .player
+            .lock()
+            .map(|p| (p.decoded, p.uploads))
+            .map_err(|_| anyhow::anyhow!("Плеер недоступен"))?;
+        if self.phase == 0 {
+            ensure!(t < 6., "Окна не созданы");
+            if t < 0.45 || win::find_overlay_hidden().is_none() {
+                return Ok(false);
+            }
+            app.settings.notifications = false;
+            app.settings.share_overlay = true;
+            if let Some(src) = &self.source {
+                app.settings.source.clone_from(&src.id);
+                app.settings.fast_nvenc = true;
+                app.settings.mbps = 25;
+                app.sources = vec![src.clone()];
+                app.start_capture(CaptureCommand::Replay, win::now())?;
+                app.set_visible(ctx, false, false);
+                self.enter(6, "WARMUP")?;
+            } else {
+                self.probe = Some(AudioProbe::start()?);
+                self.open(app, ctx, false)?;
+            }
+            return Ok(false);
+        }
+        if bench {
+            ensure!(app.status.replay && app.session.is_some(), "Повтор остановился");
+            if self.phase == 6 {
+                // Fill the 30 s history before comparing working sets.
+                ensure!(t < 40., "Не заполнился буфер повтора");
+                if t >= 31. && app.status.seconds >= 29. {
+                    self.enter(1, "REPLAY")?;
+                }
+                return Ok(false);
+            }
+        }
+        if let Some(probe) = &mut self.probe {
+            probe.drain()?;
+        }
+        if matches!(self.phase, 2 | 3) {
+            let p = app.playback().context("Плеер закрыт раньше времени")?;
+            ensure!(p.error.is_none(), "Плеер · {:?}", p.error);
+            if !bench {
+                if t > 8. {
+                    anyhow::bail!("Плеер не ответил на шаге {} · {p:?}", self.step);
+                }
+                self.controls(app, ctx, t)?;
+                if self.step != 4 {
+                    return Ok(false);
+                }
+            } else if t >= 3. && self.steady.is_none() {
+                self.steady = Some((Instant::now(), decoded, uploads));
+            }
+        }
+        if bench && t < 12. {
+            return Ok(false);
+        }
+        if bench {
+            log(&format!(
+                "REPLAY {:.2}s drops={} buffer={}",
+                app.status.seconds, app.status.drops, app.status.memory
+            ));
+        }
+        self.check_position(app, bench, decoded, uploads)?;
+        match self.phase {
+            1 => {
+                ensure!(app.status.seconds > 8., "Нет истории повтора");
+                self.open(app, ctx, false)?;
+            }
+            2 => self.open(app, ctx, true)?,
+            3 => {
+                app.set_visible(ctx, false, false);
+                ensure!(
+                    app.playback().is_none() && win::desktop::test_glass().0 == 0,
+                    "Плеер не закрылся"
+                );
+                if bench {
+                    app.start_capture(CaptureCommand::Clip, win::now())?;
+                    self.enter(4, "REPLAY2")?;
+                } else {
+                    self.enter(4, "CLOSE")?;
+                }
+            }
+            _ => {
+                if !bench && t < 0.65 {
+                    return Ok(false);
+                }
+                if let Some(probe) = &self.probe {
+                    ensure!(probe.peak > 0, "Нет выходного сигнала плеера");
+                    log(&format!("PLAYER process loopback peak={}%", probe.peak));
+                }
+                if bench {
+                    ensure!(
+                        !app.clips.is_empty()
+                            && app
+                                .clips
+                                .iter()
+                                .any(|clip| clip.path != self.clip.path && clip.duration > 24.),
+                        "Не сохранён тестовый повтор"
+                    );
+                }
+                self.enter(5, "END")?;
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+    pub(super) fn tick(&mut self, app: &mut VoidApp, ctx: &egui::Context) {
+        match self.advance(app, ctx) {
+            Ok(false) => return,
+            Ok(true) => {
+                PASSED.store(true, Ordering::Release);
+                log("PLAYER PASS");
+            }
+            Err(err) => log(&format!("PLAYER FAIL · {err:#}")),
+        }
+        let _ = app.handle_command(ctx, UiCommand::Quit, win::now());
+    }
+}
+
+// Verification only: attach to our own test process. No input device, system mix,
+// foreground applications or game audio participate in this playback check.
+struct AudioProbe {
+    stop: Arc<AtomicBool>,
+    worker: Option<JoinHandle<()>>,
+    rx: crossbeam_channel::Receiver<win::CaptureMsg>,
+    file: File,
+    peak: i32,
+}
+impl AudioProbe {
+    fn start() -> Result<Self> {
+        let path = data_dir().join("player-output.aac");
+        let file = File::create(path)?;
+        let src = Source {
+            id: "void-test".into(),
+            name: "VOID".into(),
+            exe: "VoidReplay.exe".into(),
+            pid: std::process::id(),
+            path: String::new(),
+            monitor: false,
+            hwnd: 0,
+        };
+        let (tx, rx) = crossbeam_channel::bounded(256);
+        let stop = Arc::new(AtomicBool::new(false));
+        let worker =
+            win::spawn_audio(src, Settings::default(), tx, Arc::clone(&stop), Budget::default());
+        Ok(Self { worker: Some(worker), rx, stop, file, peak: 0 })
+    }
+    fn drain(&mut self) -> Result<()> {
+        for event in self.rx.try_iter() {
+            match event {
+                win::CaptureMsg::Event(void_core::CaptureEvent::AudioPeak { percent, .. }) => {
+                    self.peak = self.peak.max(percent);
+                }
+                win::CaptureMsg::Event(void_core::CaptureEvent::Fatal(msg)) => {
+                    anyhow::bail!("{msg}")
+                }
+                win::CaptureMsg::Packet(p) if p.track == TrackId::Mix => {
+                    // ADTS, AAC-LC, 48 kHz stereo. Used only for inspecting the test tones.
+                    let len = p.data.bytes.len() + 7;
+                    ensure!(len < 8192, "Слишком большой пакет AAC");
+                    self.file.write_all(&[
+                        0xff,
+                        0xf1,
+                        0x4c,
+                        0x80 | u8::try_from(len >> 11)?,
+                        u8::try_from((len >> 3) & 255)?,
+                        u8::try_from((len & 7) << 5)? | 0x1f,
+                        0xfc,
+                    ])?;
+                    self.file.write_all(&p.data.bytes)?;
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+}
+impl Drop for AudioProbe {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        let _ = self.drain();
+        if let Some(h) = self.worker.take() {
+            let _ = h.join();
+        }
+    }
+}

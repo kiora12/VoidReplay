@@ -1,4 +1,4 @@
-//! Local clip library. Only the opened clip asks the host to decode a frame.
+//! Local clip library. Only the opened clip asks the host to start a player.
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Datelike};
@@ -8,7 +8,7 @@ use egui::{
 use void_core::ClipInfo;
 
 use crate::{
-    PreviewFrame, Tab, UiCommand, UiState, VoidUi,
+    Playback, PlayerCommand, Tab, UiCommand, UiState, VoidUi,
     design::{Action, Kind, card, clipped, glass, hit, label, shell},
     format_bytes, format_duration_mmss,
     icons::icon,
@@ -22,7 +22,8 @@ pub(crate) struct ClipPlayer {
     trim_open: bool,
     trim_start: f64,
     trim_end: f64,
-    requested_at: Instant,
+    dragging: bool,
+    pending_seek: Option<Instant>,
 }
 
 impl ClipPlayer {
@@ -35,26 +36,38 @@ impl ClipPlayer {
             trim_open: false,
             trim_start: 0.,
             trim_end,
-            requested_at: Instant::now(),
+            dragging: false,
+            pending_seek: None,
         }
     }
 
-    fn preview_time(&self) -> f64 {
+    fn seek_time(&self) -> f64 {
         // A seek to the container duration has no following video frame.
-        self.position.min((self.clip.duration - 0.1).max(0.))
+        self.position.min((self.clip.duration - 0.05).max(0.))
     }
 
-    pub(crate) fn accepts(&self, frame: &PreviewFrame) -> bool {
-        self.clip.path == frame.path && (self.preview_time() - frame.at_secs).abs() < 0.000_001
-    }
-
-    fn request(&mut self, state: &mut VoidUi, commands: &mut Vec<UiCommand>) {
-        state.preview_texture = None;
-        self.requested_at = Instant::now();
-        commands.push(UiCommand::RequestPreview {
-            path: self.clip.path.clone(),
-            at_secs: self.preview_time(),
-        });
+    fn update(&mut self, playback: &Playback) {
+        if playback.duration.is_finite() && playback.duration > 0. {
+            if (self.trim_end - self.clip.duration).abs() < f64::EPSILON {
+                self.trim_end = playback.duration;
+            }
+            self.clip.duration = playback.duration;
+        }
+        // Keep the thumb under the pointer during a drag and while the worker is seeking.
+        if self.dragging
+            || self.pending_seek.is_some_and(|start| {
+                start.elapsed() < Duration::from_millis(350)
+                    && (self.position - playback.position).abs() > 0.2
+            })
+        {
+            return;
+        }
+        self.pending_seek = None;
+        self.position = if playback.ended {
+            self.clip.duration
+        } else {
+            playback.position.max(0.).min(self.clip.duration)
+        };
     }
 
     fn valid_range(&self) -> bool {
@@ -65,8 +78,11 @@ impl ClipPlayer {
 }
 
 pub(crate) fn open_clip(ui_state: &mut VoidUi, clip: &ClipInfo, commands: &mut Vec<UiCommand>) {
-    let mut player = ClipPlayer::open(clip);
-    player.request(ui_state, commands);
+    let player = ClipPlayer::open(clip);
+    commands.push(UiCommand::Player(PlayerCommand::Open {
+        path: clip.path.clone(),
+        at_secs: player.seek_time(),
+    }));
     ui_state.player_dialog = Some(player);
 }
 
@@ -237,21 +253,8 @@ fn clip_row(
         );
     }
     let thumb = Rect::from_center_size(r.left_center() + vec2(64., 0.), vec2(96., 54.));
-    if let Some((path, texture)) = &ui_state.preview_texture
-        && path == &clip.path
-    {
-        ui.painter().image(
-            texture.id(),
-            thumb,
-            Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)),
-            Color32::WHITE,
-        );
-        ui.painter().circle_filled(thumb.center(), 14., Color32::from_black_alpha(154));
-        icon(ui.painter(), thumb.center(), "play", 19., Color32::WHITE);
-    } else {
-        glass(ui, thumb, c.accent.gamma_multiply(0.18), c.accent.gamma_multiply(0.1), 10);
-        icon(ui.painter(), thumb.center(), "play", 19., c.accent);
-    }
+    glass(ui, thumb, c.accent.gamma_multiply(0.18), c.accent.gamma_multiply(0.1), 10);
+    icon(ui.painter(), thumb.center(), "play", 19., c.accent);
     let title = clip_title(clip);
     let mut details = format_bytes(clip.size);
     if !time.is_empty() {
@@ -317,95 +320,77 @@ pub fn render(ui_state: &mut VoidUi, ui: &mut Ui, state: &UiState, commands: &mu
     ui.add_space(12.);
 }
 
-fn preview(
-    ui: &mut Ui,
-    state: &VoidUi,
-    player: &ClipPlayer,
-    height: f32,
-    commands: &mut Vec<UiCommand>,
-) {
-    let (screen, resp) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
-    let resp = resp
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text("Воспроизвести со звуком во внешнем плеере");
-    if resp.clicked() {
-        commands.push(UiCommand::PlayExternal(player.clip.path.clone()));
-    }
-    ui.painter().rect_filled(screen, 11, Color32::BLACK);
-    if let Some((path, texture)) = &state.preview_texture
-        && path == &player.clip.path
-    {
-        let size = texture.resolution_vec2();
-        let scale = (screen.width() / size.x).min(screen.height() / size.y);
-        ui.painter().image(
-            texture.id(),
-            Rect::from_center_size(screen.center(), scale * size),
-            Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)),
-            Color32::WHITE,
-        );
-        if resp.hovered() {
-            ui.painter().circle_filled(screen.center(), 26., Color32::from_black_alpha(165));
-            icon(ui.painter(), screen.center(), "play", 29., Color32::WHITE);
-        }
-    } else {
-        let deadline = Duration::from_secs(3);
-        let wait = deadline.saturating_sub(player.requested_at.elapsed());
-        let caption = if wait.is_zero() {
-            "Кадр недоступен. Нажмите, чтобы открыть видео в плеере."
-        } else {
-            ui.ctx().request_repaint_after(wait);
-            "Загрузка кадра…"
-        };
+/// Only a texture identifier crosses the UI boundary. Playback never decodes on this thread.
+fn video(ui: &mut Ui, playback: Option<&Playback>, height: f32, c: Colors) -> bool {
+    let (screen, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
+    ui.painter().rect_filled(screen, 14, Color32::from_rgb(6, 6, 12));
+    if let Some(error) = playback.and_then(|p| p.error.as_deref()) {
         label(
             ui,
-            screen.center(),
+            screen.center() - vec2(0., 15.),
             Align2::CENTER_CENTER,
-            caption,
-            14.,
-            false,
-            Color32::from_gray(200),
+            "Не удалось воспроизвести видео",
+            16.,
+            true,
+            c.fg,
+        );
+        let text = screen.shrink(18.).translate(vec2(0., 15.));
+        clipped(ui, text, error, 13., false, c.sub);
+        return false;
+    }
+    let Some((p, texture)) = playback.and_then(|p| p.texture.map(|id| (p, id))) else {
+        label(ui, screen.center(), Align2::CENTER_CENTER, "Открываем видео…", 14., false, c.sub);
+        return false;
+    };
+    let [width, height] = p.size;
+    let size = vec2(width.max(1) as f32, height.max(1) as f32);
+    let scale = (screen.width() / size.x).min(screen.height() / size.y);
+    let frame = Rect::from_center_size(screen.center(), scale * size);
+    egui::Image::new((texture, frame.size())).corner_radius(13).paint_at(ui, frame);
+    let response = hit(ui, screen, "toggle-video", true);
+    if p.paused || p.ended {
+        ui.painter().circle_filled(screen.center(), 31., Color32::from_black_alpha(155));
+        ui.painter().circle_stroke(
+            screen.center(),
+            31.,
+            Stroke::new(1., Color32::from_white_alpha(86)),
+        );
+        icon(
+            ui.painter(),
+            screen.center(),
+            if p.ended { "replay" } else { "play" },
+            28.,
+            Color32::WHITE,
         );
     }
+    ui.painter().rect_stroke(screen, 14, Stroke::new(1., c.line), StrokeKind::Inside);
+    response.clicked()
 }
 
-fn timeline(
-    ui: &mut Ui,
-    state: &mut VoidUi,
-    player: &mut ClipPlayer,
-    c: Colors,
-    commands: &mut Vec<UiCommand>,
-) {
+fn timeline(ui: &mut Ui, player: &mut ClipPlayer, c: Colors, commands: &mut Vec<UiCommand>) {
     let duration = player.clip.duration;
     if duration <= 0. {
         return;
     }
-    ui.add_space(6.);
-    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 30.), Sense::hover());
-    let rail = Rect::from_min_max(row.min + vec2(6., 0.), row.max - vec2(125., 0.));
+    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 26.), Sense::hover());
+    let rail = row.shrink2(vec2(8., 0.));
     let seek = ui
-        .interact(
-            rail.expand2(vec2(6., 0.)),
-            ui.make_persistent_id("clip-scrub"),
-            Sense::click_and_drag(),
-        )
+        .interact(row, ui.make_persistent_id("clip-scrub"), Sense::click_and_drag())
         .on_hover_cursor(egui::CursorIcon::PointingHand);
-    let mut request = false;
     if (seek.clicked() || seek.dragged() || seek.drag_stopped())
         && let Some(at) = seek.interact_pointer_pos()
     {
         let ratio = ((at.x - rail.left()) / rail.width()).clamp(0., 1.);
         player.position = f64::from(ratio) * duration;
-        seek.request_focus();
     }
-    if seek.clicked() || seek.drag_stopped() {
-        request = true;
-    }
-    if seek.has_focus() {
-        let delta = ui.input(|input| {
-            if input.key_pressed(egui::Key::ArrowLeft) {
-                -1.
-            } else if input.key_pressed(egui::Key::ArrowRight) {
-                1.
+    player.dragging = seek.dragged();
+    let mut request = seek.clicked() || seek.drag_stopped();
+    if !player.trim_open && !egui::Popup::is_any_open(ui.ctx()) {
+        let delta = ui.input_mut(|input| {
+            if input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowLeft) {
+                -5.
+            } else if input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowRight) {
+                5.
             } else {
                 0.
             }
@@ -415,40 +400,160 @@ fn timeline(
             request = true;
         }
     }
-    let x = rail.left() + (player.position / duration) as f32 * rail.width();
+    let x = rail.left() + (player.position / duration).clamp(0., 1.) as f32 * rail.width();
     let y = rail.center().y;
-    ui.painter().hline(rail.x_range(), y, Stroke::new(4., c.line));
+    ui.painter().hline(rail.x_range(), y, Stroke::new(4., Color32::from_white_alpha(42)));
     ui.painter().hline(rail.left()..=x, y, Stroke::new(4., c.accent));
+    for &mark in &player.clip.marks {
+        if mark.is_finite() && (0.0..=duration).contains(&mark) {
+            let at = rail.left() + (mark / duration) as f32 * rail.width();
+            ui.painter().vline(at, y - 4.5..=y + 4.5, Stroke::new(2., c.fg));
+        }
+    }
     ui.painter().circle_filled(
         pos2(x, y),
         if seek.hovered() || seek.dragged() { 7. } else { 5.5 },
         c.accent,
     );
-    let time =
-        format!("{} / {}", format_duration_mmss(player.position), format_duration_mmss(duration));
-    label(ui, row.right_center(), Align2::RIGHT_CENTER, &time, 13., true, c.fg);
-    if !player.clip.marks.is_empty() {
-        ui.add_space(4.);
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.y = 5.;
-            for (idx, &mark) in player.clip.marks.iter().enumerate() {
-                if !mark.is_finite() || mark < 0. || mark > duration {
-                    continue;
-                }
-                let (r, _) = ui.allocate_exact_size(vec2(86., 31.), Sense::hover());
-                if Action::new(&format_duration_mmss(mark), "flag")
-                    .draw(ui, r, c, ("jump-marker", idx))
-                    .clicked()
-                {
-                    player.position = mark;
-                    request = true;
-                }
-            }
-        });
+    if let Some(pos) = seek.hover_pos() {
+        let t = f64::from(((pos.x - rail.left()) / rail.width()).clamp(0., 1.)) * duration;
+        seek.on_hover_text(format_duration_mmss(t));
     }
     if request {
-        player.request(state, commands);
+        player.pending_seek = Some(Instant::now());
+        commands.push(UiCommand::Player(PlayerCommand::Seek(player.seek_time())));
     }
+}
+
+fn audio_controls(ui: &mut Ui, area: Rect, p: &Playback, c: Colors, commands: &mut Vec<UiCommand>) {
+    if p.tracks == 0 {
+        label(ui, area.right_center(), Align2::RIGHT_CENTER, "Без звука", 13., false, c.sub);
+        return;
+    }
+    let mute = Rect::from_center_size(area.right_center() - vec2(117., 0.), vec2(34., 34.));
+    let slider =
+        Rect::from_min_max(mute.right_top() + vec2(7., 0.), area.right_bottom() - vec2(5., 0.));
+    if p.tracks > 1 {
+        let width = (mute.left() - area.left() - 10.).clamp(83., 145.);
+        let track_rect = Rect::from_center_size(
+            mute.left_center() - vec2(width / 2. + 8., 0.),
+            vec2(width, 34.),
+        );
+        let name = |n: u32| {
+            if n == 0 {
+                "Общий микс".to_owned()
+            } else {
+                format!("Дорожка {}", n.saturating_add(1))
+            }
+        };
+        ui.scope_builder(egui::UiBuilder::new().max_rect(track_rect), |ui| {
+            ui.spacing_mut().interact_size.y = 34.;
+            ui.spacing_mut().button_padding = vec2(9., 6.);
+            egui::ComboBox::from_id_salt("clip-tracks")
+                .selected_text(name(p.track))
+                .width(width)
+                .truncate()
+                .show_ui(ui, |ui| {
+                    for idx in 0..p.tracks {
+                        if ui.selectable_label(idx == p.track, name(idx)).clicked()
+                            && idx != p.track
+                        {
+                            commands.push(UiCommand::Player(PlayerCommand::Track(idx)));
+                        }
+                    }
+                })
+                .response
+                .on_hover_text("Звуковая дорожка");
+        });
+    }
+    let silent = p.muted || p.volume <= 0.;
+    if Action::new("", if silent { "muted" } else { "volume" })
+        .kind(Kind::Ghost)
+        .draw(ui, mute, c, "player-mute")
+        .on_hover_text(if silent {
+            "Включить звук"
+        } else {
+            "Выключить звук"
+        })
+        .clicked()
+    {
+        if p.volume <= 0. {
+            commands.push(UiCommand::Player(PlayerCommand::Volume(0.75)));
+        }
+        commands.push(UiCommand::Player(PlayerCommand::Mute(!silent)));
+    }
+    let mut volume = p.volume.clamp(0., 1.) as f32;
+    let response = ui
+        .interact(
+            slider.expand2(vec2(5., 0.)),
+            ui.make_persistent_id("player-volume"),
+            Sense::click_and_drag(),
+        )
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    if (response.clicked() || response.dragged() || response.drag_stopped())
+        && let Some(pos) = response.interact_pointer_pos()
+    {
+        volume = ((pos.x - slider.left()) / slider.width()).clamp(0., 1.);
+        if p.muted {
+            commands.push(UiCommand::Player(PlayerCommand::Mute(false)));
+        }
+        commands.push(UiCommand::Player(PlayerCommand::Volume(f64::from(volume))));
+    }
+    let y = slider.center().y;
+    let x = slider.left() + volume * slider.width();
+    let fill = if p.muted { c.sub } else { c.accent };
+    ui.painter().hline(slider.x_range(), y, Stroke::new(3., Color32::from_white_alpha(46)));
+    ui.painter().hline(slider.left()..=x, y, Stroke::new(3., fill));
+    ui.painter().circle_filled(pos2(x, y), 5., fill);
+    response.on_hover_text(format!("Громкость {:.0}%", 100. * volume));
+}
+
+fn transport(
+    ui: &mut Ui,
+    player: &mut ClipPlayer,
+    p: &Playback,
+    c: Colors,
+    commands: &mut Vec<UiCommand>,
+) -> bool {
+    ui.add_space(9.);
+    let start = ui.next_widget_position();
+    let panel = Rect::from_min_size(start, vec2(ui.available_width(), 83.));
+    glass(ui, panel, c.accent.gamma_multiply(0.16), Color32::from_white_alpha(11), 15);
+    ui.painter().rect_stroke(panel, 15, Stroke::new(1., c.line), StrokeKind::Inside);
+    ui.painter().hline(
+        panel.x_range().shrink(16.),
+        panel.top() + 1.,
+        Stroke::new(1., Color32::from_white_alpha(28)),
+    );
+    let mut play = false;
+    ui.scope_builder(egui::UiBuilder::new().max_rect(panel.shrink2(vec2(12., 5.))), |ui| {
+        timeline(ui, player, c, commands);
+        let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 43.), Sense::hover());
+        let toggle = Rect::from_center_size(row.left_center() + vec2(19., 0.), vec2(38., 38.));
+        let (glyph, hint) = if p.ended {
+            ("replay", "С начала")
+        } else if p.paused {
+            ("play", "Продолжить")
+        } else {
+            ("pause", "Пауза")
+        };
+        play = Action::new("", glyph)
+            .kind(Kind::Primary)
+            .draw(ui, toggle, c, "player-toggle")
+            .on_hover_text(format!("{hint} · Пробел"))
+            .clicked();
+        let start = toggle.right_center() + vec2(12., 0.);
+        let time = format!(
+            "{} / {}",
+            format_duration_mmss(player.position),
+            format_duration_mmss(player.clip.duration)
+        );
+        let time_rect = label(ui, start, Align2::LEFT_CENTER, &time, 13., true, c.fg);
+        let audio = Rect::from_min_max(pos2(time_rect.right() + 8., row.top()), row.max);
+        audio_controls(ui, audio, p, c, commands);
+    });
+    ui.advance_cursor_after_rect(panel);
+    play
 }
 
 fn trim_row(ui: &mut Ui, title: &str, point: &mut f64, limit: f64, position: f64, c: Colors) {
@@ -529,71 +634,220 @@ fn trim(ui: &mut Ui, player: &mut ClipPlayer, c: Colors, commands: &mut Vec<UiCo
     false
 }
 
-pub fn render_player(ui_state: &mut VoidUi, ctx: &Context, commands: &mut Vec<UiCommand>) {
+fn title_bar(ui: &mut Ui, clip: &ClipInfo, c: Colors, commands: &mut Vec<UiCommand>) -> bool {
+    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 40.), Sense::hover());
+    let badge = Rect::from_center_size(row.left_center() + vec2(19., 0.), vec2(38., 38.));
+    glass(ui, badge, c.accent.gamma_multiply(0.23), c.accent.gamma_multiply(0.055), 12);
+    ui.painter().rect_stroke(
+        badge,
+        12,
+        Stroke::new(1., c.accent.gamma_multiply(0.24)),
+        StrokeKind::Inside,
+    );
+    icon(ui.painter(), badge.center(), "film", 21., c.accent);
+    let button = |i: f32| {
+        Rect::from_center_size(row.right_center() - vec2(18. + i * 44., 0.), vec2(36., 36.))
+    };
+    let caption = Rect::from_min_max(
+        badge.right_top() + vec2(12., 0.),
+        button(2.).left_bottom() - vec2(10., 0.),
+    );
+    clipped(ui, caption.translate(vec2(0., -10.)), &clip_title(clip), 16., true, c.fg);
+    let (day, time) = readable_date(&clip.date);
+    clipped(
+        ui,
+        caption.translate(vec2(0., 10.)),
+        &format!("{day}   {time}   ·   {}", format_bytes(clip.size)),
+        12.5,
+        false,
+        c.sub,
+    );
+    ui.interact(caption, ui.make_persistent_id("clip-name"), Sense::hover())
+        .on_hover_text(&clip.name);
+    if Action::new("", "folder")
+        .kind(Kind::Ghost)
+        .draw(ui, button(2.), c, "show-clip")
+        .on_hover_text("Показать в папке")
+        .clicked()
+    {
+        commands.push(UiCommand::ShowInFolder(clip.path.clone()));
+    }
+    if Action::new("", "external")
+        .kind(Kind::Ghost)
+        .draw(ui, button(1.), c, "play-clip")
+        .on_hover_text("Открыть во внешнем плеере")
+        .clicked()
+    {
+        commands.push(UiCommand::PlayExternal(clip.path.clone()));
+        return true;
+    }
+    Action::new("", "close")
+        .draw(ui, button(0.), c, "close-viewer")
+        .on_hover_text("Закрыть · Esc")
+        .clicked()
+}
+
+fn marks(ui: &mut Ui, player: &mut ClipPlayer, c: Colors, commands: &mut Vec<UiCommand>) {
+    if player.clip.marks.is_empty() {
+        return;
+    }
+    ui.add_space(8.);
+    egui::ScrollArea::horizontal().id_salt("clip-marks").show(ui, |ui| {
+        ui.horizontal(|ui| {
+            for (idx, &mark) in player.clip.marks.iter().enumerate() {
+                if !mark.is_finite() || !(0.0..=player.clip.duration).contains(&mark) {
+                    continue;
+                }
+                let (r, _) = ui.allocate_exact_size(vec2(88., 30.), Sense::hover());
+                if Action::new(&format_duration_mmss(mark), "flag")
+                    .kind(Kind::Tinted)
+                    .draw(ui, r, c, ("jump-marker", idx))
+                    .on_hover_text("К метке")
+                    .clicked()
+                {
+                    player.position = mark;
+                    player.pending_seek = Some(Instant::now());
+                    commands.push(UiCommand::Player(PlayerCommand::Seek(player.seek_time())));
+                }
+            }
+        });
+    });
+}
+
+fn toggle_playback(p: &Playback, commands: &mut Vec<UiCommand>) {
+    if p.ended {
+        commands.push(UiCommand::Player(PlayerCommand::Seek(0.)));
+    }
+    commands.push(UiCommand::Player(PlayerCommand::Pause(!p.paused && !p.ended)));
+}
+
+pub fn render_player(
+    ui_state: &mut VoidUi,
+    ctx: &Context,
+    state: &UiState,
+    commands: &mut Vec<UiCommand>,
+) {
     let Some(mut player) = ui_state.player_dialog.take() else {
         return;
     };
-    let c = colors(&ui_state.last_theme.0, &ui_state.last_theme.1);
-    let width = (ctx.content_rect().width() - 90.).clamp(380., 710.);
-    let height = (ctx.content_rect().height() - 72.).max(260.);
-    let image_height = (height - 232.).clamp(154., width * 9. / 16.);
+    let playback = state.playback.as_ref().filter(|p| p.path == player.clip.path);
+    if let Some(p) = playback {
+        player.update(p);
+    }
+    let c = colors("glass", &state.settings.accent);
+    let height = (ctx.content_rect().height() - 70.).max(260.);
+    let controls = if player.clip.marks.is_empty() { 207. } else { 247. };
+    let width = (ctx.content_rect().width() - 86.)
+        .clamp(430., 960.)
+        .min(((height - controls) * 16. / 9.).max(530.));
+    let image_height = (height - controls).clamp(138., width * 9. / 16.);
     let mut close = false;
     let modal = Modal::new(Id::unique("gallery-player"))
-        .backdrop_color(Color32::from_rgba_unmultiplied(3, 3, 12, 193))
-        .frame(Frame::window(&ctx.global_style()).inner_margin(egui::Margin::symmetric(20, 16)))
+        .backdrop_color(if state.overlay {
+            Color32::from_black_alpha(86)
+        } else {
+            Color32::from_rgba_unmultiplied(3, 3, 12, 182)
+        })
+        .frame(
+            Frame::new()
+                .inner_margin(egui::Margin::symmetric(18, 14))
+                .fill(Color32::from_rgba_unmultiplied(24, 24, 38, 223))
+                .corner_radius(22)
+                .stroke(Stroke::new(1.2, Color32::from_white_alpha(60))),
+        )
         .show(ctx, |ui| {
             ui.set_width(width);
-            ui.spacing_mut().item_spacing.y = 0.;
-            let (title, _) =
-                ui.allocate_exact_size(vec2(ui.available_width(), 38.), Sense::hover());
-            clipped(
-                ui,
-                Rect::from_min_max(title.min, title.max - vec2(52., 0.)),
-                &player.clip.name,
-                16.,
-                true,
-                c.fg,
+            // Modal's default area height (400 pt) otherwise becomes the scroll viewport
+            // ceiling, including on subsequent passes and when resizing a previous clip.
+            ui.set_max_height(height);
+            let top = ui.min_rect().left_top();
+            let header = Rect::from_min_size(top - vec2(16., 12.), vec2(width + 32., 72.));
+            glass(ui, header, c.accent.gamma_multiply(0.08), Color32::TRANSPARENT, 20);
+            ui.painter().hline(
+                top.x..=top.x + width,
+                header.top(),
+                Stroke::new(1., Color32::from_white_alpha(28)),
             );
-            let x = Rect::from_center_size(title.right_center() - vec2(19., 0.), vec2(38., 38.));
-            close |= Action::new("", "close")
-                .draw(ui, x, c, "close-viewer")
-                .on_hover_text("Закрыть")
-                .clicked();
-            ui.add_space(13.);
+            ui.spacing_mut().item_spacing.y = 0.;
+            // Keep the transparent player dark and legible, including its menus in the light theme.
+            let v = ui.visuals_mut();
+            v.override_text_color = Some(c.fg);
+            v.window_fill = Color32::from_rgb(35, 34, 52);
+            v.extreme_bg_color = c.field;
+            for w in [
+                &mut v.widgets.inactive,
+                &mut v.widgets.hovered,
+                &mut v.widgets.open,
+                &mut v.widgets.active,
+            ] {
+                w.bg_fill = Color32::from_rgb(50, 49, 69);
+                w.weak_bg_fill = Color32::from_rgba_unmultiplied(195, 191, 255, 22);
+                w.fg_stroke.color = c.fg;
+                w.bg_stroke = Stroke::new(1., c.line);
+            }
+            close |= title_bar(ui, &player.clip, c, commands);
+            ui.add_space(12.);
             egui::ScrollArea::vertical()
-                .max_height(height - 51.)
+                .max_height(height - 52.)
                 .auto_shrink([false, true])
                 .id_salt(("player", &player.clip.path))
                 .show(ui, |ui| {
-                    preview(ui, ui_state, &player, image_height, commands);
-                    timeline(ui, ui_state, &mut player, c, commands);
-                    close |= trim(ui, &mut player, c, commands);
-                    ui.add_space(14.);
-                    let (actions, _) =
-                        ui.allocate_exact_size(vec2(ui.available_width(), 38.), Sense::hover());
-                    let external = Rect::from_center_size(
-                        actions.right_center() - vec2(81., 0.),
-                        vec2(162., 38.),
-                    );
-                    let reveal = Rect::from_center_size(
-                        external.left_center() - vec2(96., 0.),
-                        vec2(174., 38.),
-                    );
-                    if Action::new("Показать в папке", "folder")
-                        .draw(ui, reveal, c, "show-clip")
-                        .clicked()
-                    {
-                        commands.push(UiCommand::ShowInFolder(player.clip.path.clone()));
-                    }
-                    if Action::new("Внешний плеер", "play")
-                        .draw(ui, external, c, "play-clip")
-                        .clicked()
-                    {
-                        commands.push(UiCommand::PlayExternal(player.clip.path.clone()));
+                    let mut toggle = video(ui, playback, image_height, c);
+                    if let Some(p) = playback.filter(|p| p.error.is_none()) {
+                        if !player.trim_open && !egui::Popup::is_any_open(ctx) {
+                            toggle |= ctx.input_mut(|input| {
+                                input.consume_key(egui::Modifiers::NONE, egui::Key::Space)
+                            });
+                        }
+                        toggle |= transport(ui, &mut player, p, c, commands);
+                        if toggle {
+                            toggle_playback(p, commands);
+                        }
+                        marks(ui, &mut player, c, commands);
+                        if state.status.active
+                            && state.live.as_ref().is_some_and(|s| s.audio == "system")
+                            && !p.muted
+                            && p.volume > 0.
+                            && p.tracks > 0
+                        {
+                            let hint = Rect::from_min_size(
+                                ui.next_widget_position() + vec2(200., 5.),
+                                vec2(ui.available_width() - 200., 34.),
+                            );
+                            clipped(
+                                ui,
+                                hint,
+                                "Звук плеера может попасть в запись Windows",
+                                12.,
+                                false,
+                                Color32::from_rgb(255, 199, 134),
+                            );
+                        }
+                        let was_open = player.trim_open;
+                        close |= trim(ui, &mut player, c, commands);
+                        if player.trim_open && !was_open && !p.paused && !p.ended {
+                            commands.push(UiCommand::Player(PlayerCommand::Pause(true)));
+                        }
+                    } else if playback.is_some() {
+                        ui.add_space(12.);
+                        let (r, _) = ui.allocate_exact_size(vec2(202., 38.), Sense::hover());
+                        if Action::new("Внешний плеер", "external")
+                            .kind(Kind::Tinted)
+                            .draw(ui, r, c, "external-fallback")
+                            .clicked()
+                        {
+                            commands.push(UiCommand::PlayExternal(player.clip.path.clone()));
+                            close = true;
+                        }
+                    } else {
+                        // Match the final footprint while the first snapshot is in flight.
+                        ui.add_space(controls - 76.);
                     }
                 });
         });
-    if !close && !modal.should_close() {
+    if close || modal.should_close() {
+        commands.push(UiCommand::Player(PlayerCommand::Close));
+    } else {
         ui_state.player_dialog = Some(player);
     }
 }
@@ -624,24 +878,243 @@ mod tests {
     }
 
     #[test]
-    fn player_starts_before_the_mark_and_discards_stale_previews() {
+    fn player_starts_before_the_mark_and_discards_stale_snapshots() {
         let mut state = VoidUi::new();
-        let mut commands = Vec::new();
         let clip = sample();
-        open_clip(&mut state, &clip, &mut commands);
+        let commands = state.open_player(&clip);
         assert!(
-            matches!(commands.as_slice(),[UiCommand::RequestPreview{at_secs,..}] if *at_secs==2.)
+            matches!(commands.as_slice(),[UiCommand::Player(PlayerCommand::Open{at_secs,..})] if (*at_secs-2.).abs()<f64::EPSILON)
         );
+        let ctx = Context::default();
+        let snapshot = UiState {
+            playback: Some(Playback { path: "stale.mp4".into(), ..snapshot() }),
+            ..UiState::default()
+        };
+        ctx.run_ui(Default::default(), |_| {
+            render_player(&mut state, &ctx, &snapshot, &mut Vec::new())
+        })
+        .drop_without_applying_deltas();
         let mut player = state.player_dialog.unwrap();
-        let frame =
-            PreviewFrame { path: clip.path, at_secs: 2., width: 1, height: 1, rgba: vec![0; 4] };
-        assert!(player.accepts(&frame));
+        assert!((player.position - 2.).abs() < f64::EPSILON);
         player.position = 8.;
-        assert!(!player.accepts(&frame));
-        assert!(player.preview_time() < 8.);
+        assert!(player.seek_time() < 8.);
         assert!(player.valid_range());
         player.trim_start = player.trim_end;
         assert!(!player.valid_range());
+    }
+
+    fn snapshot() -> Playback {
+        Playback {
+            path: sample().path,
+            texture: Some(egui::TextureId::User(50)),
+            size: [1920, 1080],
+            position: 6.,
+            duration: 8.,
+            paused: false,
+            ended: false,
+            volume: 0.75,
+            muted: false,
+            tracks: 3,
+            track: 0,
+            error: None,
+        }
+    }
+
+    #[test]
+    fn finished_clip_restarts_and_does_not_resume_by_itself() {
+        let p = Playback { ended: true, ..snapshot() };
+        let mut commands = Vec::new();
+        toggle_playback(&p, &mut commands);
+        assert!(
+            matches!(commands.as_slice(),[UiCommand::Player(PlayerCommand::Seek(t)),UiCommand::Player(PlayerCommand::Pause(false))]if t.abs()<f64::EPSILON)
+        );
+    }
+
+    #[test]
+    fn space_and_escape_control_only_the_player_in_both_viewports() {
+        for overlay in [false, true] {
+            let mut app = VoidUi::new();
+            let state = UiState { overlay, playback: Some(snapshot()), ..UiState::default() };
+            let ctx = Context::default();
+            let _ = app.open_player(&sample());
+            let mut key = |key: Option<egui::Key>| {
+                let input = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(pos2(0., 0.), vec2(960., 690.))),
+                    events: key
+                        .into_iter()
+                        .map(|key| egui::Event::Key {
+                            key,
+                            physical_key: None,
+                            pressed: true,
+                            repeat: false,
+                            modifiers: egui::Modifiers::NONE,
+                        })
+                        .collect(),
+                    ..Default::default()
+                };
+                let mut commands = Vec::new();
+                ctx.run_ui(input, |ui| commands.extend(app.render(ui, &state)))
+                    .drop_without_applying_deltas();
+                commands
+            };
+            for _ in 0..3 {
+                assert!(key(None).is_empty());
+            }
+            let pause = key(Some(egui::Key::Space));
+            assert!(
+                matches!(pause.as_slice(), [UiCommand::Player(PlayerCommand::Pause(true))]),
+                "{pause:?}"
+            );
+            let seek = key(Some(egui::Key::ArrowLeft));
+            assert!(
+                matches!(seek.as_slice(),[UiCommand::Player(PlayerCommand::Seek(t))]if (*t-1.).abs()<f64::EPSILON),
+                "{seek:?}"
+            );
+            let close = key(Some(egui::Key::Escape));
+            assert!(
+                matches!(close.as_slice(), [UiCommand::Player(PlayerCommand::Close)]),
+                "{close:?}"
+            );
+            assert!(app.player_dialog.is_none());
+        }
+    }
+
+    #[test]
+    fn modal_fits_video_and_transport_without_scrolling() {
+        use egui::{Event, Modifiers, PointerButton, RawInput};
+        for (size, overlay) in
+            [(vec2(800., 520.), false), (vec2(960., 690.), false), (vec2(1920., 1080.), true)]
+        {
+            for with_marks in [false, true] {
+                let mut clip = sample();
+                if !with_marks {
+                    clip.marks.clear();
+                }
+                let ctx = Context::default();
+                let mut app = VoidUi::new();
+                app.tab = Tab::Gallery;
+                let _ = app.open_player(&clip);
+                let state = UiState {
+                    clips: vec![clip],
+                    playback: Some(snapshot()),
+                    overlay,
+                    ..UiState::default()
+                };
+                let screen = Rect::from_min_size(pos2(0., 0.), size);
+                let mut mask = Vec::new();
+                let mut draw = |events| {
+                    let mut commands = Vec::new();
+                    ctx.run_ui(
+                        RawInput { screen_rect: Some(screen), events, ..Default::default() },
+                        |ui| {
+                            commands.extend(app.render(ui, &state));
+                            if overlay {
+                                mask = app.overlay_regions(&ctx);
+                            }
+                        },
+                    )
+                    .drop_without_applying_deltas();
+                    commands
+                };
+                for _ in 0..5 {
+                    assert!(draw(vec![]).is_empty());
+                }
+                let bounds =
+                    ctx.memory(|m| m.area_rect(Id::unique("gallery-player"))).expect("player area");
+                assert!(screen.contains_rect(bounds), "{size:?} {bounds:?}");
+                // Click the play button below the complete 16:9 video in the actual modal.
+                let media_height = (size.y - 70. - if with_marks { 247. } else { 207. }).min(540.);
+                let pos = bounds.left_top() + vec2(50., 67. + media_height + 61.);
+                let below = if with_marks { 123. } else { 83. };
+                assert!(pos.y + below <= bounds.bottom(), "{size:?} {bounds:?} {pos:?}");
+                let click = |pressed| Event::PointerButton {
+                    pos,
+                    pressed,
+                    button: PointerButton::Primary,
+                    modifiers: Modifiers::NONE,
+                };
+                draw(vec![Event::PointerMoved(pos)]);
+                draw(vec![click(true)]);
+                let commands = draw(vec![click(false)]);
+                assert!(
+                    matches!(commands.as_slice(), [UiCommand::Player(PlayerCommand::Pause(true))]),
+                    "{size:?} {bounds:?} {pos:?} {commands:?}"
+                );
+                if overlay {
+                    assert!(
+                        mask.iter().any(|&[l, t, r, b, _]| Rect::from_min_max(
+                            pos2(l as f32, t as f32),
+                            pos2(r as f32, b as f32)
+                        )
+                        .contains(pos)),
+                        "{mask:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn transport_hitboxes_pause_seek_mute_and_change_volume() {
+        use egui::{Event, Modifiers, PointerButton, RawInput};
+        let ctx = Context::default();
+        let mut player = ClipPlayer::open(&sample());
+        let status = snapshot();
+        let mut click = |x, y| {
+            let mut commands = Vec::new();
+            let pos = pos2(x, y);
+            let button = |pressed| Event::PointerButton {
+                pos,
+                pressed,
+                button: PointerButton::Primary,
+                modifiers: Modifiers::NONE,
+            };
+            for events in
+                [vec![], vec![Event::PointerMoved(pos)], vec![button(true)], vec![button(false)]]
+            {
+                ctx.run_ui(
+                    RawInput {
+                        screen_rect: Some(Rect::from_min_size(pos2(0., 0.), vec2(620., 350.))),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        ui.spacing_mut().item_spacing.y = 0.;
+                        if transport(
+                            ui,
+                            &mut player,
+                            &status,
+                            colors("glass", "violet"),
+                            &mut commands,
+                        ) {
+                            toggle_playback(&status, &mut commands);
+                        }
+                    },
+                )
+                .drop_without_applying_deltas();
+            }
+            commands
+        };
+        let play = click(31., 61.);
+        assert!(
+            matches!(play.as_slice(), [UiCommand::Player(PlayerCommand::Pause(true))]),
+            "{play:?}"
+        );
+        let mute = click(491., 61.);
+        assert!(
+            matches!(mute.as_slice(), [UiCommand::Player(PlayerCommand::Mute(true))]),
+            "{mute:?}"
+        );
+        let level = click(559., 61.);
+        assert!(
+            matches!(level.as_slice(),[UiCommand::Player(PlayerCommand::Volume(v))]if (*v-0.5).abs()<0.02),
+            "{level:?}"
+        );
+        let seek = click(310., 27.);
+        assert!(
+            matches!(seek.as_slice(),[UiCommand::Player(PlayerCommand::Seek(t))]if (*t-4.).abs()<0.02),
+            "{seek:?}"
+        );
     }
 
     #[test]
@@ -649,7 +1122,12 @@ mod tests {
         let ctx = Context::default();
         let mut ui_state = VoidUi::new();
         ui_state.tab = Tab::Gallery;
-        let state = UiState { clips: vec![sample()], partials_count: 1, ..UiState::default() };
+        let state = UiState {
+            clips: vec![sample()],
+            playback: Some(snapshot()),
+            partials_count: 1,
+            ..UiState::default()
+        };
         let mut commands = Vec::new();
         let input = || egui::RawInput {
             screen_rect: Some(Rect::from_min_size(pos2(0., 0.), vec2(800., 520.))),
@@ -667,11 +1145,11 @@ mod tests {
         open_clip(&mut ui_state, &sample(), &mut commands);
         ui_state.player_dialog.as_mut().unwrap().trim_open = true;
         for _ in 0..3 {
-            ctx.run_ui(input(), |_| render_player(&mut ui_state, &ctx, &mut commands))
+            ctx.run_ui(input(), |_| render_player(&mut ui_state, &ctx, &state, &mut commands))
                 .drop_without_applying_deltas();
         }
         assert!(ui_state.player_dialog.as_ref().unwrap().trim_open);
-        assert!(matches!(commands.as_slice(), [UiCommand::RequestPreview { .. }]));
+        assert!(matches!(commands.as_slice(), [UiCommand::Player(PlayerCommand::Open { .. })]));
     }
 
     #[test]
@@ -711,7 +1189,10 @@ mod tests {
                 }
                 if gallery {
                     assert!(
-                        matches!(commands.as_slice(), [UiCommand::RequestPreview { .. }]),
+                        matches!(
+                            commands.as_slice(),
+                            [UiCommand::Player(PlayerCommand::Open { .. })]
+                        ),
                         "{commands:?}"
                     );
                     assert!(ui_state.player_dialog.is_some());
