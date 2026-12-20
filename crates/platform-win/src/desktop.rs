@@ -103,7 +103,7 @@ mod imp {
     use crate::error::PlatformError;
 
     const HOST_CLASS: PCWSTR = w!("VoidReplayHostV1");
-    const HOST_TITLE: PCWSTR = w!("VoidReplay.Instance.0.1.15");
+    const HOST_TITLE: PCWSTR = w!("VoidReplay.Instance.0.1.16");
     const TRAY_CALLBACK_MSG: u32 = WM_APP + 10;
     const ACTIVATE_EXISTING_MSG: u32 = WM_APP + 11;
     const WAKE_MSG: u32 = WM_APP + 12;
@@ -466,18 +466,21 @@ mod imp {
                 }
                 return Some(LRESULT(0));
             }
-            if hwnd == st.host && !st.diagnostic && msg == WM_HOTKEY {
-                if let Some(idx) = wp.0.checked_sub(HOTKEY_BASE_ID as usize).filter(|&i| i < 5) {
-                    // Ignore a queued message for an old assignment after the ID is reused.
-                    let packed = (lp.0 as u32).rotate_left(16) & !(MOD_NOREPEAT.0 << 16);
-                    if st.registered.get(idx).is_some_and(|&key| key != 0 && key == packed)
-                        && key_enabled(st, idx, game_active(st))
-                        && st.actions.len() < 32
-                    {
-                        push_action(st, i32::try_from(idx).unwrap_or(0));
-                    }
-                    return Some(LRESULT(0));
+            if hwnd == st.host
+                && !st.diagnostic
+                && msg == WM_HOTKEY
+                && let Some(idx) = wp.0.checked_sub(HOTKEY_BASE_ID as usize).filter(|&i| i < 5)
+                && let Ok(payload) = u32::try_from(lp.0)
+            {
+                // Ignore a queued message for an old assignment after the ID is reused.
+                let packed = payload.rotate_left(16) & !(MOD_NOREPEAT.0 << 16);
+                if st.registered.get(idx).is_some_and(|&key| key != 0 && key == packed)
+                    && key_enabled(st, idx, game_active(st))
+                    && st.actions.len() < 32
+                {
+                    push_action(st, i32::try_from(idx).unwrap_or(0));
                 }
+                return Some(LRESULT(0));
             }
             if hwnd == st.host && msg == ACTIVATE_EXISTING_MSG {
                 push_action(st, if wp.0 == 1 { 16 } else { 6 });
@@ -503,7 +506,9 @@ mod imp {
             if st.toast == Some(hwnd) {
                 match msg {
                     WM_NCHITTEST => return Some(LRESULT(HTTRANSPARENT as isize)),
-                    WM_MOUSEACTIVATE => return Some(LRESULT(MA_NOACTIVATE as isize)),
+                    WM_MOUSEACTIVATE => {
+                        return Some(LRESULT(isize::try_from(MA_NOACTIVATE).unwrap_or_default()));
+                    }
                     WM_ERASEBKGND => return Some(LRESULT(1)),
                     _ => {}
                 }
@@ -538,7 +543,12 @@ mod imp {
         fn dispatch(msg: u32, wp: usize, lp: u32) {
             // SAFETY: synthetic value-only messages to our own procedure.
             unsafe {
-                wnd_proc(HWND::default(), msg, WPARAM(wp), LPARAM(lp as isize));
+                wnd_proc(
+                    HWND::default(),
+                    msg,
+                    WPARAM(wp),
+                    LPARAM(isize::try_from(lp).unwrap_or_default()),
+                );
             }
         }
 
@@ -739,6 +749,14 @@ mod imp {
         }
 
         #[test]
+        fn affinity_errors_preserve_the_hresult_facility() {
+            assert_eq!(affinity_error(0), ERROR_GEN_FAILURE.0);
+            assert_eq!(affinity_error(0x8007_0005_u32.cast_signed()), ERROR_ACCESS_DENIED.0);
+            assert_eq!(affinity_error(0x8026_3001_u32.cast_signed()), 0x8026_3001);
+            assert_eq!(affinity_error(0x8000_4005_u32.cast_signed()), 0x8000_4005);
+        }
+
+        #[test]
         fn matching_executable_names_only() {
             assert!(is_void_executable("VoidReplay.exe"));
             assert!(is_void_executable("VOID-REPLAY.EXE"));
@@ -779,7 +797,7 @@ mod imp {
             let main = HiddenWindow::new(w!("VOID · Отдельная панель"))?;
             let desktop = DesktopGuard::frontend(main.handle(), wake)?;
             assert!(!desktop.ensure_tray());
-            assert!(capture_windows().is_empty());
+            assert_eq!(capture_windows(), [] as [WindowHandle; 0]);
             set_tray_mode(1);
             assert!(!show_notice("Тест"));
             assert!(DESKTOP.with(|cell| cell.borrow().as_ref().is_some_and(|st| {
@@ -847,7 +865,7 @@ mod imp {
                     diagnostic: false,
                     frontend: false,
                     wake_ui: Some(wake),
-                })
+                });
             });
         }
 
@@ -893,7 +911,7 @@ mod imp {
                 dispatch(TRAY_CALLBACK_MSG, 1, WM_RBUTTONUP);
                 dispatch(WAKE_MSG, 0, 0);
                 assert_eq!(ENTERED.get(), n + 1);
-                let log = EVENTS.with(|events| events.take());
+                let log = EVENTS.with(RefCell::take);
                 assert_eq!(log, [(true, Some(6)), (true, Some(4)), (true, expected)]);
                 assert!(poll_action().is_none());
             }
@@ -1797,7 +1815,9 @@ mod imp {
         } else {
             // SAFETY: this is our UI thread's overlay viewport.
             let ex = unsafe { GetWindowLongPtrW(next, GWL_EXSTYLE) };
-            let style = (ex | WS_EX_TOOLWINDOW.0 as isize) & !(WS_EX_APPWINDOW.0 as isize);
+            let tool = isize::try_from(WS_EX_TOOLWINDOW.0).unwrap_or_default();
+            let app = isize::try_from(WS_EX_APPWINDOW.0).unwrap_or_default();
+            let style = (ex | tool) & !app;
             if style != ex {
                 // SAFETY: remove the overlay's taskbar entry, without changing visibility.
                 let _ = unsafe { SetWindowLongPtrW(next, GWL_EXSTYLE, style) };
@@ -1981,6 +2001,9 @@ mod imp {
         rects: &[[i32; 5]],
         panes: &[[i32; 5]],
     ) -> bool {
+        use windows::Win32::Graphics::Dwm::{
+            DWM_BB_BLURREGION, DWM_BB_ENABLE, DWM_BLURBEHIND, DwmEnableBlurBehindWindow,
+        };
         if find_overlay_hidden() != Some(handle) {
             return false;
         }
@@ -1988,9 +2011,6 @@ mod imp {
         let Some(mut region) = client_offset(hwnd).and_then(|offset| widget_region(rects, offset))
         else {
             return false;
-        };
-        use windows::Win32::Graphics::Dwm::{
-            DWM_BB_BLURREGION, DWM_BB_ENABLE, DWM_BLURBEHIND, DwmEnableBlurBehindWindow,
         };
         let blur = DWM_BLURBEHIND {
             dwFlags: DWM_BB_ENABLE | DWM_BB_BLURREGION,
@@ -2004,6 +2024,13 @@ mod imp {
         // SAFETY: own UI-thread viewport, no RefCell borrow held across this
         // reentrant call. Windows takes ownership only if it succeeds.
         if unsafe { SetWindowRgn(hwnd, Some(*region), redraw) } == 0 {
+            // USER32 kept the old shape. Restore the corresponding DWM mask
+            // too, while the UI schedules a bounded retry for the new geometry.
+            // SAFETY: the failed transfer left this HRGN owned and writable.
+            if unsafe { GetWindowRgn(hwnd, *region) } != RGN_ERROR {
+                // SAFETY: blur still references our live, now restored HRGN.
+                let _ = unsafe { DwmEnableBlurBehindWindow(hwnd, &raw const blur) };
+            }
             return false;
         }
         *region = HRGN::default();
@@ -2123,28 +2150,44 @@ mod imp {
         apply_affinity(hwnd, share)
     }
 
+    // Unwrap only HRESULT_FROM_WIN32 errors. DWM and other facilities have
+    // their own codes; dropping the high word would misidentify failures.
+    const fn affinity_error(code: i32) -> u32 {
+        let bits = code.cast_unsigned();
+        match bits {
+            0 => ERROR_GEN_FAILURE.0,
+            0x8007_0001..=0x8007_ffff => bits & 0xffff,
+            _ => bits,
+        }
+    }
+
     fn apply_affinity(hwnd: HWND, share: bool) -> u32 {
         let desired = if share { WDA_NONE } else { WDA_EXCLUDEFROMCAPTURE };
-        // SAFETY: synchronizes the compositor before publishing a visible overlay.
-        if share && visible(hwnd) && unsafe { DwmFlush() }.is_err() {
-            return ERROR_GEN_FAILURE.0;
+        if share
+            && visible(hwnd)
+            // SAFETY: DwmFlush has no parameters and waits for this thread's compositor updates.
+            && let Err(e) = unsafe { DwmFlush() }
+        {
+            return affinity_error(e.code().0);
         }
         // SAFETY: checked top-level window owned by this process and UI thread.
         if let Err(e) = unsafe { SetWindowDisplayAffinity(hwnd, desired) } {
-            let code = e.code().0.unsigned_abs();
-            let win32 = u32::from(e.code().0 as u16);
-            return if code == 0 || win32 == 0 { ERROR_GEN_FAILURE.0 } else { win32 };
+            return affinity_error(e.code().0);
         }
         let mut actual = 0;
         // SAFETY: reads back the state where the compositor supports this query.
-        if unsafe { GetWindowDisplayAffinity(hwnd, &raw mut actual) }.is_err()
-            || actual != desired.0
-        {
+        if let Err(e) = unsafe { GetWindowDisplayAffinity(hwnd, &raw mut actual) } {
+            return affinity_error(e.code().0);
+        }
+        if actual != desired.0 {
             return ERROR_INVALID_DATA.0;
         }
-        // SAFETY: drain any outstanding work after removing a visible overlay.
-        if !share && visible(hwnd) && unsafe { DwmFlush() }.is_err() {
-            return ERROR_GEN_FAILURE.0;
+        if !share
+            && visible(hwnd)
+            // SAFETY: DwmFlush has no parameters and completes queued compositor updates.
+            && let Err(e) = unsafe { DwmFlush() }
+        {
+            return affinity_error(e.code().0);
         }
         0
     }
@@ -2203,9 +2246,13 @@ mod imp {
         })
     }
 
-    pub fn share_glass(share: bool) {
-        glass::share(share);
+    /// False means the requested policy could not be confirmed on every pane.
+    /// Remaining windows are protected and missing panes are retried on sync.
+    #[must_use]
+    pub fn share_glass(share: bool) -> bool {
+        glass::share(share)
     }
+    #[must_use]
     pub fn test_glass() -> (usize, bool) {
         glass::status()
     }
@@ -2346,7 +2393,7 @@ mod imp {
                     Some(host),
                     TRAY_CALLBACK_MSG,
                     WPARAM(1),
-                    LPARAM(WM_LBUTTONUP as isize),
+                    LPARAM(isize::try_from(WM_LBUTTONUP).unwrap_or_default()),
                 )
             };
         }
@@ -2685,12 +2732,15 @@ mod imp {
             return false;
         }
         let before = gdi_count();
-        let styles = (WS_EX_TOPMOST
-            | WS_EX_LAYERED
-            | WS_EX_NOACTIVATE
-            | WS_EX_TRANSPARENT
-            | WS_EX_TOOLWINDOW)
-            .0 as isize;
+        let styles = isize::try_from(
+            (WS_EX_TOPMOST
+                | WS_EX_LAYERED
+                | WS_EX_NOACTIVATE
+                | WS_EX_TRANSPARENT
+                | WS_EX_TOOLWINDOW)
+                .0,
+        )
+        .unwrap_or_default();
         for sample in
             ["Сохраняю клип…", "Клип сохранён · 30,0 с", "Уведомления включены", "Запись включена"]
                 .into_iter()
@@ -2779,7 +2829,7 @@ mod imp {
         out
     }
 
-    fn is_void_executable(exe: &str) -> bool {
+    const fn is_void_executable(exe: &str) -> bool {
         exe.eq_ignore_ascii_case("VoidReplay.exe") || exe.eq_ignore_ascii_case("void-replay.exe")
     }
 
@@ -2994,7 +3044,10 @@ mod imp {
         None
     }
     pub const fn set_root(_handle: WindowHandle) {}
-    pub const fn share_glass(_share: bool) {}
+    #[must_use]
+    pub const fn share_glass(_share: bool) -> bool {
+        true
+    }
     pub const fn protect_new_glass(_protect: bool) {}
     pub const fn capture_windows() -> Vec<WindowHandle> {
         Vec::new()
@@ -3130,6 +3183,7 @@ pub fn set_tray_mode(mode: i32) {
     imp::set_tray_mode(mode);
 }
 
+#[must_use]
 #[allow(clippy::missing_const_for_fn)]
 pub fn show_notice(text: &str) -> bool {
     imp::show_notice(text)

@@ -204,35 +204,52 @@ impl<'a> Action<'a> {
         resp
     }
 }
-pub(crate) fn meter(ui: &Ui, r: Rect, ratio: f32, n: usize, active: C, empty: C) {
-    let width = r.width() / n as f32;
+pub(crate) fn meter(ui: &Ui, r: Rect, ratio: f32, n: u16, active: C, empty: C) {
+    let width = r.width() / f32::from(n);
     for i in 0..n {
-        let fill = if (i as f32) < ratio * n as f32 { active } else { empty };
+        let fill = if (f32::from(i)) < ratio * f32::from(n) { active } else { empty };
         let rr = Rect::from_min_size(
-            r.min + vec2(i as f32 * width, 0.),
+            r.min + vec2(f32::from(i) * width, 0.),
             vec2((width - 2.).max(1.), r.height()),
         );
         ui.painter().rect_filled(rr, 0, fill);
     }
 }
-pub(crate) fn glass(ui: &Ui, r: Rect, from: C, to: C, radius: u8) {
+pub(crate) fn glass(ui: &Ui, bounds: Rect, from: C, to: C, radius: u8) {
     let mut mesh = egui::Mesh::default();
-    let rad = f32::from(radius).min(r.height() / 2.).min(r.width() / 2.);
+    let rad = f32::from(radius).min(bounds.height() / 2.).min(bounds.width() / 2.);
     let rad2 = vec2(rad, rad);
-    let q = r.shrink2(rad2);
-    mesh.colored_vertex(r.center(), mix(from, to, 0.5));
-    for (i, corner) in
-        [q.right_bottom(), q.left_bottom(), q.left_top(), q.right_top()].iter().enumerate()
-    {
-        for j in 0..=12 {
-            let a = (i as f32 + j as f32 / 12.) * std::f32::consts::FRAC_PI_2;
-            let p = *corner + vec2(a.cos(), a.sin()) * rad;
-            let t = (p.x - r.left()) / r.width() * 0.66 + (p.y - r.top()) / r.height() * 0.34;
-            mesh.colored_vertex(p, mix(from, to, t));
+    let inner = bounds.shrink2(rad2);
+    mesh.colored_vertex(bounds.center(), mix(from, to, 0.5));
+    for (i, corner) in (0_u8..).zip([
+        inner.right_bottom(),
+        inner.left_bottom(),
+        inner.left_top(),
+        inner.right_top(),
+    ]) {
+        for j in 0_u8..=12 {
+            let angle = (f32::from(i) + f32::from(j) / 12.) * std::f32::consts::FRAC_PI_2;
+            let point = corner + vec2(angle.cos(), angle.sin()) * rad;
+            let weight = ((point.x - bounds.left()) / bounds.width())
+                .mul_add(0.66, (point.y - bounds.top()) / bounds.height() * 0.34);
+            mesh.colored_vertex(point, mix(from, to, weight));
         }
     }
     for k in 1..=52 {
         mesh.add_triangle(0, k, if k == 52 { 1 } else { k + 1 });
     }
     ui.painter().add(Shape::mesh(mesh));
+}
+
+/// Project a bounded playback fraction onto the logical pixel grid.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "egui positions use f32, the input is clamped to the unit interval"
+)]
+pub(crate) const fn fraction(value: f64) -> f32 {
+    value.clamp(0., 1.) as f32
+}
+
+pub(crate) fn replay_seconds(seconds: i64) -> f64 {
+    f64::from(u32::try_from(seconds.max(1)).unwrap_or(u32::MAX))
 }

@@ -19,7 +19,9 @@
     clippy::multiple_unsafe_ops_per_block,
     clippy::cast_possible_truncation,
     clippy::cast_possible_wrap,
-    clippy::cast_sign_loss
+    clippy::cast_sign_loss,
+    // bindgen emits indexed field-offset checks for the C layout.
+    clippy::indexing_slicing
 )]
 mod inner {
     include!(concat!(env!("OUT_DIR"), "/ffmpeg_bindings.rs"));
@@ -42,14 +44,14 @@ mod inner {
     pub const VR_AVERROR_EAGAIN: c_int = -11;
     pub const VR_AVERROR_EINVAL: c_int = -22;
     pub const VR_AVERROR_EOF: c_int = -541_478_725;
-    pub const AV_ERROR_MAX_STRING_SIZE: usize = 64;
-    pub const AV_INPUT_BUFFER_PADDING_SIZE: usize = 64;
+    pub const AV_ERROR_MAX_STRING_SIZE: c_int = 64;
+    pub const AV_INPUT_BUFFER_PADDING_SIZE: c_int = 64;
     pub const AVIO_FLAG_WRITE: c_int = 2;
     pub const AV_DISPOSITION_DEFAULT: c_int = 1;
     pub const AV_PKT_FLAG_KEY: c_int = 1;
     pub const AV_CODEC_FLAG_GLOBAL_HEADER: c_int = 1 << 22;
-    pub const AV_CODEC_FLAG_CLOSED_GOP: c_int = 1 << 31;
-    pub const AV_CODEC_HW_CONFIG_METHOD_HW_FRAMES_CTX: c_int = 1;
+    pub const AV_CODEC_FLAG_CLOSED_GOP: i64 = 1 << 31;
+    pub const AV_CODEC_HW_CONFIG_METHOD_HW_FRAMES_CTX: c_int = 2;
     pub const AV_PROFILE_AAC_LOW: c_int = 1;
     pub const AVMEDIA_TYPE_VIDEO: c_int = 0;
     pub const AVMEDIA_TYPE_AUDIO: c_int = 1;

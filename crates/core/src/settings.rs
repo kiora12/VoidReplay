@@ -265,7 +265,7 @@ mod tests {
         let (cfg, changed) = Settings::from_profile(combined).unwrap();
         assert!(changed && !cfg.notifications && !cfg.share_overlay);
         assert!(Settings::from_profile(br#"{"keys":["F8"]}"#).is_err());
-        assert!(Settings::from_profile(br#"[]"#).is_err());
+        assert!(Settings::from_profile(br"[]").is_err());
     }
 
     #[test]

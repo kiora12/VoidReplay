@@ -173,7 +173,7 @@ pub fn migrate_metadata(root: &Path, log: impl Fn(&str)) -> Result<usize, Storag
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{gallery, metadata, remux};
+    use crate::{gallery, metadata, remux_in_library};
     use serde_json::json;
 
     fn scratch() -> Result<PathBuf, StorageError> {
@@ -262,7 +262,7 @@ mod tests {
         assert_eq!(item.game, "Игра");
         assert_eq!(item.date, "2026-03-05T16:07:08+03:00");
         assert_eq!(item.marks, vec![0.05, 2.4, 6.7]);
-        remux(&movie, Some((1.45, 3.8)))?;
+        remux_in_library(&root, &movie, Some((1.45, 3.8)))?;
         let copy = gallery(&root).0.into_iter().find(|c| c.path != movie).unwrap();
         assert_eq!(copy.game, "Игра");
         assert_eq!(copy.marks.len(), 1);

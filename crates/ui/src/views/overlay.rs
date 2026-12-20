@@ -95,7 +95,7 @@ impl Default for OverlayLayout {
     }
 }
 impl OverlayLayout {
-    fn get(&self, i: usize) -> &Widget {
+    const fn get(&self, i: usize) -> &Widget {
         match i {
             1 => &self.capture,
             2 => &self.audio,
@@ -104,7 +104,7 @@ impl OverlayLayout {
             _ => &self.toolbar,
         }
     }
-    fn edit(&mut self, i: usize) -> &mut Widget {
+    const fn edit(&mut self, i: usize) -> &mut Widget {
         match i {
             1 => &mut self.capture,
             2 => &mut self.audio,
@@ -187,16 +187,15 @@ fn toolbar(ui: &Ui, app: &mut VoidUi, r: Rect, c: Colors, out: &mut Vec<UiComman
     for x in [116., 309., 387.] {
         ui.painter().vline(r.left() + x, r.y_range().shrink(16.), Stroke::new(1., c.line));
     }
-    for i in 1..=4 {
-        let b = Rect::from_center_size(
-            r.left_center() + vec2(149. + (i - 1) as f32 * 44., 0.),
-            vec2(38., 38.),
-        );
+    for ((i, (glyph, name)), x) in
+        GLYPHS.into_iter().zip(NAMES).enumerate().skip(1).zip([149., 193., 237., 281.])
+    {
+        let b = Rect::from_center_size(r.left_center() + vec2(x, 0.), vec2(38., 38.));
         let show = !app.overlay_layout.get(i).hidden;
-        if Action::new("", GLYPHS[i])
+        if Action::new("", glyph)
             .kind(if show { Kind::Tinted } else { Kind::Ghost })
             .draw(ui, b, c, ("widget", i))
-            .on_hover_text(NAMES[i])
+            .on_hover_text(name)
             .clicked()
         {
             app.overlay_layout.edit(i).hidden = show;
@@ -218,18 +217,16 @@ fn toolbar(ui: &Ui, app: &mut VoidUi, r: Rect, c: Colors, out: &mut Vec<UiComman
         true,
         c.fg,
     );
-    for (i, (g, title)) in [
+    for ((i, (g, title)), x) in [
         ("palette", "Оформление всех виджетов"),
         ("settings", "Настройки, горячие клавиши и галерея"),
         ("close", "Закрыть оверлей · Esc"),
     ]
     .iter()
     .enumerate()
+    .zip([419., 463., 507.])
     {
-        let b = Rect::from_center_size(
-            r.left_center() + vec2(419. + i as f32 * 44., 0.),
-            vec2(38., 38.),
-        );
+        let b = Rect::from_center_size(r.left_center() + vec2(x, 0.), vec2(38., 38.));
         if Action::new("", g)
             .kind(Kind::Ghost)
             .draw(ui, b, c, ("tool", i))
@@ -258,9 +255,7 @@ fn nav(
     ui: &Ui,
     r: Rect,
     c: Colors,
-    title: &str,
-    g: &str,
-    tab: Tab,
+    (title, g, tab): (&str, &str, Tab),
     app: &mut VoidUi,
     out: &mut Vec<UiCommand>,
 ) {
@@ -380,136 +375,206 @@ fn recent_clips(
         });
 }
 
-fn content(
-    ui: &mut Ui,
-    r: Rect,
-    c: Colors,
-    i: usize,
+fn audio_rows(ui: &Ui, bounds: Rect, palette: Colors, state: &UiState) {
+    let st = &state.status;
+    let settings = state.live.as_ref().unwrap_or(&state.settings);
+    let at = |x, y| bounds.min + vec2(x, y);
+    for ((((glyph, name, on), y), peak), volume) in [
+        (
+            "wave",
+            if settings.audio == "system" { "Звук Windows" } else { "Звук игры" },
+            settings.audio != "off",
+        ),
+        ("mic", "Микрофон", settings.audio != "off" && !settings.mic.is_empty()),
+        ("chat", "Чат", settings.audio == "game" && settings.chat != 0),
+    ]
+    .iter()
+    .zip([78., 115., 152.])
+    .zip(st.peaks)
+    .zip(settings.volumes)
+    {
+        icon(ui.painter(), at(27., y), glyph, 18., if *on { palette.accent } else { palette.sub });
+        label(
+            ui,
+            at(44., y),
+            Align2::LEFT_CENTER,
+            name,
+            13.,
+            true,
+            if *on { palette.fg } else { palette.sub },
+        );
+        let level = f32::from(u8::try_from(peak.clamp(0, 100)).unwrap_or_default()) / 100.;
+        design::meter(
+            ui,
+            Rect::from_min_size(at(151., y - 3.), vec2(149., 6.)),
+            if *on { level } else { 0. },
+            26,
+            if level > 0.9 { RED } else { LIVE },
+            palette.line,
+        );
+        label(
+            ui,
+            at(354., y),
+            Align2::RIGHT_CENTER,
+            &if *on { format!("{volume}%") } else { "Выкл.".to_owned() },
+            12.,
+            true,
+            palette.sub,
+        );
+    }
+}
+
+fn quality_rows(ui: &Ui, bounds: Rect, palette: Colors, state: &UiState) {
+    let st = &state.status;
+    let settings = state.live.as_ref().unwrap_or(&state.settings);
+    let at = |x, y| bounds.min + vec2(x, y);
+    for (j, ((title, value), x)) in [
+        ("Профиль", format!("{}p{}", settings.height, settings.fps)),
+        ("Мбит/с", settings.mbps.to_string()),
+        ("NVENC", if settings.fast_nvenc { "P2" } else { "P4" }.into()),
+    ]
+    .iter()
+    .zip([18., 162., 266.])
+    .enumerate()
+    {
+        if j > 0 {
+            ui.painter().vline(
+                at(x - 14., 0.).x,
+                at(0., 66.).y..=at(0., 111.).y,
+                Stroke::new(1., palette.line),
+            );
+        }
+        label(ui, at(x, 75.), Align2::LEFT_CENTER, title, 12., false, palette.sub);
+        label(
+            ui,
+            at(x, 98.),
+            Align2::LEFT_CENTER,
+            value,
+            18.,
+            true,
+            if j == 0 { palette.accent } else { palette.fg },
+        );
+    }
+    ui.painter().hline(
+        bounds.x_range().shrink(18.),
+        bounds.top() + 124.,
+        Stroke::new(1., palette.line),
+    );
+    for ((glyph, key, value), y) in [
+        ("memory", "Буфер повтора", format_bytes(st.memory as u64)),
+        ("activity", "Пропущено кадров", st.drops.to_string()),
+        ("disk", "Свободно на диске", state.free_bytes.map_or_else(|| "—".into(), format_bytes)),
+    ]
+    .iter()
+    .zip([145., 172., 199.])
+    {
+        icon(ui.painter(), at(26., y), glyph, 16., palette.sub);
+        label(ui, at(42., y), Align2::LEFT_CENTER, key, 13., false, palette.sub);
+        label(ui, at(354., y), Align2::RIGHT_CENTER, value, 13., true, palette.fg);
+    }
+}
+
+fn capture_rows(
+    ui: &Ui,
+    bounds: Rect,
+    palette: Colors,
     app: &mut VoidUi,
     state: &UiState,
     out: &mut Vec<UiCommand>,
 ) {
     let st = &state.status;
-    let s = state.live.as_ref().unwrap_or(&state.settings);
-    let at = |x, y| r.min + vec2(x, y);
+    let settings = state.live.as_ref().unwrap_or(&state.settings);
+    let at = |x, y| bounds.min + vec2(x, y);
     let span = |y, h| Rect::from_min_size(at(18., y), vec2(336., h));
-    let divider =
-        |y: f32| ui.painter().hline(span(y, 1.).x_range(), r.top() + y, Stroke::new(1., c.line));
-    match i {
-        1 => {
-            home::source(ui, span(64., 36.), c, app, state, out, true);
-            ui.painter().circle_filled(at(22., 123.), 3.6, if st.recording { RED } else { c.sub });
-            label(
-                ui,
-                at(32., 123.),
-                Align2::LEFT_CENTER,
-                if st.paused { "Пауза" } else { "Запись видео" },
-                13.,
-                true,
-                c.sub,
-            );
-            label(
-                ui,
-                at(354., 123.),
-                Align2::RIGHT_CENTER,
-                &format_duration_hhmmss(st.elapsed),
-                18.,
-                true,
-                c.fg,
-            );
-            home::record_actions(ui, span(145., 38.), c, state, out);
-            divider(196.);
-            let resp =
-                hit(ui, Rect::from_min_size(at(18., 200.), vec2(124., 36.)), "toggle-replay", true);
-            let color = if st.replay || resp.hovered() { c.accent } else { c.fg };
-            icon(ui.painter(), at(27., 220.), "replay", 18., color);
-            label(ui, at(45., 220.), Align2::LEFT_CENTER, "Повтор", 14., true, color);
-            ui.painter().rect_filled(
-                Rect::from_center_size(at(116., 220.), vec2(28., 16.)),
-                8,
-                if st.replay { c.accent } else { C::from_gray(84) },
-            );
-            ui.painter().circle_filled(
-                at(if st.replay { 122. } else { 110. }, 220.),
-                5.,
-                if st.replay { theme::INK } else { C::WHITE },
-            );
-            if resp.clicked() {
-                out.push(UiCommand::Capture(CaptureCommand::Replay));
-            }
-            label(
-                ui,
-                at(354., 220.),
-                Align2::RIGHT_CENTER,
-                &format!(
-                    "{} / {}",
-                    format_duration_mmss(st.seconds),
-                    format_duration_mmss(s.before as f64)
-                ),
-                13.,
-                true,
-                c.sub,
-            );
-            let track = span(243., 4.);
-            ui.painter().rect_filled(track, 2, c.line);
-            let ratio = (st.seconds / s.before.max(1) as f64).clamp(0., 1.) as f32;
-            if ratio > 0. {
-                ui.painter().rect_filled(
-                    Rect::from_min_size(track.min, vec2(track.width() * ratio, 4.)),
-                    2,
-                    c.accent,
-                );
-            }
-            home::clip_action(ui, span(260., 38.), c, state, out);
-        }
+    let divider = |y: f32| {
+        ui.painter().hline(span(y, 1.).x_range(), bounds.top() + y, Stroke::new(1., palette.line))
+    };
+    home::source(ui, span(64., 36.), palette, app, state, out, true);
+    ui.painter().circle_filled(at(22., 123.), 3.6, if st.recording { RED } else { palette.sub });
+    label(
+        ui,
+        at(32., 123.),
+        Align2::LEFT_CENTER,
+        if st.paused { "Пауза" } else { "Запись видео" },
+        13.,
+        true,
+        palette.sub,
+    );
+    label(
+        ui,
+        at(354., 123.),
+        Align2::RIGHT_CENTER,
+        &format_duration_hhmmss(st.elapsed),
+        18.,
+        true,
+        palette.fg,
+    );
+    home::record_actions(ui, span(145., 38.), palette, state, out);
+    divider(196.);
+    let resp = hit(ui, Rect::from_min_size(at(18., 200.), vec2(124., 36.)), "toggle-replay", true);
+    let color = if st.replay || resp.hovered() { palette.accent } else { palette.fg };
+    icon(ui.painter(), at(27., 220.), "replay", 18., color);
+    label(ui, at(45., 220.), Align2::LEFT_CENTER, "Повтор", 14., true, color);
+    ui.painter().rect_filled(
+        Rect::from_center_size(at(116., 220.), vec2(28., 16.)),
+        8,
+        if st.replay { palette.accent } else { C::from_gray(84) },
+    );
+    ui.painter().circle_filled(
+        at(if st.replay { 122. } else { 110. }, 220.),
+        5.,
+        if st.replay { theme::INK } else { C::WHITE },
+    );
+    if resp.clicked() {
+        out.push(UiCommand::Capture(CaptureCommand::Replay));
+    }
+    label(
+        ui,
+        at(354., 220.),
+        Align2::RIGHT_CENTER,
+        &format!(
+            "{} / {}",
+            format_duration_mmss(st.seconds),
+            format_duration_mmss(design::replay_seconds(settings.before))
+        ),
+        13.,
+        true,
+        palette.sub,
+    );
+    let track = span(243., 4.);
+    ui.painter().rect_filled(track, 2, palette.line);
+    let ratio = design::fraction(st.seconds / design::replay_seconds(settings.before));
+    if ratio > 0. {
+        ui.painter().rect_filled(
+            Rect::from_min_size(track.min, vec2(track.width() * ratio, 4.)),
+            2,
+            palette.accent,
+        );
+    }
+    home::clip_action(ui, span(260., 38.), palette, state, out);
+}
+
+fn content(
+    ui: &mut Ui,
+    bounds: Rect,
+    palette: Colors,
+    index: usize,
+    app: &mut VoidUi,
+    state: &UiState,
+    out: &mut Vec<UiCommand>,
+) {
+    let settings = state.live.as_ref().unwrap_or(&state.settings);
+    let at = |x, y| bounds.min + vec2(x, y);
+    let span = |y, h| Rect::from_min_size(at(18., y), vec2(336., h));
+    match index {
+        1 => capture_rows(ui, bounds, palette, app, state, out),
         2 => {
-            for (n, (g, name, on)) in [
-                (
-                    "wave",
-                    if s.audio == "system" { "Звук Windows" } else { "Звук игры" },
-                    s.audio != "off",
-                ),
-                ("mic", "Микрофон", s.audio != "off" && !s.mic.is_empty()),
-                ("chat", "Чат", s.audio == "game" && s.chat != 0),
-            ]
-            .iter()
-            .enumerate()
-            {
-                let y = 78. + n as f32 * 37.;
-                icon(ui.painter(), at(27., y), g, 18., if *on { c.accent } else { c.sub });
-                label(
-                    ui,
-                    at(44., y),
-                    Align2::LEFT_CENTER,
-                    name,
-                    13.,
-                    true,
-                    if *on { c.fg } else { c.sub },
-                );
-                let level = st.peaks[n].clamp(0, 100) as f32 / 100.;
-                design::meter(
-                    ui,
-                    Rect::from_min_size(at(151., y - 3.), vec2(149., 6.)),
-                    if *on { level } else { 0. },
-                    26,
-                    if level > 0.9 { RED } else { LIVE },
-                    c.line,
-                );
-                label(
-                    ui,
-                    at(354., y),
-                    Align2::RIGHT_CENTER,
-                    &if *on { format!("{}%", s.volumes[n]) } else { "Выкл.".to_owned() },
-                    12.,
-                    true,
-                    c.sub,
-                );
-            }
-            nav(ui, r, c, "Микшер и устройства", "mix", Tab::Audio, app, out);
+            audio_rows(ui, bounds, palette, state);
+            nav(ui, bounds, palette, ("Микшер и устройства", "mix", Tab::Audio), app, out);
         }
         3 => {
             if state.clips.is_empty() {
-                icon(ui.painter(), at(186., 105.), "gallery", 30., c.accent);
+                icon(ui.painter(), at(186., 105.), "gallery", 30., palette.accent);
                 label(
                     ui,
                     at(186., 142.),
@@ -517,70 +582,25 @@ fn content(
                     "Сохранённых клипов пока нет",
                     14.,
                     true,
-                    c.sub,
+                    palette.sub,
                 );
                 label(
                     ui,
                     at(186., 168.),
                     Align2::CENTER_CENTER,
-                    &format!("Включите повтор и нажмите {}", s.keys[0]),
+                    &format!("Включите повтор и нажмите {}", settings.keys[0]),
                     13.,
                     false,
-                    c.sub,
+                    palette.sub,
                 );
+            } else {
+                recent_clips(ui, span(63., 142.), palette, app, state, out);
             }
-            if !state.clips.is_empty() {
-                recent_clips(ui, span(63., 142.), c, app, state, out);
-            }
-            nav(ui, r, c, "Вся галерея", "gallery", Tab::Gallery, app, out);
+            nav(ui, bounds, palette, ("Вся галерея", "gallery", Tab::Gallery), app, out);
         }
         _ => {
-            for (j, (title, value)) in [
-                ("Профиль", format!("{}p{}", s.height, s.fps)),
-                ("Мбит/с", s.mbps.to_string()),
-                ("NVENC", if s.fast_nvenc { "P2" } else { "P4" }.into()),
-            ]
-            .iter()
-            .enumerate()
-            {
-                let x = [18., 162., 266.][j];
-                if j > 0 {
-                    ui.painter().vline(
-                        at(x - 14., 0.).x,
-                        at(0., 66.).y..=at(0., 111.).y,
-                        Stroke::new(1., c.line),
-                    );
-                }
-                label(ui, at(x, 75.), Align2::LEFT_CENTER, title, 12., false, c.sub);
-                label(
-                    ui,
-                    at(x, 98.),
-                    Align2::LEFT_CENTER,
-                    value,
-                    18.,
-                    true,
-                    if j == 0 { c.accent } else { c.fg },
-                );
-            }
-            divider(124.);
-            for (j, (g, key, value)) in [
-                ("memory", "Буфер повтора", format_bytes(st.memory as u64)),
-                ("activity", "Пропущено кадров", st.drops.to_string()),
-                (
-                    "disk",
-                    "Свободно на диске",
-                    state.free_bytes.map_or_else(|| "—".into(), format_bytes),
-                ),
-            ]
-            .iter()
-            .enumerate()
-            {
-                let y = 145. + 27. * j as f32;
-                icon(ui.painter(), at(26., y), g, 16., c.sub);
-                label(ui, at(42., y), Align2::LEFT_CENTER, key, 13., false, c.sub);
-                label(ui, at(354., y), Align2::RIGHT_CENTER, value, 13., true, c.fg);
-            }
-            nav(ui, r, c, "Видео и повтор", "tune", Tab::Quality, app, out);
+            quality_rows(ui, bounds, palette, state);
+            nav(ui, bounds, palette, ("Видео и повтор", "tune", Tab::Quality), app, out);
         }
     }
 }
@@ -597,17 +617,17 @@ fn entrance(elapsed: f32, i: usize) -> f32 {
 
 impl VoidUi {
     #[must_use]
-    pub fn widget_blur(&self) -> bool {
+    pub const fn widget_blur(&self) -> bool {
         self.overlay_layout.widgets_only
     }
 
     #[doc(hidden)]
-    pub fn test_toolbar_scale(&mut self, scale: f32, opacity: f32) {
+    pub const fn test_toolbar_scale(&mut self, scale: f32, opacity: f32) {
         self.overlay_layout.toolbar.scale = scale.clamp(70., 140.);
         self.overlay_layout.toolbar.opacity = opacity.clamp(35., 100.);
     }
 
-    pub fn set_widget_blur(&mut self, enabled: bool) {
+    pub const fn set_widget_blur(&mut self, enabled: bool) {
         self.overlay_layout.widgets_only = enabled;
     }
 
@@ -625,6 +645,10 @@ impl VoidUi {
     pub fn overlay_surfaces(&self, ctx: &Context) -> (Vec<[i32; 5]>, Vec<[i32; 5]>) {
         let screen = ctx.content_rect();
         let ppp = ctx.pixels_per_point();
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "Win32 regions use integer pixels, rounded outward before the saturating cast"
+        )]
         let physical = |r: Rect, radius: f32| {
             [
                 (r.left() * ppp).floor() as i32,
@@ -691,19 +715,23 @@ impl VoidUi {
     }
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "fit, transform and drag handling share the same widget geometry"
+)]
 fn widgets(app: &mut VoidUi, ctx: &Context, state: &UiState, out: &mut Vec<UiCommand>) {
     let screen = ctx.content_rect();
     let toolbar_skin = app.overlay_layout.toolbar.clone();
     let now = ctx.input(|i| i.time);
-    let elapsed = (now - *app.overlay_started.get_or_insert(now)).max(0.) as f32;
-    let opening = app.overlay_layout.animate && elapsed < ENTER_SECONDS + 2. * ROW_DELAY;
+    let elapsed = design::fraction(now - *app.overlay_started.get_or_insert(now));
+    let opening = app.overlay_layout.animate && elapsed < 2_f32.mul_add(ROW_DELAY, ENTER_SECONDS);
     if opening {
         ctx.request_repaint_after(std::time::Duration::from_millis(10));
     }
     if toolbar_skin.dim > 0. {
         let painter = ctx.layer_painter(LayerId::background());
         let fade = if opening { entrance(elapsed, 0) } else { 1. };
-        painter.rect_filled(screen, 0, C::from_black_alpha((toolbar_skin.dim * fade * 2.55) as u8));
+        painter.rect_filled(screen, 0, C::BLACK.gamma_multiply(toolbar_skin.dim * fade * 0.01));
     }
     let margin = (screen.width() * 0.025).clamp(10., 52.);
     let bar_scale = (toolbar_skin.scale * 0.01)
@@ -720,7 +748,7 @@ fn widgets(app: &mut VoidUi, ctx: &Context, state: &UiState, out: &mut Vec<UiCom
         work.min.y += bar_height + 14.;
     }
     let bar_pos = pos2(
-        screen.center().x - 272. * bar_scale,
+        (-272_f32).mul_add(bar_scale, screen.center().x),
         if bottom { screen.bottom() - head - bar_height } else { screen.top() + head },
     );
     let mut factors = [bar_scale; 5];
@@ -729,12 +757,13 @@ fn widgets(app: &mut VoidUi, ctx: &Context, state: &UiState, out: &mut Vec<UiCom
             if app.overlay_layout.get(i).hidden {
                 0.
             } else {
-                HEIGHTS[i] * app.overlay_layout.get(i).scale * 0.01
+                HEIGHTS.get(i).copied().unwrap_or_default() * app.overlay_layout.get(i).scale * 0.01
             }
         };
         let fit = ((work.height() - 15.) / (total(a) + total(b)).max(1.)).min(1.);
         for j in [a, b] {
-            factors[j] = (app.overlay_layout.get(j).scale * 0.01 * fit)
+            let Some(factor) = factors.get_mut(j) else { continue };
+            *factor = (app.overlay_layout.get(j).scale * 0.01 * fit)
                 .min((work.width() - 10.) / 744.)
                 .max(0.35);
         }
@@ -745,11 +774,18 @@ fn widgets(app: &mut VoidUi, ctx: &Context, state: &UiState, out: &mut Vec<UiCom
         if w.hidden && i != 0 {
             continue;
         }
-        let scale = factors[i];
-        let size = vec2(if i == 0 { 544. } else { 372. }, HEIGHTS[i]);
+        let (Some(&scale), Some(&height), Some(&glyph), Some(&name)) =
+            (factors.get(i), HEIGHTS.get(i), GLYPHS.get(i), NAMES.get(i))
+        else {
+            continue;
+        };
+        let size = vec2(if i == 0 { 544. } else { 372. }, height);
         let bounds = size * scale;
         let upper = if i > 1 && !app.overlay_layout.get(i - 1).hidden {
-            HEIGHTS[i - 1] * factors[i - 1]
+            let Some((height, scale)) = HEIGHTS.get(i - 1).zip(factors.get(i - 1)) else {
+                continue;
+            };
+            height * scale
         } else {
             -14.
         };
@@ -776,12 +812,12 @@ fn widgets(app: &mut VoidUi, ctx: &Context, state: &UiState, out: &mut Vec<UiCom
         let reveal = if opening { entrance(elapsed, i) } else { 1. };
         let offset = if i == 0 {
             vec2(0., if bottom { 15. } else { -15. })
-        } else if pos.x + bounds.x * 0.5 < screen.center().x {
+        } else if bounds.x.mul_add(0.5, pos.x) < screen.center().x {
             vec2(-18., 4.)
         } else {
             vec2(18., 4.)
         };
-        let zoom = 1. - 0.025 * (1. - reveal);
+        let zoom = (-0.025_f32).mul_add(1. - reveal, 1.);
         let origin = pos + offset * (1. - reveal) + bounds * (0.5 * (1. - zoom));
         ctx.set_transform_layer(
             LayerId::new(order, id),
@@ -801,12 +837,12 @@ fn widgets(app: &mut VoidUi, ctx: &Context, state: &UiState, out: &mut Vec<UiCom
                 }
                 let bar = Rect::from_min_size(r.min, vec2(r.width(), 50.));
                 ui.painter().hline(bar.x_range(), bar.bottom(), Stroke::new(1., c.line));
-                icon(ui.painter(), bar.left_center() + vec2(27., 0.), GLYPHS[i], 18., c.accent);
+                icon(ui.painter(), bar.left_center() + vec2(27., 0.), glyph, 18., c.accent);
                 label(
                     ui,
                     bar.left_center() + vec2(46., 0.),
                     Align2::LEFT_CENTER,
-                    NAMES[i],
+                    name,
                     15.,
                     true,
                     c.fg,
@@ -825,16 +861,17 @@ fn widgets(app: &mut VoidUi, ctx: &Context, state: &UiState, out: &mut Vec<UiCom
                         item.y = Some((p.y / span.y).clamp(0., 1.));
                     }
                 }
-                for (j, (g, tip)) in [
+                for ((j, (g, tip)), right) in [
                     ("tune", "Настроить виджет"),
                     ("pin", if w.locked { "Открепить" } else { "Закрепить" }),
                     ("close", "Скрыть виджет"),
                 ]
                 .iter()
                 .enumerate()
+                .zip([99., 63., 27.])
                 {
                     let b = Rect::from_center_size(
-                        bar.right_center() - vec2(99. - 36. * j as f32, 0.),
+                        bar.right_center() - vec2(right, 0.),
                         vec2(32., 32.),
                     );
                     if Action::new("", g)
@@ -860,8 +897,8 @@ fn settings_page(app: &mut VoidUi, ctx: &Context, state: &UiState, out: &mut Vec
     let screen = ctx.content_rect().shrink(10.);
     let size = screen.size().min(vec2(960., 740.));
     let room = screen.size() - size;
-    let [x, y] = app.overlay_layout.page_position;
-    let origin = screen.min + room * vec2(x, y);
+    let [horizontal, vertical] = app.overlay_layout.page_position;
+    let origin = screen.min + room * vec2(horizontal, vertical);
     let area = Area::new(Id::unique(PAGE))
         .order(Order::Middle)
         .fixed_pos(origin)
@@ -870,12 +907,12 @@ fn settings_page(app: &mut VoidUi, ctx: &Context, state: &UiState, out: &mut Vec
         .fade_in(false);
     area.show(ctx, |ui| {
         ui.set_min_size(size);
-        let r = Rect::from_min_size(ui.min_rect().min, size);
-        ui.set_clip_rect(r);
+        let bounds = Rect::from_min_size(ui.min_rect().min, size);
+        ui.set_clip_rect(bounds);
         let tint = theme::mix(c.bg, c.accent, 0.075);
-        design::glass(ui, r, tint.gamma_multiply(0.98), c.bg.gamma_multiply(0.96), 22);
-        ui.painter().rect_stroke(r, 22, Stroke::new(1.2, c.line), StrokeKind::Inside);
-        let bar = Rect::from_min_size(r.min, vec2(size.x, 62.));
+        design::glass(ui, bounds, tint.gamma_multiply(0.98), c.bg.gamma_multiply(0.96), 22);
+        ui.painter().rect_stroke(bounds, 22, Stroke::new(1.2, c.line), StrokeKind::Inside);
+        let bar = Rect::from_min_size(bounds.min, vec2(size.x, 62.));
         ui.painter().hline(bar.x_range(), bar.bottom(), Stroke::new(1., c.line));
         let handle = Rect::from_center_size(bar.left_center() + vec2(23., 0.), vec2(34., 38.));
         icon(ui.painter(), handle.center(), "grip", 18., c.sub);
@@ -884,18 +921,26 @@ fn settings_page(app: &mut VoidUi, ctx: &Context, state: &UiState, out: &mut Vec
             .on_hover_cursor(egui::CursorIcon::Grab)
             .on_hover_text("Переместить");
         if drag.dragged() {
-            let d = drag.drag_delta();
-            for (k, span, delta) in [(0, room.x, d.x), (1, room.y, d.y)] {
+            let motion = drag.drag_delta();
+            for (position, (span, delta)) in app
+                .overlay_layout
+                .page_position
+                .iter_mut()
+                .zip([(room.x, motion.x), (room.y, motion.y)])
+            {
                 if span > 0. {
-                    let v = &mut app.overlay_layout.page_position[k];
-                    *v = (*v + delta / span).clamp(0., 1.);
+                    *position = (*position + delta / span).clamp(0., 1.);
                 }
             }
         }
-        let width = (bar.width() - 98.) / PAGES.len() as f32;
+        let width = (bar.width() - 98.) / f32::from(u16::try_from(PAGES.len()).unwrap_or(1));
         for (i, (tab, glyph, name)) in PAGES.iter().copied().enumerate() {
-            let b = Rect::from_center_size(
-                bar.left_center() + vec2(42. + (i as f32 + 0.5) * width, 0.),
+            let button = Rect::from_center_size(
+                bar.left_center()
+                    + vec2(
+                        (f32::from(u16::try_from(i).unwrap_or_default()) + 0.5).mul_add(width, 42.),
+                        0.,
+                    ),
                 vec2(width - 4., 38.),
             );
             let action = if width >= 134. {
@@ -907,7 +952,7 @@ fn settings_page(app: &mut VoidUi, ctx: &Context, state: &UiState, out: &mut Vec
             };
             if action
                 .kind(if app.tab == tab { Kind::Tinted } else { Kind::Ghost })
-                .draw(ui, b, c, ("overlay-tab", i))
+                .draw(ui, button, c, ("overlay-tab", i))
                 .on_hover_text(tab.title())
                 .clicked()
             {
@@ -917,10 +962,10 @@ fn settings_page(app: &mut VoidUi, ctx: &Context, state: &UiState, out: &mut Vec
                 }
             }
         }
-        let b = Rect::from_center_size(bar.right_center() - vec2(30., 0.), vec2(36., 36.));
+        let button = Rect::from_center_size(bar.right_center() - vec2(30., 0.), vec2(36., 36.));
         if Action::new("", "close")
             .kind(Kind::Ghost)
-            .draw(ui, b, c, "return-widgets")
+            .draw(ui, button, c, "return-widgets")
             .on_hover_text("Вернуться к виджетам · Esc")
             .clicked()
         {
@@ -928,7 +973,8 @@ fn settings_page(app: &mut VoidUi, ctx: &Context, state: &UiState, out: &mut Vec
         }
         let compact = size.x < 850. || size.y < 615.;
         let pad = if compact { 16. } else { 26. };
-        let body = Rect::from_min_max(bar.left_bottom() + vec2(pad, 12.), r.max - vec2(pad, 14.));
+        let body =
+            Rect::from_min_max(bar.left_bottom() + vec2(pad, 12.), bounds.max - vec2(pad, 14.));
         let mut content = ui.new_child(
             egui::UiBuilder::new().max_rect(body).layout(egui::Layout::top_down(egui::Align::Min)),
         );
@@ -949,12 +995,16 @@ fn settings_page(app: &mut VoidUi, ctx: &Context, state: &UiState, out: &mut Vec
     }
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "the editor applies only touched fields to a shared draft for one or all widgets"
+)]
 fn edit_widget(app: &mut VoidUi, ctx: &Context, state: &UiState, out: &mut Vec<UiCommand>) {
-    let Some(mut i) = app.customizer else {
+    let Some(mut selection) = app.customizer else {
         return;
     };
     let mut close = false;
-    let c = overlay_colors(app.overlay_layout.get(i), &state.settings);
+    let c = overlay_colors(app.overlay_layout.get(selection), &state.settings);
     let mut prefs = state.settings.clone();
     let mut changed = false;
     let result = egui::Modal::new(Id::unique("void-overlay-style"))
@@ -977,50 +1027,46 @@ fn edit_widget(app: &mut VoidUi, ctx: &Context, state: &UiState, out: &mut Vec<U
                 icon(ui.painter(), badge.center(), "palette", 19., c.accent);
                 ui.heading("Настроить оверлей");
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let (r, _) = ui.allocate_exact_size(vec2(34., 34.), Sense::hover());
-                    if Action::new("", "close").draw(ui, r, c, "dismiss").clicked() {
+                    let (bounds, _) = ui.allocate_exact_size(vec2(34., 34.), Sense::hover());
+                    if Action::new("", "close").draw(ui, bounds, c, "dismiss").clicked() {
                         close = true;
                     }
                 });
             });
             egui::ComboBox::from_id_salt("which-widget")
-                .selected_text(if i == ALL {
-                    "Все виджеты и панель"
-                } else {
-                    NAMES[i]
-                })
+                .selected_text(NAMES.get(selection).copied().unwrap_or("Все виджеты и панель"))
                 .width(ui.available_width())
                 .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut i, ALL, "Все виджеты и панель");
+                    ui.selectable_value(&mut selection, ALL, "Все виджеты и панель");
                     ui.separator();
-                    for (k, name) in NAMES.iter().enumerate() {
-                        ui.selectable_value(&mut i, k, *name);
+                    for (index, name) in NAMES.iter().enumerate() {
+                        ui.selectable_value(&mut selection, index, *name);
                     }
                 });
-            app.customizer = Some(i);
+            app.customizer = Some(selection);
             egui::ScrollArea::vertical()
                 .max_height((ctx.content_rect().height() - 202.).clamp(176., 540.))
                 .show(ui, |ui| {
-                    if i == ALL {
+                    if selection == ALL {
                         ui.horizontal(|ui| {
                             for (name, hidden) in [("Показать все", false), ("Скрыть все", true)]
                             {
-                                let (r, _) =
+                                let (bounds, _) =
                                     ui.allocate_exact_size(vec2(199., 38.), Sense::hover());
                                 if Action::new(name, "")
                                     .kind(Kind::Tinted)
-                                    .draw(ui, r, c, ("all-show", hidden))
+                                    .draw(ui, bounds, c, ("all-show", hidden))
                                     .clicked()
                                 {
-                                    for k in 1..ALL {
-                                        app.overlay_layout.edit(k).hidden = hidden;
+                                    for index in 1..ALL {
+                                        app.overlay_layout.edit(index).hidden = hidden;
                                     }
                                 }
                             }
                         });
                         ui.small("Меняются только выбранные свойства. Панель остаётся доступной.");
                     }
-                    if i == 0 || i == ALL {
+                    if selection == 0 || selection == ALL {
                         for (name, value) in [
                             ("Размытие только под виджетами", &mut app.overlay_layout.widgets_only),
                             ("Анимация появления", &mut app.overlay_layout.animate),
@@ -1042,21 +1088,21 @@ fn edit_widget(app: &mut VoidUi, ctx: &Context, state: &UiState, out: &mut Vec<U
                         });
                         ui.separator();
                     }
-                    let mut sample = app.overlay_layout.get(i).clone();
-                    let w = &mut sample;
-                    if i == 0 || i == ALL {
+                    let mut sample = app.overlay_layout.get(selection).clone();
+                    let widget = &mut sample;
+                    if selection == 0 || selection == ALL {
                         ui.horizontal(|ui| {
                             ui.label("Расположение");
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
                                     ui.selectable_value(
-                                        &mut w.position,
+                                        &mut widget.position,
                                         "bottom".to_owned(),
                                         "Снизу",
                                     );
                                     ui.selectable_value(
-                                        &mut w.position,
+                                        &mut widget.position,
                                         "top".to_owned(),
                                         "Сверху",
                                     );
@@ -1066,13 +1112,13 @@ fn edit_widget(app: &mut VoidUi, ctx: &Context, state: &UiState, out: &mut Vec<U
                     } else {
                         ui.horizontal(|ui| {
                             ui.label("Показывать");
-                            let mut shown = !w.hidden;
+                            let mut shown = !widget.hidden;
                             if design::toggle(ui, &mut shown, c.accent) {
-                                w.hidden = !shown;
+                                widget.hidden = !shown;
                             }
                             ui.add_space(38.);
                             ui.label("Закрепить");
-                            design::toggle(ui, &mut w.locked, c.accent);
+                            design::toggle(ui, &mut widget.locked, c.accent);
                         });
                     }
                     ui.separator();
@@ -1106,19 +1152,19 @@ fn edit_widget(app: &mut VoidUi, ctx: &Context, state: &UiState, out: &mut Vec<U
                     ui.separator();
                     let mut apply_material = false;
                     let mut apply_tone = false;
-                    let mixed_tone = i == ALL && (1..ALL).any(|k| app.overlay_layout.get(k).tone != w.tone);
-                    let mixed_material = i == ALL && (1..ALL).any(|k| app.overlay_layout.get(k).material != w.material);
+                    let mixed_tone = selection == ALL && (1..ALL).any(|index| app.overlay_layout.get(index).tone != widget.tone);
+                    let mixed_material = selection == ALL && (1..ALL).any(|index| app.overlay_layout.get(index).material != widget.material);
                     ui.horizontal(|ui| {
                         for (id, title, g) in
                             [("glass", "Liquid Glass", "drop"), ("matte", "Матовый", "layers")]
                         {
-                            let (r, _) = ui.allocate_exact_size(vec2(199., 40.), Sense::hover());
+                            let (bounds, _) = ui.allocate_exact_size(vec2(199., 40.), Sense::hover());
                             if Action::new(title, g)
-                                .kind(if !mixed_material && w.material == id { Kind::Tinted } else { Kind::Normal })
-                                .draw(ui, r, c, ("material", id))
+                                .kind(if !mixed_material && widget.material == id { Kind::Tinted } else { Kind::Normal })
+                                .draw(ui, bounds, c, ("material", id))
                                 .clicked()
                             {
-                                id.clone_into(&mut w.material);
+                                id.clone_into(&mut widget.material);
                                 apply_material = true;
                             }
                         }
@@ -1133,21 +1179,21 @@ fn edit_widget(app: &mut VoidUi, ctx: &Context, state: &UiState, out: &mut Vec<U
                         ))
                         .chain(theme::ACCENTS)
                         {
-                            let (r, b) = ui.allocate_exact_size(vec2(31., 32.), Sense::click());
-                            if !mixed_tone && w.tone == id {
+                            let (bounds, response) = ui.allocate_exact_size(vec2(31., 32.), Sense::click());
+                            if !mixed_tone && widget.tone == id {
                                 ui.painter().circle_stroke(
-                                    r.center(),
+                                    bounds.center(),
                                     15.,
                                     Stroke::new(2., c.accent),
                                 );
                             }
                             if id == "global" {
-                                icon(ui.painter(), r.center(), "palette", 19., c.fg);
+                                icon(ui.painter(), bounds.center(), "palette", 19., c.fg);
                             } else {
-                                ui.painter().circle_filled(r.center(), 11.8, color);
+                                ui.painter().circle_filled(bounds.center(), 11.8, color);
                             }
-                            if b.on_hover_text(title).clicked() {
-                                id.clone_into(&mut w.tone);
+                            if response.on_hover_text(title).clicked() {
+                                id.clone_into(&mut widget.tone);
                                 apply_tone = true;
                             }
                         }
@@ -1155,14 +1201,14 @@ fn edit_widget(app: &mut VoidUi, ctx: &Context, state: &UiState, out: &mut Vec<U
                     let mut opacity = false;
                     let mut scale = false;
                     let mut dim = false;
-                    let mixed_opacity = i == ALL && (1..ALL).any(|k| app.overlay_layout.get(k).opacity != w.opacity);
-                    let mixed_scale = i == ALL && (1..ALL).any(|k| app.overlay_layout.get(k).scale != w.scale);
+                    let mixed_opacity = selection == ALL && (1..ALL).any(|index| (app.overlay_layout.get(index).opacity - widget.opacity).abs() > f32::EPSILON);
+                    let mixed_scale = selection == ALL && (1..ALL).any(|index| (app.overlay_layout.get(index).scale - widget.scale).abs() > f32::EPSILON);
                     for (name, value, range, mixed, apply) in [
-                        ("Непрозрачность", &mut w.opacity, 35.0..=100.0, mixed_opacity, &mut opacity),
-                        ("Масштаб", &mut w.scale, 70.0..=140.0, mixed_scale, &mut scale),
-                        ("Затемнение игры", &mut w.dim, 0.0..=75.0, false, &mut dim),
+                        ("Непрозрачность", &mut widget.opacity, 35.0..=100.0, mixed_opacity, &mut opacity),
+                        ("Масштаб", &mut widget.scale, 70.0..=140.0, mixed_scale, &mut scale),
+                        ("Затемнение игры", &mut widget.dim, 0.0..=75.0, false, &mut dim),
                     ] {
-                        if i != 0 && i != ALL && name == "Затемнение игры"
+                        if selection != 0 && selection != ALL && name == "Затемнение игры"
                         {
                             continue;
                         }
@@ -1181,24 +1227,24 @@ fn edit_widget(app: &mut VoidUi, ctx: &Context, state: &UiState, out: &mut Vec<U
                             }
                         });
                     }
-                    if i == ALL {
-                        for k in 1..ALL {
-                            let target = app.overlay_layout.edit(k);
+                    if selection == ALL {
+                        for index in 1..ALL {
+                            let target = app.overlay_layout.edit(index);
                             if opacity {
-                                target.opacity = w.opacity;
+                                target.opacity = widget.opacity;
                             }
                             if scale {
-                                target.scale = w.scale;
+                                target.scale = widget.scale;
                             }
                             if apply_material {
-                                target.material.clone_from(&w.material);
+                                target.material.clone_from(&widget.material);
                             }
                             if apply_tone {
-                                target.tone.clone_from(&w.tone);
+                                target.tone.clone_from(&widget.tone);
                             }
                         }
                     }
-                    *app.overlay_layout.edit(i) = sample;
+                    *app.overlay_layout.edit(selection) = sample;
                     ui.small("Изменения сохраняются автоматически.");
                 });
             ui.separator();
@@ -1206,22 +1252,22 @@ fn edit_widget(app: &mut VoidUi, ctx: &Context, state: &UiState, out: &mut Vec<U
                 if ui.button("Сбросить всё").clicked() {
                     app.overlay_layout = OverlayLayout { loaded: true, ..Default::default() };
                 }
-                if i != ALL
+                if selection != ALL
                     && ui
-                        .button(if i == 0 {
+                        .button(if selection == 0 {
                             "Сбросить панель"
                         } else {
                             "Сбросить виджет"
                         })
                         .clicked()
                 {
-                    *app.overlay_layout.edit(i) = OverlayLayout::default().get(i).clone();
+                    *app.overlay_layout.edit(selection) = OverlayLayout::default().get(selection).clone();
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let (r, _) = ui.allocate_exact_size(vec2(86., 38.), Sense::hover());
+                    let (bounds, _) = ui.allocate_exact_size(vec2(86., 38.), Sense::hover());
                     if Action::new("Готово", "")
                         .kind(Kind::Primary)
-                        .draw(ui, r, c, "accept")
+                        .draw(ui, bounds, c, "accept")
                         .clicked()
                     {
                         close = true;
@@ -1353,7 +1399,7 @@ mod tests {
         assert!(app.overlay_page);
         assert!(!egui::Popup::is_any_open(&ctx));
         for (i, (tab, _, _)) in PAGES.iter().enumerate() {
-            let x = 522. + (i as f32 + 0.5) * 862. / 6.;
+            let x = (f32::from(u16::try_from(i).unwrap()) + 0.5).mul_add(862. / 6., 522.);
             click(&ctx, &mut app, pos2(x, 201.));
             assert_eq!(app.tab, *tab);
             assert!(app.overlay_page);
@@ -1417,6 +1463,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "this regression checks each stage of the same pointer gesture and the first frame after closing"
+    )]
     fn scale_drag_replaces_old_overlay_surfaces_when_editor_closes() {
         for target in [0, 3, ALL] {
             let ctx = Context::default();
@@ -1441,7 +1491,7 @@ mod tests {
                     if let egui::Shape::Text(t) = &shape.shape {
                         match t.galley.text() {
                             "Масштаб" => {
-                                slider = Some(t.pos + vec2(230., t.galley.size().y / 2.))
+                                slider = Some(t.pos + vec2(230., t.galley.size().y / 2.));
                             }
                             "VOID" => bars += 1,
                             _ => {}
@@ -1509,7 +1559,7 @@ mod tests {
             assert_eq!(mask.len(), 5, "target {target}: {mask:?}");
             assert!(panes.iter().all(|r| mask.contains(r)));
             let top = 1080. * 0.024;
-            let work = top + 56. * scale(0) + 14.;
+            let work = 56_f32.mul_add(scale(0), top) + 14.;
             for i in 0..ALL {
                 let w = if i == 0 { 544. } else { 372. } * scale(i);
                 let h = HEIGHTS[i] * scale(i);
@@ -1520,7 +1570,7 @@ mod tests {
                 };
                 let y = match i {
                     0 => top,
-                    2 | 4 => work + HEIGHTS[i - 1] * scale(i - 1) + 14.,
+                    2 | 4 => HEIGHTS[i - 1].mul_add(scale(i - 1), work) + 14.,
                     _ => work,
                 };
                 let expected = [
@@ -1531,8 +1581,10 @@ mod tests {
                     (22. * scale(i)).round(),
                 ];
                 assert!(
-                    mask.iter()
-                        .any(|r| r.iter().zip(expected).all(|(&v, e)| (v as f32 - e).abs() <= 1.)),
+                    mask.iter().any(|r| r
+                        .iter()
+                        .zip(expected)
+                        .all(|(&v, e)| (f64::from(v) - f64::from(e)).abs() <= 1.)),
                     "target {target}, widget {i}: expected {expected:?} in {mask:?}"
                 );
             }
@@ -1540,7 +1592,7 @@ mod tests {
             app.set_widget_blur(false);
             let ((plain, glass), _) = inspect(&mut app);
             assert_eq!(plain, mask);
-            assert!(glass.is_empty());
+            assert_eq!(glass, [] as [[i32; 5]; 0]);
         }
     }
 
@@ -1762,7 +1814,7 @@ mod tests {
         app.set_widget_blur(true);
         assert_eq!(mask_at(&ctx, &mut app, &state, 0.8, 1.25), fixed);
         app.overlay_layout.toolbar.dim = 15.;
-        let mut dimmed = fixed.clone();
+        let mut dimmed = fixed;
         dimmed.push([0, 0, 2400, 1350, 0]);
         assert_eq!(mask_at(&ctx, &mut app, &state, 0.9, 1.25), dimmed);
         app.set_widget_blur(false);

@@ -31,7 +31,8 @@ fn presets(ui: &mut Ui, c: Colors, cfg: &mut Settings) -> bool {
         );
         ui.add_enabled_ui(enabled, |ui| {
             ui.horizontal(|ui| {
-                let width = (ui.available_width() - 2. * ui.spacing().item_spacing.x) / 3.;
+                let width =
+                    (-2_f32).mul_add(ui.spacing().item_spacing.x, ui.available_width()) / 3.;
                 for rates in PRESETS {
                     let [mix, mic, chat] = rates;
                     let (text, selected) = if cfg.separate {
@@ -303,6 +304,6 @@ mod tests {
         assert_eq!(cfg.mic, "maono");
         route(&mut cfg, "off");
         route(&mut cfg, "game");
-        assert!(cfg.mic.is_empty());
+        assert_eq!(cfg.mic, "");
     }
 }

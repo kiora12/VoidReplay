@@ -13,6 +13,7 @@ mod imp {
         collections::HashMap,
         ffi::c_void,
         mem::ManuallyDrop,
+        os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle as EventHandle},
         ptr, slice,
         sync::{Arc, Mutex, OnceLock},
     };
@@ -145,16 +146,12 @@ mod imp {
     #[allow(clippy::non_send_fields_in_send_ty)]
     unsafe impl Send for SendAudioClient {}
 
-    struct SendEventHandle(OwnedHandle);
+    struct SendEventHandle(EventHandle);
     impl SendEventHandle {
         fn raw(&self) -> HANDLE {
-            self.0.0
+            HANDLE(self.0.as_raw_handle())
         }
     }
-    // SAFETY: Win32 event handles are safe to signal across threads via `SetEvent`.
-    unsafe impl Send for SendEventHandle {}
-    // SAFETY: Win32 event handles are safe to signal concurrently via `SetEvent`.
-    unsafe impl Sync for SendEventHandle {}
 
     struct ActivationState {
         status: HRESULT,
@@ -239,7 +236,10 @@ mod imp {
         // SAFETY: creates manual-reset completion event for async WASAPI loopback activation.
         let done_handle = unsafe { CreateEventW(None, true, false, None) }
             .map_err(|e| PlatformError::Win32 { action: "CreateEventW", detail: e.to_string() })?;
-        let owned_done = Arc::new(SendEventHandle(OwnedHandle(done_handle)));
+        // SAFETY: CreateEventW returned a fresh, owned kernel handle. The last
+        // Arc releases it, including when completion arrives after a timeout.
+        let event = unsafe { EventHandle::from_raw_handle(done_handle.0) };
+        let owned_done = Arc::new(SendEventHandle(event));
         let state = Arc::new(Mutex::new(ActivationState { status: HRESULT(-1), client: None }));
         let handler_obj =
             ActivationHandler { done: Arc::clone(&owned_done), state: Arc::clone(&state) };

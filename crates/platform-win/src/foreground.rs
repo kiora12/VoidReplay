@@ -49,8 +49,8 @@ pub fn application(monitor: WindowHandle) -> Option<String> {
             // SAFETY: no fallback to another display.
             let display = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONULL) };
             // SAFETY: read-only style lookup.
-            let tool =
-                unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) } & WS_EX_TOOLWINDOW.0 as isize != 0;
+            let style = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) };
+            let tool = style & isize::try_from(WS_EX_TOOLWINDOW.0).ok()? != 0;
             if visible && !iconic && !tool && display.0 as usize == monitor.0 {
                 let mut cloaked = 0_u32;
                 // SAFETY: a DWORD is the specified type for DWMWA_CLOAKED.

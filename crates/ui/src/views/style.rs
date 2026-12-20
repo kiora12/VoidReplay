@@ -1,5 +1,5 @@
 //! Appearance preferences for the native panel. All controls commit through
-//! UpdateSettings; only the host knows whether display sharing took effect.
+//! `UpdateSettings`; only the host knows whether display sharing took effect.
 use egui::{
     Align, Align2, Color32 as C, ComboBox, Layout, Rect, RichText, Sense, Stroke, StrokeKind, Ui,
     UiBuilder, pos2, vec2,
@@ -65,11 +65,11 @@ fn sample(ui: &Ui, r: Rect, id: &str, accent: &str) {
 fn themes(ui: &mut Ui, c: Colors, theme: &mut String, accent: &str) -> bool {
     let r = row(ui, 110.);
     let gap = if r.width() < 620. { 7. } else { 12. };
-    let stride = (r.width() + gap) / THEMES.len() as f32;
+    let stride = (r.width() + gap) / f32::from(u16::try_from(THEMES.len()).unwrap_or(u16::MAX));
     let mut changed = false;
-    for (i, &(id, title)) in THEMES.iter().enumerate() {
+    for (i, &(id, title)) in (0_u16..).zip(THEMES) {
         let tile = Rect::from_min_size(
-            r.min + vec2(i as f32 * stride, 0.),
+            r.min + vec2(f32::from(i) * stride, 0.),
             vec2(stride - gap, r.height()),
         );
         let response = hit(ui, tile, ("theme", id), true);
@@ -109,8 +109,8 @@ fn accents(ui: &mut Ui, c: Colors, value: &mut String) -> bool {
     let r = row(ui, 37.);
     label(ui, r.left_center(), Align2::LEFT_CENTER, "Цвет акцента", 14., true, c.fg);
     let mut changed = false;
-    for (i, &(id, title, color)) in ACCENTS.iter().rev().enumerate() {
-        let center = r.right_center() - vec2(18. + i as f32 * 39., 0.);
+    for (i, &(id, title, color)) in (0_u16..).zip(ACCENTS.iter().rev()) {
+        let center = r.right_center() - vec2(f32::from(i).mul_add(39., 18.), 0.);
         let bounds = Rect::from_center_size(center, vec2(36., 36.));
         let response = hit(ui, bounds, ("swatch", id), true).on_hover_text(title);
         let active = theme::accent_color(value) == color;

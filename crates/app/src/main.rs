@@ -159,7 +159,7 @@ fn self_test(args: &[String]) -> Result<()> {
                 "TEST {cmd:?} history={:.2} memory={} dropped={}",
                 status.seconds, status.memory, status.drops
             ));
-            session.send(cmd, win::now());
+            ensure!(session.send(cmd, win::now()), "Не удалось передать тестовую команду");
         }
         while let Ok(res) = results.try_recv() {
             match res {

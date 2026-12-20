@@ -135,13 +135,13 @@ mod imp {
         // SAFETY: `display` and `ids` own both COM references throughout the call.
         // The output is a writable UInt64, as declared by SetWindowExclusionList.
         unsafe {
-            (display.vtable().set_exclusions)(display.as_raw(), ids.as_raw(), &mut iteration)
+            (display.vtable().set_exclusions)(display.as_raw(), ids.as_raw(), &raw mut iteration)
         }
         .ok()
         .ok()?;
         let mut list = std::ptr::null_mut();
         // SAFETY: writable, initially null IVectorView<WindowId> out pointer.
-        unsafe { (display.vtable().get_exclusions)(display.as_raw(), &mut list) }.ok().ok()?;
+        unsafe { (display.vtable().get_exclusions)(display.as_raw(), &raw mut list) }.ok().ok()?;
         if list.is_null() {
             return None;
         }
@@ -160,7 +160,7 @@ mod imp {
         let frame = frame.cast::<Frame3>().ok()?;
         let mut iteration = 0_u64;
         // SAFETY: QueryInterface succeeded and iteration points to a live UInt64.
-        unsafe { (frame.vtable().configuration_iteration)(frame.as_raw(), &mut iteration) }
+        unsafe { (frame.vtable().configuration_iteration)(frame.as_raw(), &raw mut iteration) }
             .ok()
             .ok()?;
         Some(iteration)
@@ -419,55 +419,6 @@ mod imp {
             sink.emit_event(CaptureEvent::Log(
                 "WGC · окна VOID защищены от захвата до подтверждения фильтра".into(),
             ));
-        }
-    }
-
-    #[cfg(test)]
-    mod overlay_tests {
-        use super::{FilterRequest, Owner, UiProcess, WindowHandle};
-
-        #[test]
-        fn reopening_rejects_a_previous_confirmation_even_with_the_same_hwnd() {
-            let mut request = FilterRequest::default();
-            let first = request.invalidate();
-            assert!(first > 0);
-            request.windows = [WindowHandle(42)].into();
-            request.owners = [Owner { pid: std::process::id(), thread: 1 }].into();
-            assert!(request.authorized(None));
-            let old = request.clone();
-            request.invalidate();
-            assert!(request.windows.is_empty() && request.owners.is_empty());
-            let second = request.invalidate();
-            request.windows = old.windows.clone();
-            request.owners = old.owners.clone();
-            assert!(second > 0);
-            assert_ne!(first, second);
-            assert!(old != request);
-            request.generation = i32::MAX;
-            assert_eq!(request.invalidate(), 1);
-        }
-
-        #[test]
-        fn owners_require_an_exact_process_and_live_thread() {
-            let host = std::process::id();
-            let ui = if host == 1 { 2 } else { 1 };
-            let other = if host == 3 { 4 } else { 3 };
-            assert!(Owner { pid: host, thread: 1 }.allowed(None));
-            assert!(!Owner { pid: 0, thread: 1 }.allowed(Some(0)));
-            assert!(!Owner { pid: host, thread: 0 }.allowed(Some(ui)));
-            assert!(Owner { pid: ui, thread: 2 }.allowed(Some(ui)));
-            assert!(!Owner { pid: ui, thread: 2 }.allowed(None));
-            assert!(!Owner { pid: other, thread: 3 }.allowed(Some(ui)));
-            assert!(UiProcess::open(0).is_none());
-            assert!(UiProcess::open(host).is_none());
-            assert!(FilterRequest::checked(1, &[], None).is_none());
-            assert!(FilterRequest::checked(1, &[WindowHandle(0)], None).is_none());
-            let mixed = FilterRequest {
-                generation: 1,
-                windows: [WindowHandle(10), WindowHandle(20)].into(),
-                owners: [Owner { pid: host, thread: 1 }, Owner { pid: other, thread: 2 }].into(),
-            };
-            assert!(!mixed.authorized(None));
         }
     }
 
@@ -1388,10 +1339,60 @@ mod imp {
         }
         Ok(())
     }
+
+    #[cfg(test)]
+    mod overlay_tests {
+        use super::{Arc, FilterRequest, Owner, UiProcess, WindowHandle};
+
+        #[test]
+        fn reopening_rejects_a_previous_confirmation_even_with_the_same_hwnd() {
+            let mut request = FilterRequest::default();
+            let first = request.invalidate();
+            assert!(first > 0);
+            request.windows = [WindowHandle(42)].into();
+            request.owners = [Owner { pid: std::process::id(), thread: 1 }].into();
+            assert!(request.authorized(None));
+            let old = request.clone();
+            request.invalidate();
+            assert!(request.windows.is_empty() && request.owners.is_empty());
+            let second = request.invalidate();
+            request.windows = Arc::clone(&old.windows);
+            request.owners = Arc::clone(&old.owners);
+            assert!(second > 0);
+            assert_ne!(first, second);
+            assert!(old != request);
+            request.generation = i32::MAX;
+            assert_eq!(request.invalidate(), 1);
+        }
+
+        #[test]
+        fn owners_require_an_exact_process_and_live_thread() {
+            let host = std::process::id();
+            let ui = if host == 1 { 2 } else { 1 };
+            let other = if host == 3 { 4 } else { 3 };
+            assert!(Owner { pid: host, thread: 1 }.allowed(None));
+            assert!(!Owner { pid: 0, thread: 1 }.allowed(Some(0)));
+            assert!(!Owner { pid: host, thread: 0 }.allowed(Some(ui)));
+            assert!(Owner { pid: ui, thread: 2 }.allowed(Some(ui)));
+            assert!(!Owner { pid: ui, thread: 2 }.allowed(None));
+            assert!(!Owner { pid: other, thread: 3 }.allowed(Some(ui)));
+            assert!(UiProcess::open(0).is_none());
+            assert!(UiProcess::open(host).is_none());
+            assert!(FilterRequest::checked(1, &[], None).is_none());
+            assert!(FilterRequest::checked(1, &[WindowHandle(0)], None).is_none());
+            let mixed = FilterRequest {
+                generation: 1,
+                windows: [WindowHandle(10), WindowHandle(20)].into(),
+                owners: [Owner { pid: host, thread: 1 }, Owner { pid: other, thread: 2 }].into(),
+            };
+            assert!(!mixed.authorized(None));
+        }
+    }
 }
 
-/// Keep WinRT initialized on the recorder thread between captures. If the
-/// last apartment is torn down when a worker exits, asynchronous WGC cleanup
+/// Keep WinRT initialized on the recorder thread between captures.
+///
+/// If the last apartment is torn down when a worker exits, asynchronous WGC cleanup
 /// can outlive GraphicsCapture.dll. The thread-affine guard outlives all sessions.
 #[cfg(windows)]
 pub fn recorder_runtime() -> Result<impl Drop, PlatformError> {
@@ -1399,6 +1400,7 @@ pub fn recorder_runtime() -> Result<impl Drop, PlatformError> {
 }
 
 /// Register the direct UI child launched by the recorder, or revoke it with 0.
+///
 /// A change invalidates all pending WGC filter acknowledgements. Keep every
 /// window protected until the new group has been confirmed on this session.
 pub fn set_ui_process(pid: u32) {
@@ -1413,8 +1415,9 @@ pub(crate) fn is_ui_process(pid: u32) -> bool {
     imp::is_ui_process(pid)
 }
 
-/// All owned top-level windows stay protected until WGC confirms the monitor
-/// session. Only a matching positive `CaptureEvent::OverlayFilter` authorizes
+/// Keep top-level windows protected until WGC confirms the monitor session.
+///
+/// Only a matching positive `CaptureEvent::OverlayFilter` authorizes
 /// relaxing display affinity for this group. An empty slice cancels the request.
 #[must_use]
 pub fn request_overlay_filter(overlay: &[WindowHandle]) -> i32 {
@@ -1475,4 +1478,10 @@ pub fn request_borderless() -> Result<fn() -> bool, PlatformError> {
 #[must_use]
 pub fn probe_exclusions(windows: &[WindowHandle]) -> Option<(bool, bool)> {
     imp::probe_exclusions(windows)
+}
+
+#[cfg(not(windows))]
+#[must_use]
+pub const fn probe_exclusions(_windows: &[WindowHandle]) -> Option<(bool, bool)> {
+    None
 }

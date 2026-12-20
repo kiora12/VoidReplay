@@ -1,5 +1,6 @@
 //! Original VOID line art flattened into strokes in the 24 x 24 design grid.
 use egui::{Color32, Painter, Pos2, Shape, Stroke, vec2};
+#[expect(clippy::too_many_lines, reason = "static vector stroke data for the icon set")]
 pub(crate) fn icon(p: &Painter, c: Pos2, name: &str, size: f32, color: Color32) {
     let lines: &[&[(i16, i16)]] = match name {
         "bell" => &[

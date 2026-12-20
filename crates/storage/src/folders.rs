@@ -81,6 +81,32 @@ pub(super) fn check_file(path: &Path) -> Result<fs::Metadata, StorageError> {
     Err(StorageError::msg("Запись недоступна или является ссылкой"))
 }
 
+/// Gallery paths come directly from `read_dir`. Allow exactly the root or one
+/// ordinary game subfolder. Check both the spelling and resolved location.
+pub(super) fn library_file(root: &Path, path: &Path, partial: bool) -> Result<(), StorageError> {
+    let invalid = || StorageError::msg("Запись не принадлежит выбранной папке VOID");
+    let relative = path.strip_prefix(root).map_err(|_| invalid())?;
+    if root.as_os_str().is_empty()
+        || !(1..=2).contains(&relative.components().count())
+        || !relative.components().all(|c| matches!(c, std::path::Component::Normal(_)))
+        || !relative.file_name().is_some_and(|s| {
+            let name = s.to_string_lossy();
+            name.starts_with("VOID_")
+                && name.ends_with(".mp4")
+                && name.ends_with(".partial.mp4") == partial
+                && !name.contains(':')
+        })
+    {
+        return Err(invalid());
+    }
+    check_dir(root)?;
+    check_file(path)?;
+    if !path.canonicalize()?.starts_with(root.canonicalize()?) {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
 pub(super) fn for_capture(root: &Path, exe: &str) -> Result<PathBuf, StorageError> {
     fs::create_dir_all(root)?;
     check_dir(root)?;
@@ -191,6 +217,17 @@ mod tests {
         }
         let (clips, partials) = crate::gallery(&root);
         assert_eq!(clips.len(), 4);
+        for clip in &clips {
+            crate::check_clip_path(&root, &clip.path)?;
+        }
+        for pending in &partials {
+            assert!(crate::check_clip_path(&root, pending).is_err());
+            library_file(&root, pending, true)?;
+        }
+        assert!(crate::check_clip_path(&root, &hidden.join("VOID_2026-09.mp4")).is_err());
+        assert!(crate::check_clip_path(&alpha, &zeta.join("VOID_2026-01.mp4")).is_err());
+        assert!(crate::check_clip_path(&alpha, &alpha.join("../zeta/VOID_2026-01.mp4")).is_err());
+        assert!(crate::check_clip_path(&root, &alpha.join("other.mp4")).is_err());
         assert_eq!(clips.first().map(|c| c.game.as_str()), Some("alpha"));
         assert_eq!(clips.last().map(|c| c.game.as_str()), Some("zeta"));
         assert_eq!(clips.iter().map(|c| &c.id).collect::<std::collections::HashSet<_>>().len(), 4);
@@ -234,8 +271,8 @@ mod tests {
         let file = root.join("VOID_legacy.mp4");
         fs::write(&file, b"")?;
         assert!(for_capture(&root, "redirect.exe").is_err());
-        assert_eq!(scan(&root).0, [file.clone()]);
-        assert!(scan(&link).0.is_empty());
+        assert_eq!(scan(&root).0.as_slice(), std::slice::from_ref(&file));
+        assert_eq!(scan(&link).0, Vec::<PathBuf>::new());
         assert!(check_file(&link.join("VOID_legacy.mp4")).is_err());
         #[cfg(windows)]
         fs::remove_dir(link)?;

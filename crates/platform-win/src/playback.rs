@@ -270,7 +270,7 @@ mod imp {
         ended_token: Option<i64>,
         started: Instant,
         pending_seek: Option<f64>,
-        restore_mute: Option<bool>,
+        restore_mute: Option<(bool, Instant)>,
         ready: bool,
         paused: bool,
         ended: bool,
@@ -309,6 +309,12 @@ mod imp {
     }
 
     impl Player {
+        /// Keep WinRT alive across clip changes on the playback thread.
+        /// Drop the guard on this thread after releasing the last player.
+        pub fn worker_runtime() -> Result<impl Drop> {
+            Apartment::new()
+        }
+
         pub fn open(path: &Path, at_secs: f64) -> Result<Self> {
             if !path.is_file() {
                 return Err(Message("Файл клипа не найден"));
@@ -368,6 +374,9 @@ mod imp {
                     self.media.Play()?;
                 }
             }
+            if self.paused && !paused && self.output.is_none() && self.ready {
+                self.started = Instant::now();
+            }
             self.paused = paused;
             Ok(())
         }
@@ -383,9 +392,9 @@ mod imp {
             let time = Duration::try_from_secs_f64(at_secs.max(0.))
                 .map_err(|_| Message("Неверная позиция видео"))?;
             let ticks = i64::try_from(time.as_nanos() / 100).unwrap_or(last).min(last);
+            self.session.SetPosition(TimeSpan { Duration: ticks })?;
             self.pending_seek = None;
             self.flags.fetch_and(!ENDED, Ordering::AcqRel);
-            self.session.SetPosition(TimeSpan { Duration: ticks })?;
             self.ended = false;
             Ok(())
         }
@@ -396,8 +405,8 @@ mod imp {
             Ok(self.media.SetVolume(value.clamp(0., 1.))?)
         }
         pub fn mute(&mut self, muted: bool) -> Result<()> {
-            if self.restore_mute.is_some() {
-                self.restore_mute = Some(muted);
+            if let Some((wanted, _)) = &mut self.restore_mute {
+                *wanted = muted;
                 return Ok(());
             }
             Ok(self.media.SetIsMuted(muted)?)
@@ -428,7 +437,7 @@ mod imp {
                 tracks,
                 track,
                 volume: self.media.Volume()?,
-                muted: self.restore_mute.unwrap_or(self.media.IsMuted()?),
+                muted: self.restore_mute.map_or(self.media.IsMuted()?, |(value, _)| value),
                 paused: self.paused,
                 ended: self.ended,
             })
@@ -448,7 +457,7 @@ mod imp {
                 let tracks = self.item.AudioTracks()?;
                 if tracks.Size()? > 0 && tracks.SelectedIndex()? != 0 {
                     if self.pending_seek.is_some() {
-                        self.restore_mute = Some(self.media.IsMuted()?);
+                        self.restore_mute = Some((self.media.IsMuted()?, Instant::now()));
                         self.media.SetIsMuted(true)?;
                     }
                     tracks.SetSelectedIndex(0)?;
@@ -463,7 +472,18 @@ mod imp {
                 self.ended = true;
                 self.paused = true;
             }
-            if self.output.is_none() && self.started.elapsed() > Duration::from_secs(8) {
+            // Pausing, or seeking to the end, need not produce another video frame.
+            if let Some((muted, since)) = self.restore_mute
+                && self.pending_seek.is_none()
+                && (self.paused || since.elapsed() >= Duration::from_millis(600))
+            {
+                self.media.SetIsMuted(muted)?;
+                self.restore_mute = None;
+            }
+            if self.output.is_none()
+                && !(self.ready && self.paused)
+                && self.started.elapsed() > Duration::from_secs(8)
+            {
                 return Err(Message("Плеер не получил видеокадр за 8 секунд"));
             }
             // A frame coalesced with OPENED predates the track change above.
@@ -480,7 +500,7 @@ mod imp {
                 self.seek(t)?;
                 return Ok(None);
             }
-            if let Some(muted) = self.restore_mute.take() {
+            if let Some((muted, _)) = self.restore_mute.take() {
                 self.media.SetIsMuted(muted)?;
             }
             if self.output.is_none() {

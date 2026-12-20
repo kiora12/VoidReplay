@@ -369,7 +369,7 @@ fn supports_d3d11_hw_frames(encoder: *const sys::AVCodec) -> bool {
         // SAFETY: `cfg` was just checked non-null.
         let methods = unsafe { (*cfg).methods };
         if pix_fmt == sys::AV_PIX_FMT_D3D11
-            && (methods & (sys::AV_CODEC_HW_CONFIG_METHOD_HW_FRAMES_CTX as i32)) != 0
+            && (methods & sys::AV_CODEC_HW_CONFIG_METHOD_HW_FRAMES_CTX) != 0
         {
             return true;
         }
@@ -416,7 +416,11 @@ fn configure_codec(
         ctx.rc_buffer_size = config.bitrate;
         ctx.max_b_frames = 0;
         ctx.gop_size = config.fps;
-        ctx.flags |= sys::AV_CODEC_FLAG_GLOBAL_HEADER | (sys::AV_CODEC_FLAG_CLOSED_GOP as i32);
+        // bindgen represents the closed-GOP bit as a positive i64, but flags is a C int.
+        let closed_gop = u32::try_from(sys::AV_CODEC_FLAG_CLOSED_GOP)
+            .map_err(|_| MediaError::InvalidConfig("AV_CODEC_FLAG_CLOSED_GOP"))?;
+        ctx.flags |=
+            sys::AV_CODEC_FLAG_GLOBAL_HEADER | i32::from_ne_bytes(closed_gop.to_ne_bytes());
         ctx.priv_data
     };
 

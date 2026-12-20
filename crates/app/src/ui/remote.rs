@@ -1,15 +1,20 @@
 //! Renderer-side commands. No recording resources or writable profile here.
 use super::{
+    Context, Duration, Result, Settings, TEST_DATA, UiCommand, ViewportCommand, VoidApp,
+    WindowHandle,
     host::{Event, Request, Snapshot},
+    log,
     transport::Link,
-    *,
+    win,
 };
 use crossbeam_channel::TryRecvError;
+use void_core::CaptureCommand;
 
 pub(super) struct Client {
     pipe: Link<Request, Event>,
     revision: u64,
     generation: u64,
+    show_id: u64,
     epoch: u64,
     library: u64,
     permitted: bool,
@@ -31,6 +36,7 @@ impl Client {
             pipe,
             revision: 0,
             generation: 0,
+            show_id: 0,
             epoch: state.epoch,
             library: state.library,
             permitted: false,
@@ -39,10 +45,15 @@ impl Client {
         Ok((client, state, overlay))
     }
     pub(super) fn send(&self, request: Request) -> Result<()> {
-        self.pipe.tx.try_send(request).map_err(|_| anyhow::anyhow!("Нет связи с фоновым процессом"))
+        let control = matches!(request, Request::Protected(_) | Request::Closing | Request::Quit);
+        self.pipe.tx.post(request, control, |prev, next| {
+            matches!((prev, next), (Request::Settings(_, _, false), Request::Settings(_, _, false)))
+        })
     }
     pub(super) fn finish(self) {
-        let _ = self.send(Request::Closing);
+        if let Err(e) = self.send(Request::Closing) {
+            log(&format!("UI · {e}"));
+        }
         if let Err(e) = self.pipe.finish() {
             log(&format!("UI · {e}"));
         }
@@ -66,6 +77,8 @@ impl VoidApp {
             }
             client.send(Request::Windows {
                 generation: client.generation,
+                show_id: client.show_id,
+                opening: self.pending_open.is_some(),
                 handles: group.iter().map(|w| w.0).collect(),
                 overlay,
             })?;
@@ -134,13 +147,16 @@ impl VoidApp {
             };
             match client.pipe.rx.try_recv() {
                 Ok(Event::State(snapshot)) => self.load_snapshot(*snapshot),
-                Ok(Event::Show(overlay)) => {
-                    if win::find_overlay_hidden().is_none() && overlay {
-                        self.pending_open = Some(true);
-                    } else {
-                        self.pending_open = None;
-                        self.set_visible(ctx, true, overlay);
+                Ok(Event::Show(overlay, id)) => {
+                    if let Some(client) = &mut self.remote {
+                        client.show_id = id;
                     }
+                    // Acknowledge even a duplicate Show with unchanged HWNDs.
+                    self.filter_windows.clear();
+                    self.set_visible(ctx, true, overlay);
+                }
+                Ok(Event::CheckSwitch(overlay)) if client.diagnostic => {
+                    self.handle_command(ctx, UiCommand::SetOverlay(overlay), win::now())?;
                 }
                 Ok(Event::Protect(epoch)) => {
                     self.apply_sharing(false)?;
@@ -174,6 +190,7 @@ impl VoidApp {
                 }
                 Ok(
                     Event::Hello { .. }
+                    | Event::CheckSwitch(_)
                     | Event::CheckClip
                     | Event::CheckMode
                     | Event::CheckLastEdit,

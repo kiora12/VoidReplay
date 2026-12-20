@@ -40,6 +40,8 @@ impl Check {
         self.requested = false;
         log(&format!("UI step {}", self.stage));
     }
+    // The test drives one ordered sequence of window transitions, indexed by stage.
+    #[expect(clippy::too_many_lines, reason = "single diagnostic state machine")]
     pub(super) fn tick(&mut self, app: &mut VoidApp, ctx: &Context) {
         let elapsed = self.since.elapsed();
         if elapsed > Duration::from_secs(7) {
@@ -55,7 +57,7 @@ impl Check {
         if elapsed < Duration::from_millis(185) {
             return;
         }
-        let pages = [
+        let tabs = [
             Tab::Home,
             Tab::Quality,
             Tab::Audio,
@@ -82,9 +84,10 @@ impl Check {
                 if !self.requested {
                     let id = self.stage;
                     if id >= 17 {
+                        let Some(&tab) = tabs.get(id - 17) else { return };
                         let valid = app.overlay_view.lock().is_ok_and(|v| {
                             v.active
-                                && v.ui.tab == pages[id - 17]
+                                && v.ui.tab == tab
                                 && !v.regions.is_empty()
                                 && win::desktop::test_overlay_regions(
                                     app.overlay_window,
@@ -96,7 +99,7 @@ impl Check {
                             let _ = app.handle_command(ctx, UiCommand::Quit, win::now());
                             return;
                         }
-                        log(&format!("UI settings · {:?}", pages[id - 17]));
+                        log(&format!("UI settings · {tab:?}"));
                     } else if overlay {
                         let Ok((rects, changes, panes)) = app
                             .overlay_view
@@ -177,15 +180,17 @@ impl Check {
                     self.requested = true;
                 }
                 if self.saved.load(Ordering::Acquire) == self.stage + 1 {
-                    if let Some(tab) = pages.get(self.stage + 1) {
+                    if let Some(tab) = tabs.get(self.stage + 1) {
                         app.ui.tab = *tab;
                     }
                     if self.stage == 5 {
                         app.settings.theme = "glass".into();
                     }
                     if (17..22).contains(&self.stage) {
-                        if let Ok(mut v) = app.overlay_view.lock() {
-                            v.ui.open_overlay_page(pages[self.stage - 16]);
+                        if let Some(&next) = tabs.get(self.stage - 16)
+                            && let Ok(mut v) = app.overlay_view.lock()
+                        {
+                            v.ui.open_overlay_page(next);
                         }
                         self.next();
                         return;
@@ -323,7 +328,7 @@ impl Check {
                 }
                 app.set_visible(ctx, true, true);
                 if let Ok(mut v) = app.overlay_view.lock() {
-                    v.ui.open_overlay_page(pages[0]);
+                    v.ui.open_overlay_page(Tab::Home);
                 }
                 self.next();
             }

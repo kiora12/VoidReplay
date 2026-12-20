@@ -19,12 +19,36 @@ use void_storage::StorageError;
 
 mod check;
 
+#[cfg(test)]
+mod tests {
+    use super::Mode;
+
+    #[test]
+    fn toggle_uses_confirmed_mode_unless_an_open_is_pending() {
+        let mut mode = Mode { requested: Some(true), ..Mode::default() };
+        mode.report(0, true, false);
+        assert!(mode.overlay());
+        mode.report(0, false, true);
+        assert!(mode.overlay());
+        mode.report(0, false, false);
+        assert!(!mode.overlay());
+        mode.report(0, false, true);
+        assert!(mode.overlay());
+        mode.show_id = 1;
+        mode.requested = Some(false);
+        mode.report(0, false, true);
+        assert!(!mode.overlay());
+        mode.report(1, false, false);
+        assert!(!mode.overlay());
+    }
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 pub(super) enum Request {
     Settings(u64, Box<Settings>, bool),
     Editing(bool),
     Capture(CaptureCommand, i64),
-    Windows { generation: u64, handles: Vec<usize>, overlay: usize },
+    Windows { generation: u64, handles: Vec<usize>, overlay: usize, show_id: u64, opening: bool },
     Protected(u64),
     Message(String),
     Trim(PathBuf, f64, f64),
@@ -52,12 +76,35 @@ pub(super) struct Snapshot {
 pub(super) enum Event {
     Hello { overlay: bool, state: Box<Snapshot>, test: Option<PathBuf> },
     State(Box<Snapshot>),
-    Show(bool),
+    Show(bool, u64),
+    CheckSwitch(bool),
     Protect(u64),
     Hide,
     CheckClip,
     CheckMode,
     CheckLastEdit,
+}
+
+/// During start-up, the hidden root reports its capture-exclusion handle
+/// before the overlay exists. A stale report cannot complete a newer Show.
+#[derive(Default)]
+struct Mode {
+    actual: bool,
+    requested: Option<bool>,
+    show_id: u64,
+}
+
+impl Mode {
+    fn report(&mut self, show_id: u64, opening: bool, overlay: bool) {
+        self.actual = overlay;
+        if self.show_id == show_id {
+            self.requested = opening.then_some(true);
+        }
+    }
+
+    fn overlay(&self) -> bool {
+        self.requested.unwrap_or(self.actual)
+    }
 }
 
 struct Frontend {
@@ -66,21 +113,25 @@ struct Frontend {
     windows: Vec<WindowHandle>,
     generation: u64,
     rev: u64,
-    overlay: bool,
+    mode: Mode,
     closing: Option<Instant>,
     sent: Instant,
     ready: bool,
-    actual_overlay: bool,
     started: Instant,
 }
 impl Frontend {
     fn send(&self, event: Event) -> Result<()> {
-        self.pipe.tx.try_send(event).map_err(|_| anyhow::anyhow!("Панель VOID не отвечает"))
+        let control = matches!(event, Event::Hide | Event::Protect(_));
+        self.pipe.tx.post(event, control, |prev, next| {
+            matches!((prev, next), (Event::State(_), Event::State(_)))
+        })
     }
     fn close(&mut self) {
         if self.closing.is_none() {
             self.closing = Some(Instant::now());
-            let _ = self.send(Event::Hide);
+            if let Err(e) = self.send(Event::Hide) {
+                log(&format!("Не удалось закрыть панель штатно · {e}"));
+            }
         }
     }
 }
@@ -101,6 +152,9 @@ struct Pending {
     since: Instant,
 }
 
+// Editing, capture protection, export, diagnostics and shutdown are
+// independent concurrent states, not alternatives in one state machine.
+#[expect(clippy::struct_excessive_bools)]
 struct Host {
     settings: Settings,
     live: Option<Settings>,
@@ -375,8 +429,11 @@ impl Host {
                 return Ok(());
             }
             win::desktop::allow_foreground(ui.process.id());
-            ui.overlay = overlay;
-            return ui.send(Event::Show(overlay));
+            let id = ui.mode.show_id.wrapping_add(1);
+            ui.send(Event::Show(overlay, id))?;
+            ui.mode.show_id = id;
+            ui.mode.requested = Some(overlay);
+            return Ok(());
         }
         let mut cmd = Command::new(std::env::current_exe()?);
         cmd.arg("--frontend").stderr(std::process::Stdio::null());
@@ -393,11 +450,10 @@ impl Host {
             windows: Vec::new(),
             generation: 0,
             rev: 0,
-            overlay,
+            mode: Mode { requested: Some(overlay), ..Mode::default() },
             closing: None,
             sent: Instant::now(),
             ready: false,
-            actual_overlay: false,
             started: Instant::now(),
         });
         log(&format!("UI start pid={pid} overlay={overlay}"));
@@ -451,8 +507,8 @@ impl Host {
     }
     fn action(&mut self, index: i32, ts: i64) -> Result<()> {
         match index {
-            4 if self.ui.as_ref().is_some_and(|ui| ui.overlay && ui.closing.is_none()) => {
-                self.hide()
+            4 if self.ui.as_ref().is_some_and(|ui| ui.mode.overlay() && ui.closing.is_none()) => {
+                self.hide();
             }
             4 | 16 => self.open(true)?,
             6 => self.open(false)?,
@@ -466,7 +522,10 @@ impl Host {
             }
             7 => self.quitting = true,
             10..=14 => {
-                let key = self.settings.keys.get((index - 10) as usize).map_or("", String::as_str);
+                let key = usize::try_from(index - 10)
+                    .ok()
+                    .and_then(|i| self.settings.keys.get(i))
+                    .map_or("", String::as_str);
                 self.say(format!("Сочетание {key} занято. Измените его в разделе «Клавиши»"));
             }
             _ => {
@@ -645,7 +704,7 @@ impl Host {
             Request::Capture(cmd, ts) => self.capture(cmd, ts)?,
             Request::Protected(epoch) if epoch == self.epoch => self.start_pending()?,
             Request::Protected(_) => {}
-            Request::Windows { generation, handles, overlay } => {
+            Request::Windows { generation, handles, overlay, show_id, opening } => {
                 ensure!(
                     handles.len() <= 20
                         && !handles.contains(&0)
@@ -656,16 +715,18 @@ impl Host {
                     ui.generation = generation;
                     ui.windows = handles.into_iter().map(WindowHandle).collect();
                     ui.ready = true;
-                    ui.actual_overlay = overlay != 0;
+                    ui.mode.report(show_id, opening, overlay != 0);
                     win::desktop::set_ui_overlay(WindowHandle(overlay));
                 }
                 self.invalidate_filter();
             }
             Request::Message(text) => self.say(text),
             Request::Trim(path, start, end) => {
+                let root = PathBuf::from(&self.settings.dir);
+                files::check_clip_path(&root, &path)?;
                 let tx = self.tx.clone().context("Канал экспорта закрыт")?;
                 std::thread::Builder::new().name("void-export".into()).spawn(move || {
-                    let _ = tx.send(files::remux(&path, Some((start, end))));
+                    let _ = tx.send(files::remux_in_library(&root, &path, Some((start, end))));
                 })?;
                 self.say("Сохраняю копию");
             }
@@ -677,8 +738,9 @@ impl Host {
                 let dir = self.settings.dir.clone();
                 let tx = self.tx.clone().context("Канал экспорта закрыт")?;
                 std::thread::Builder::new().name("void-recover".into()).spawn(move || {
-                    for path in files::gallery(std::path::Path::new(&dir)).1 {
-                        let _ = tx.send(files::remux(&path, None));
+                    let root = std::path::Path::new(&dir);
+                    for path in files::gallery(root).1 {
+                        let _ = tx.send(files::remux_in_library(root, &path, None));
                     }
                     let _ = tx.send(Ok("Восстановление завершено".to_owned()));
                 })?;

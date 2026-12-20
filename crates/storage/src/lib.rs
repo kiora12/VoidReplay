@@ -1,6 +1,6 @@
 // Module: void-storage
 // Purpose: Disk export jobs for instant clips and continuous recordings, atomic publication with embedded MP4 metadata, ffprobe validation, remux/trim/recovery, gallery scan, and preview frame decoding.
-// Key items: WriteCommand, Results, Job, tmp, metadata, remux, gallery, extract_preview_frame.
+// Key items: WriteCommand, Results, Job, tmp, metadata, remux_in_library, gallery, extract_preview_frame.
 // Notes: Writes *.partial.mp4 first, verifies streams/duration via ffprobe in a child process with timeout, atomically renames without overwriting, and never uses unsafe code.
 
 // Keep pub(super) explicit on the internal file APIs, even if a module
@@ -175,6 +175,8 @@ fn check(path: &Path, streams: Option<usize>) -> Result<f64, StorageError> {
             .args([
                 "-v",
                 "error",
+                "-protocol_whitelist",
+                "file",
                 "-show_entries",
                 "format=duration:stream=codec_type",
                 "-of",
@@ -216,6 +218,8 @@ fn check(path: &Path, streams: Option<usize>) -> Result<f64, StorageError> {
                     "-v",
                     "error",
                     "-xerror",
+                    "-protocol_whitelist",
+                    "file",
                     "-threads",
                     "2",
                     "-ss",
@@ -325,13 +329,47 @@ fn publish(
     Ok(format!("Видео сохранено · {len:.1} с"))
 }
 
-pub fn remux(src: &Path, trim: Option<(f64, f64)>) -> Result<String, StorageError> {
-    folders::check_file(src)?;
+/// Accept only a finished clip from the currently selected library.
+pub fn check_clip_path(root: &Path, path: &Path) -> Result<(), StorageError> {
+    folders::library_file(root, path, false)
+}
+
+/// Own only the new remux output. A failed operation must never remove the
+/// input, including a partial recording that may still be recoverable.
+struct CopyOutput {
+    path: PathBuf,
+    pending: bool,
+}
+
+impl Drop for CopyOutput {
+    fn drop(&mut self) {
+        if self.pending {
+            let _ = fs::remove_file(&self.path);
+        }
+    }
+}
+
+pub fn remux_in_library(
+    root: &Path,
+    src: &Path,
+    trim: Option<(f64, f64)>,
+) -> Result<String, StorageError> {
+    folders::library_file(root, src, trim.is_none())?;
+    let game_folder =
+        src.parent().filter(|dir| *dir != root).and_then(Path::file_name).and_then(|s| s.to_str());
+    remux_copy(src, trim, game_folder)
+}
+
+fn remux_copy(
+    src: &Path,
+    trim: Option<(f64, f64)>,
+    game_folder: Option<&str>,
+) -> Result<String, StorageError> {
     let meta = metadata(src);
     let parent = src.parent().ok_or_else(|| StorageError::msg("Нет каталога"))?;
-    let dst = tmp(parent, if trim.is_some() { "Copy" } else { "Recovered" })?;
     let mut cmd = tool("ffmpeg")?;
-    cmd.args(["-nostdin", "-v", "error", "-y"]);
+    let allowed = if trim.is_some() { "file" } else { "file,subfile" };
+    cmd.args(["-nostdin", "-v", "error", "-y", "-protocol_whitelist", allowed]);
     let mut offset = 0.0_f64;
     if let Some((start_s, end_s)) = trim {
         if !(start_s.is_finite() && end_s.is_finite() && start_s >= 0.0 && end_s > start_s) {
@@ -342,6 +380,8 @@ pub fn remux(src: &Path, trim: Option<(f64, f64)>) -> Result<String, StorageErro
                 .args([
                     "-v",
                     "error",
+                    "-protocol_whitelist",
+                    "file",
                     "-select_streams",
                     "v:0",
                     "-read_intervals",
@@ -364,6 +404,9 @@ pub fn remux(src: &Path, trim: Option<(f64, f64)>) -> Result<String, StorageErro
             .unwrap_or("0")
             .parse::<f64>()?
             .max(0.0);
+        if !offset.is_finite() || offset >= end_s {
+            return Err(StorageError::msg("Нет ключевого кадра до конца фрагмента"));
+        }
         cmd.args(["-ss", &format!("{offset:.6}"), "-i"])
             .arg(src)
             .args(["-t", &format!("{:.6}", end_s - offset)]);
@@ -376,9 +419,13 @@ pub fn remux(src: &Path, trim: Option<(f64, f64)>) -> Result<String, StorageErro
             cmd.arg("-i").arg(src);
         }
     }
+    let mut dst = CopyOutput {
+        path: tmp(parent, if trim.is_some() { "Copy" } else { "Recovered" })?,
+        pending: true,
+    };
     run_command(
         cmd.args(["-map", "0:v:0", "-map", "0:a?", "-c", "copy", "-movflags", "+faststart"])
-            .arg(&dst),
+            .arg(&dst.path),
         Duration::from_secs(600),
     )?;
     #[allow(clippy::cast_precision_loss)]
@@ -396,8 +443,15 @@ pub fn remux(src: &Path, trim: Option<(f64, f64)>) -> Result<String, StorageErro
             micros
         })
         .collect();
-    let game = meta.get("game").and_then(Value::as_str).unwrap_or("VOID");
-    publish(&dst, &marks, game, None)
+    let game = meta
+        .get("game")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty() && *s != "VOID")
+        .or(game_folder)
+        .unwrap_or("VOID");
+    let saved = publish(&dst.path, &marks, game, None)?;
+    dst.pending = false;
+    Ok(saved)
 }
 
 pub fn extract_preview_frame(
@@ -504,6 +558,34 @@ mod tests {
     use super::*;
 
     #[test]
+    fn failed_exports_keep_only_the_originals() -> Result<(), StorageError> {
+        let root = std::env::temp_dir().join(format!(
+            "void-bad-export-{}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_micros()
+        ));
+        fs::create_dir(&root)?;
+        let clip = root.join("VOID_Original.mp4");
+        let partial = root.join("VOID_Original.partial.mp4");
+        for file in [&clip, &partial] {
+            fs::write(file, b"invalid movie")?;
+        }
+        assert!(remux_in_library(&root, &clip, Some((4., 2.))).is_err());
+        assert!(remux_in_library(&root, &clip, Some((f64::NAN, 2.))).is_err());
+        assert!(remux_in_library(&root, &partial, None).is_err());
+        let staged = CopyOutput { path: tmp(&root, "Copy")?, pending: true };
+        fs::write(&staged.path, b"incomplete")?;
+        drop(staged);
+        assert_eq!(gallery(&root).1.as_slice(), std::slice::from_ref(&partial));
+        for file in [clip, partial] {
+            assert_eq!(fs::read(&file)?, b"invalid movie");
+            fs::remove_file(file)?;
+        }
+        fs::remove_dir(root)?;
+        Ok(())
+    }
+
+    #[test]
     fn checked_preview_buffer_sizes() {
         assert_eq!(frame_bytes(224, 126), Some(112_896));
         assert_eq!(frame_bytes(0, 126), None);
@@ -531,7 +613,9 @@ mod tests {
         assert_eq!(extract_preview_frame(&stem, 0.2, 224, 126)?.len(), 112_896);
         fs::write(stem.with_extension("json"), br#"{"marks":[0.05,2.4,6.7]}"#)?;
         let original = fs::read(&stem)?;
-        remux(&stem, Some((1.45, 3.8)))?;
+        assert!(remux_in_library(&dir, &stem, Some((4., 2.))).is_err());
+        assert_eq!(gallery(&dir).1.len(), 0);
+        remux_in_library(&dir, &stem, Some((1.45, 3.8)))?;
         let copy = gallery(&dir).0.into_iter().map(|c| c.path).find(|f| *f != stem).unwrap();
         let length = check(&copy, Some(3))?;
         assert!((2.3..=3.9).contains(&length));
@@ -554,7 +638,7 @@ mod tests {
         )?;
         let n = fs::metadata(&damaged)?.len();
         fs::OpenOptions::new().write(true).open(&damaged)?.set_len(n - n / 5)?;
-        remux(&damaged, None)?;
+        remux_in_library(&dir, &damaged, None)?;
         assert_eq!(fs::metadata(&damaged)?.len(), n - n / 5);
         let (clips, partials) = gallery(&dir);
         assert_eq!(clips.len(), 3);
@@ -564,6 +648,7 @@ mod tests {
             assert!(embedded::read(&clip.path)?.is_some());
             assert!(!clip.path.with_extension("json").exists());
             assert!(clip.duration > 0.);
+            assert_eq!(metadata(&clip.path)["game"], "fixture");
         }
         Ok(())
     }

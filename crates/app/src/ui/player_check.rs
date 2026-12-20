@@ -23,6 +23,7 @@ pub(super) struct Check {
     since: Instant,
     shot: Arc<AtomicUsize>,
     step: u8,
+    round: u8,
     probe: Option<AudioProbe>,
     steady: Option<(Instant, u64, u64)>,
 }
@@ -67,6 +68,7 @@ impl Check {
             since: Instant::now(),
             shot: Arc::default(),
             step: 0,
+            round: 1,
             probe: None,
             steady: None,
         }))
@@ -82,6 +84,7 @@ impl Check {
         Ok(())
     }
     fn open(&mut self, app: &mut VoidApp, ctx: &egui::Context, overlay: bool) -> Result<()> {
+        self.shot.store(0, Ordering::Release);
         app.set_visible(ctx, true, overlay);
         ensure!(app.visible && app.overlay == overlay, "Окно плеера недоступно");
         app.clips = vec![self.clip.clone()].into();
@@ -130,6 +133,15 @@ impl Check {
                     "Для проверки нужен клип с двумя звуковыми дорожками · {p:?}"
                 );
                 self.screenshot(ctx);
+                app.control(ctx, PlayerCommand::Track(u32::MAX));
+                self.step = 5;
+            }
+            5 if p.warning.is_some() => {
+                ensure!(
+                    p.error.is_none() && p.track == 0 && p.texture.is_some(),
+                    "Сброс после неверной дорожки"
+                );
+                log(&format!("PLAYER CONTROL PASS · round {} · {:?}", self.round, p.warning));
                 app.control(ctx, PlayerCommand::Pause(true));
                 app.control(ctx, PlayerCommand::Seek(5.));
                 self.step = 1;
@@ -151,19 +163,33 @@ impl Check {
                     "Не получен кадр интерфейса"
                 );
                 ensure!(
-                    !p.paused && !p.muted && p.track == 1 && p.position > 6.,
+                    p.warning.is_none() && !p.paused && !p.muted && p.track == 1 && p.position > 6.,
                     "Проверка воспроизведения после перемотки не пройдена"
                 );
                 if self.phase == 3 {
-                    let v = app
+                    let (regions, panes) = app
                         .overlay_view
                         .lock()
-                        .map(|view| view.regions.clone())
+                        .map(|view| (view.regions.clone(), view.panes.clone()))
                         .map_err(|_| anyhow::anyhow!("Ошибка оверлея"))?;
                     ensure!(
-                        v.len() >= 6 && win::desktop::test_overlay_regions(app.overlay_window, &v),
+                        regions.len() >= 6
+                            && win::desktop::test_overlay_regions(app.overlay_window, &regions),
                         "Не виден плеер оверлея"
                     );
+                    let screen = ctx.input_for(overlay_id(), |i| {
+                        i.content_rect().size() * i.pixels_per_point()
+                    });
+                    ensure!(
+                        panes.iter().all(|r| {
+                            let [left, top, right, bottom, _] = *r;
+                            let width = f32::from(u16::try_from(right - left).unwrap_or(u16::MAX));
+                            let height = f32::from(u16::try_from(bottom - top).unwrap_or(u16::MAX));
+                            width < screen.x || height < screen.y
+                        }),
+                        "Размытие закрывает весь экран"
+                    );
+                    log(&format!("PLAYER OVERLAY PASS · panes={panes:?}"));
                 }
                 self.step = 4;
             }
@@ -200,6 +226,7 @@ impl Check {
         }
         Ok(())
     }
+    #[expect(clippy::too_many_lines, reason = "ordered playback and recording test phases")]
     fn advance(&mut self, app: &mut VoidApp, ctx: &egui::Context) -> Result<bool> {
         let t = self.since.elapsed().as_secs_f64();
         let bench = self.source.is_some();
@@ -284,6 +311,10 @@ impl Check {
                 self.open(app, ctx, false)?;
             }
             2 => self.open(app, ctx, true)?,
+            3 if !bench && self.round == 1 => {
+                self.round += 1;
+                self.open(app, ctx, false)?;
+            }
             3 => {
                 app.set_visible(ctx, false, false);
                 ensure!(

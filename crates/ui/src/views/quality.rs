@@ -124,7 +124,7 @@ pub(super) fn range<N: egui::emath::Numeric + std::fmt::Display>(
     changed
 }
 
-fn choose_video(cfg: &mut Settings, fps: i32, fast: bool) {
+const fn choose_video(cfg: &mut Settings, fps: i32, fast: bool) {
     cfg.width = 1920;
     cfg.height = 1080;
     cfg.fps = fps;
@@ -136,7 +136,7 @@ fn choose_video(cfg: &mut Settings, fps: i32, fast: bool) {
     cfg.fast_nvenc = fast;
 }
 
-fn profile(cfg: &mut Settings) {
+const fn profile(cfg: &mut Settings) {
     choose_video(cfg, 60, false);
     cfg.mbps = 20;
     cfg.bitrates = [320, 128, 192];
@@ -166,7 +166,7 @@ fn per_hour(cfg: &Settings) -> String {
 fn modes(ui: &mut Ui, c: Colors, cfg: &mut Settings) -> bool {
     let mut changed = false;
     ui.horizontal(|ui| {
-        let width = (ui.available_width() - 2. * ui.spacing().item_spacing.x) / 3.;
+        let width = (-2_f32).mul_add(ui.spacing().item_spacing.x, ui.available_width()) / 3.;
         for (name, fps, fast) in
             [("Экономный", 30, false), ("Обычный", 60, false), ("Лёгкий 60", 60, true)]
         {
@@ -217,7 +217,10 @@ fn modes(ui: &mut Ui, c: Colors, cfg: &mut Settings) -> bool {
     changed
 }
 
-#[allow(clippy::too_many_lines)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "the video and replay controls apply one coherent settings update per frame"
+)]
 pub fn render(ui: &mut Ui, state: &UiState, commands: &mut Vec<UiCommand>) {
     let mut cfg = state.settings.clone();
     let c = theme::colors(&cfg.theme, &cfg.accent);
@@ -363,7 +366,8 @@ pub fn render(ui: &mut Ui, state: &UiState, commands: &mut Vec<UiCommand>) {
                 ui.add(Label::new(&cfg.dir).truncate()).on_hover_text(&cfg.dir);
                 let mut space = per_hour(&cfg);
                 if let Some(free) = state.free_bytes {
-                    space.push_str(&format!(" · Свободно {}", format_bytes(free)));
+                    space.push_str(" · Свободно ");
+                    space.push_str(&format_bytes(free));
                 }
                 hint(ui, c, &space);
             },

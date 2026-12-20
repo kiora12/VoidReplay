@@ -244,18 +244,15 @@ fn draw_binding(ui: &Ui, rect: Rect, raw: &str, c: Colors, hovered: bool) {
     }
 }
 
-pub fn render(ui_state: &mut VoidUi, ui: &mut Ui, state: &UiState, commands: &mut Vec<UiCommand>) {
-    let mut cfg = state.settings.clone();
-    let c = colors(&cfg.theme, &cfg.accent);
+fn global_toggle(ui: &mut Ui, c: Colors, cfg: &mut Settings, live: Option<&Settings>) -> bool {
     let mut changed = false;
-    ui.spacing_mut().item_spacing.y = 0.;
     card(ui, c, |ui| {
         ui.horizontal(|ui| {
             let (info, _) = ui.allocate_exact_size(
                 vec2((ui.available_width() - ui.spacing().item_spacing.x - 42.).max(0.), 38.),
                 Sense::hover(),
             );
-            let monitor = state.live.as_ref().unwrap_or(&cfg).source.starts_with("m:");
+            let monitor = live.unwrap_or(cfg).source.starts_with("m:");
             let title = if monitor {
                 "Глобальные клавиши для окна игры"
             } else {
@@ -277,9 +274,18 @@ pub fn render(ui_state: &mut VoidUi, ui: &mut Ui, state: &UiState, commands: &mu
                 false,
                 c.sub,
             );
-            changed |= toggle(ui, &mut cfg.global, c.accent);
+            changed = toggle(ui, &mut cfg.global, c.accent);
         });
     });
+    changed
+}
+
+pub fn render(ui_state: &mut VoidUi, ui: &mut Ui, state: &UiState, commands: &mut Vec<UiCommand>) {
+    let mut cfg = state.settings.clone();
+    let c = colors(&cfg.theme, &cfg.accent);
+    let mut changed = false;
+    ui.spacing_mut().item_spacing.y = 0.;
+    changed |= global_toggle(ui, c, &mut cfg, state.live.as_ref());
     ui.add_space(14.);
     let (title, _) = ui.allocate_exact_size(vec2(ui.available_width(), 38.), Sense::hover());
     label(
@@ -352,12 +358,13 @@ pub fn render(ui_state: &mut VoidUi, ui: &mut Ui, state: &UiState, commands: &mu
 fn key_selector(editor: &mut HotkeyEditor, ui: &mut Ui, c: Colors) {
     let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 38.), Sense::hover());
     let mut left = row.left();
-    for (idx, (name, width)) in
-        [("Ctrl", 53.), ("Alt", 48.), ("Shift", 59.)].into_iter().enumerate()
+    let mut changed = false;
+    for ((name, width), modifier) in
+        [("Ctrl", 53.), ("Alt", 48.), ("Shift", 59.)].into_iter().zip(&mut editor.modifiers)
     {
         let rect = Rect::from_min_size(egui::pos2(left, row.top()), vec2(width, 38.));
-        let enabled = editor.modifiers[idx];
-        let response = hit(ui, rect, ("modifier", idx), true);
+        let enabled = *modifier;
+        let response = hit(ui, rect, ("modifier", name), true);
         let color = if enabled { c.accent } else { c.fg };
         let line = if enabled || response.hovered() { c.accent } else { c.line };
         ui.painter().rect(
@@ -369,10 +376,13 @@ fn key_selector(editor: &mut HotkeyEditor, ui: &mut Ui, c: Colors) {
         );
         label(ui, rect.center(), Align2::CENTER_CENTER, name, 14., true, color);
         if response.clicked() {
-            editor.modifiers[idx] = !enabled;
-            editor.manual();
+            *modifier = !enabled;
+            changed = true;
         }
         left += width + 8.;
+    }
+    if changed {
+        editor.manual();
     }
     let rect = Rect::from_min_max(egui::pos2(left, row.top()), row.max);
     let mut child = ui.new_child(
@@ -385,7 +395,7 @@ fn key_selector(editor: &mut HotkeyEditor, ui: &mut Ui, c: Colors) {
         .height(216.)
         .selected_text(editor.key.clone())
         .icon(move |ui, r, _, open| {
-            icon(ui.painter(), r.center(), if open { "up" } else { "down" }, 16., c.fg)
+            icon(ui.painter(), r.center(), if open { "up" } else { "down" }, 16., c.fg);
         })
         .show_ui(&mut child, |ui| {
             ui.spacing_mut().interact_size.y = 29.;
@@ -523,6 +533,7 @@ mod tests {
         assert!(editor.validate(&cfg).unwrap_err().contains("оверлей"));
         let editor = HotkeyEditor::from_binding(4, "Ctrl+Shift+K");
         assert_eq!(editor.formatted(), "Ctrl+Shift+K");
+        assert!(HotkeyEditor::from_binding(usize::MAX, "Alt+K").validate(&cfg).is_err());
     }
 
     #[test]
@@ -547,7 +558,7 @@ mod tests {
             vec![press(Key::Enter, Key::Enter, egui::Modifiers::NONE)],
         ] {
             ctx.run_ui(egui::RawInput { events, ..Default::default() }, |_| {
-                render_dialog(&mut ui, &ctx, &state, &mut commands)
+                render_dialog(&mut ui, &ctx, &state, &mut commands);
             })
             .drop_without_applying_deltas();
         }

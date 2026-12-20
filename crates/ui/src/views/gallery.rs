@@ -9,7 +9,7 @@ use void_core::ClipInfo;
 
 use crate::{
     Playback, PlayerCommand, Tab, UiCommand, UiState, VoidUi,
-    design::{Action, Kind, card, clipped, glass, hit, label, shell},
+    design::{Action, Kind, card, clipped, fraction, glass, hit, label, shell},
     format_bytes, format_duration_mmss,
     icons::icon,
     theme::{Colors, RED, colors},
@@ -341,7 +341,8 @@ fn clip_row(
         details = format!("{time} · {details}");
     }
     if !clip.marks.is_empty() {
-        details.push_str(&format!(" · Меток {}", clip.marks.len()));
+        details.push_str(" · Меток ");
+        details.push_str(&clip.marks.len().to_string());
     }
     let w = (r.width() - 232.).max(0.);
     clipped(
@@ -445,25 +446,21 @@ fn video(ui: &mut Ui, playback: Option<&Playback>, height: f32, c: Colors) -> bo
         return false;
     };
     let [width, height] = p.size;
-    let size = vec2(width.max(1) as f32, height.max(1) as f32);
+    let extent = |value: u32| f32::from(u16::try_from(value.max(1)).unwrap_or(u16::MAX));
+    let size = vec2(extent(width), extent(height));
     let scale = (screen.width() / size.x).min(screen.height() / size.y);
     let frame = Rect::from_center_size(screen.center(), scale * size);
     egui::Image::new((texture, frame.size())).corner_radius(13).paint_at(ui, frame);
     let response = hit(ui, screen, "toggle-video", true);
-    if p.paused || p.ended {
+    // End snapshots are transient during automatic looping.
+    if p.paused && !p.ended {
         ui.painter().circle_filled(screen.center(), 31., Color32::from_black_alpha(155));
         ui.painter().circle_stroke(
             screen.center(),
             31.,
             Stroke::new(1., Color32::from_white_alpha(86)),
         );
-        icon(
-            ui.painter(),
-            screen.center(),
-            if p.ended { "replay" } else { "play" },
-            28.,
-            Color32::WHITE,
-        );
+        icon(ui.painter(), screen.center(), "play", 28., Color32::WHITE);
     }
     ui.painter().rect_stroke(screen, 14, Stroke::new(1., c.line), StrokeKind::Inside);
     response.clicked()
@@ -502,13 +499,13 @@ fn timeline(ui: &mut Ui, player: &mut ClipPlayer, c: Colors, commands: &mut Vec<
             request = true;
         }
     }
-    let x = rail.left() + (player.position / duration).clamp(0., 1.) as f32 * rail.width();
+    let x = fraction(player.position / duration).mul_add(rail.width(), rail.left());
     let y = rail.center().y;
     ui.painter().hline(rail.x_range(), y, Stroke::new(4., Color32::from_white_alpha(42)));
     ui.painter().hline(rail.left()..=x, y, Stroke::new(4., c.accent));
     for &mark in &player.clip.marks {
         if mark.is_finite() && (0.0..=duration).contains(&mark) {
-            let at = rail.left() + (mark / duration) as f32 * rail.width();
+            let at = fraction(mark / duration).mul_add(rail.width(), rail.left());
             ui.painter().vline(at, y - 4.5..=y + 4.5, Stroke::new(2., c.fg));
         }
     }
@@ -584,7 +581,7 @@ fn audio_controls(ui: &mut Ui, area: Rect, p: &Playback, c: Colors, commands: &m
         }
         commands.push(UiCommand::Player(PlayerCommand::Mute(!silent)));
     }
-    let mut volume = p.volume.clamp(0., 1.) as f32;
+    let mut volume = fraction(p.volume);
     let response = ui
         .interact(
             slider.expand2(vec2(5., 0.)),
@@ -602,7 +599,7 @@ fn audio_controls(ui: &mut Ui, area: Rect, p: &Playback, c: Colors, commands: &m
         commands.push(UiCommand::Player(PlayerCommand::Volume(f64::from(volume))));
     }
     let y = slider.center().y;
-    let x = slider.left() + volume * slider.width();
+    let x = volume.mul_add(slider.width(), slider.left());
     let fill = if p.muted { c.sub } else { c.accent };
     ui.painter().hline(slider.x_range(), y, Stroke::new(3., Color32::from_white_alpha(46)));
     ui.painter().hline(slider.left()..=x, y, Stroke::new(3., fill));
@@ -632,9 +629,7 @@ fn transport(
         timeline(ui, player, c, commands);
         let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 43.), Sense::hover());
         let toggle = Rect::from_center_size(row.left_center() + vec2(19., 0.), vec2(38., 38.));
-        let (glyph, hint) = if p.ended {
-            ("replay", "С начала")
-        } else if p.paused {
+        let (glyph, hint) = if p.paused && !p.ended {
             ("play", "Продолжить")
         } else {
             ("pause", "Пауза")
@@ -748,7 +743,7 @@ fn title_bar(ui: &mut Ui, clip: &ClipInfo, c: Colors, commands: &mut Vec<UiComma
     );
     icon(ui.painter(), badge.center(), "film", 21., c.accent);
     let button = |i: f32| {
-        Rect::from_center_size(row.right_center() - vec2(18. + i * 44., 0.), vec2(36., 36.))
+        Rect::from_center_size(row.right_center() - vec2(i.mul_add(44., 18.), 0.), vec2(36., 36.))
     };
     let caption = Rect::from_min_max(
         badge.right_top() + vec2(12., 0.),
@@ -823,6 +818,71 @@ fn toggle_playback(p: &Playback, commands: &mut Vec<UiCommand>) {
     commands.push(UiCommand::Player(PlayerCommand::Pause(!p.paused && !p.ended)));
 }
 
+fn player_frame(ui: &mut Ui, width: f32, height: f32, c: Colors) {
+    ui.set_width(width);
+    // Modal's default area height (400 pt) otherwise becomes the scroll viewport
+    // ceiling, including on subsequent passes and when resizing a previous clip.
+    ui.set_max_height(height);
+    let top = ui.min_rect().left_top();
+    let header = Rect::from_min_size(top - vec2(16., 12.), vec2(width + 32., 72.));
+    glass(ui, header, c.accent.gamma_multiply(0.08), Color32::TRANSPARENT, 20);
+    ui.painter().hline(
+        top.x..=top.x + width,
+        header.top(),
+        Stroke::new(1., Color32::from_white_alpha(28)),
+    );
+    ui.spacing_mut().item_spacing.y = 0.;
+    // Keep the transparent player dark and legible, including its menus in the light theme.
+    let v = ui.visuals_mut();
+    v.override_text_color = Some(c.fg);
+    v.window_fill = Color32::from_rgb(35, 34, 52);
+    v.extreme_bg_color = c.field;
+    for w in [
+        &mut v.widgets.inactive,
+        &mut v.widgets.hovered,
+        &mut v.widgets.open,
+        &mut v.widgets.active,
+    ] {
+        w.bg_fill = Color32::from_rgb(50, 49, 69);
+        w.weak_bg_fill = Color32::from_rgba_unmultiplied(195, 191, 255, 22);
+        w.fg_stroke.color = c.fg;
+        w.bg_stroke = Stroke::new(1., c.line);
+    }
+}
+
+const NOTICE_HEIGHT: f32 = 28.;
+
+fn player_notice(ui: &mut Ui, text: &str) {
+    ui.add_space(4.);
+    let (row, hover) =
+        ui.allocate_exact_size(vec2(ui.available_width(), NOTICE_HEIGHT - 4.), Sense::hover());
+    let tint = Color32::from_rgb(255, 199, 134);
+    ui.painter().rect_filled(row, 8, tint.gamma_multiply(0.08));
+    clipped(ui, row.shrink2(vec2(8., 0.)), text, 12., false, tint);
+    hover.on_hover_text(text);
+}
+
+fn restart_on_end(
+    playback: Option<&Playback>,
+    player: &mut ClipPlayer,
+    commands: &mut Vec<UiCommand>,
+    first_command: usize,
+) {
+    // The native player rewinds on resume after MediaEnded. A snapshot can span
+    // several egui passes until the worker acknowledges that one command.
+    if playback.is_some_and(|p| p.ended && p.error.is_none())
+        && !player.restart_sent
+        && !player.dragging
+    {
+        player.restart_sent = true;
+        if commands.iter().skip(first_command).all(|cmd| {
+            !matches!(cmd, UiCommand::Player(PlayerCommand::Pause(_) | PlayerCommand::Seek(_)))
+        }) {
+            commands.push(UiCommand::Player(PlayerCommand::Pause(false)));
+        }
+    }
+}
+
 pub fn render_player(
     ui_state: &mut VoidUi,
     ctx: &Context,
@@ -839,7 +899,18 @@ pub fn render_player(
     }
     let c = colors("glass", &state.settings.accent);
     let height = (ctx.content_rect().height() - 70.).max(260.);
-    let controls = if player.clip.marks.is_empty() { 207. } else { 247. };
+    let available = playback.filter(|p| p.error.is_none());
+    let system_audio = state.status.active
+        && state.live.as_ref().is_some_and(|s| s.audio == "system")
+        && available.is_some_and(|p| !p.muted && p.volume > 0. && p.tracks > 0);
+    let notices = [
+        available.and_then(|p| p.warning.as_deref()),
+        system_audio.then_some("Звук плеера может попасть в запись Windows"),
+    ];
+    let mut controls = if player.clip.marks.is_empty() { 207. } else { 247. };
+    for _ in notices.iter().flatten() {
+        controls += NOTICE_HEIGHT;
+    }
     let width = (ctx.content_rect().width() - 86.)
         .clamp(430., 960.)
         .min(((height - controls) * 16. / 9.).max(530.));
@@ -859,35 +930,7 @@ pub fn render_player(
                 .stroke(Stroke::new(1.2, Color32::from_white_alpha(60))),
         )
         .show(ctx, |ui| {
-            ui.set_width(width);
-            // Modal's default area height (400 pt) otherwise becomes the scroll viewport
-            // ceiling, including on subsequent passes and when resizing a previous clip.
-            ui.set_max_height(height);
-            let top = ui.min_rect().left_top();
-            let header = Rect::from_min_size(top - vec2(16., 12.), vec2(width + 32., 72.));
-            glass(ui, header, c.accent.gamma_multiply(0.08), Color32::TRANSPARENT, 20);
-            ui.painter().hline(
-                top.x..=top.x + width,
-                header.top(),
-                Stroke::new(1., Color32::from_white_alpha(28)),
-            );
-            ui.spacing_mut().item_spacing.y = 0.;
-            // Keep the transparent player dark and legible, including its menus in the light theme.
-            let v = ui.visuals_mut();
-            v.override_text_color = Some(c.fg);
-            v.window_fill = Color32::from_rgb(35, 34, 52);
-            v.extreme_bg_color = c.field;
-            for w in [
-                &mut v.widgets.inactive,
-                &mut v.widgets.hovered,
-                &mut v.widgets.open,
-                &mut v.widgets.active,
-            ] {
-                w.bg_fill = Color32::from_rgb(50, 49, 69);
-                w.weak_bg_fill = Color32::from_rgba_unmultiplied(195, 191, 255, 22);
-                w.fg_stroke.color = c.fg;
-                w.bg_stroke = Stroke::new(1., c.line);
-            }
+            player_frame(ui, width, height, c);
             close |= title_bar(ui, &player.clip, c, commands);
             ui.add_space(12.);
             egui::ScrollArea::vertical()
@@ -896,7 +939,7 @@ pub fn render_player(
                 .id_salt(("player", &player.clip.path))
                 .show(ui, |ui| {
                     let mut toggle = video(ui, playback, image_height, c);
-                    if let Some(p) = playback.filter(|p| p.error.is_none()) {
+                    if let Some(p) = available {
                         if !player.trim_open && !egui::Popup::is_any_open(ctx) {
                             toggle |= ctx.input_mut(|input| {
                                 input.consume_key(egui::Modifiers::NONE, egui::Key::Space)
@@ -907,24 +950,8 @@ pub fn render_player(
                             toggle_playback(p, commands);
                         }
                         marks(ui, &mut player, c, commands);
-                        if state.status.active
-                            && state.live.as_ref().is_some_and(|s| s.audio == "system")
-                            && !p.muted
-                            && p.volume > 0.
-                            && p.tracks > 0
-                        {
-                            let hint = Rect::from_min_size(
-                                ui.next_widget_position() + vec2(200., 5.),
-                                vec2(ui.available_width() - 200., 34.),
-                            );
-                            clipped(
-                                ui,
-                                hint,
-                                "Звук плеера может попасть в запись Windows",
-                                12.,
-                                false,
-                                Color32::from_rgb(255, 199, 134),
-                            );
+                        for text in notices.into_iter().flatten() {
+                            player_notice(ui, text);
                         }
                         let was_open = player.trim_open;
                         close |= trim(ui, &mut player, c, commands);
@@ -951,19 +978,7 @@ pub fn render_player(
     if close || modal.should_close() {
         commands.push(UiCommand::Player(PlayerCommand::Close));
     } else {
-        // The native player rewinds on resume after MediaEnded. A snapshot can span
-        // several egui passes until the worker acknowledges that one command.
-        if playback.is_some_and(|p| p.ended && p.error.is_none())
-            && !player.restart_sent
-            && !player.dragging
-        {
-            player.restart_sent = true;
-            if commands.iter().skip(first_command).all(|cmd| {
-                !matches!(cmd, UiCommand::Player(PlayerCommand::Pause(_) | PlayerCommand::Seek(_)))
-            }) {
-                commands.push(UiCommand::Player(PlayerCommand::Pause(false)));
-            }
-        }
+        restart_on_end(playback, &mut player, commands, first_command);
         ui_state.player_dialog = Some(player);
     }
 }
@@ -1007,8 +1022,8 @@ mod tests {
             playback: Some(Playback { path: "stale.mp4".into(), ..snapshot() }),
             ..UiState::default()
         };
-        ctx.run_ui(Default::default(), |_| {
-            render_player(&mut state, &ctx, &snapshot, &mut Vec::new())
+        ctx.run_ui(egui::RawInput::default(), |_| {
+            render_player(&mut state, &ctx, &snapshot, &mut Vec::new());
         })
         .drop_without_applying_deltas();
         let mut player = state.player_dialog.unwrap();
@@ -1034,6 +1049,7 @@ mod tests {
             tracks: 3,
             track: 0,
             error: None,
+            warning: None,
         }
     }
 
@@ -1055,11 +1071,11 @@ mod tests {
         let mut draw = |ended, paused| {
             let mut commands = Vec::new();
             let state = UiState {
-                playback: Some(Playback { ended, paused, ..snapshot() }),
+                playback: Some(Playback { paused, ended, ..snapshot() }),
                 ..UiState::default()
             };
-            ctx.run_ui(Default::default(), |_| {
-                render_player(&mut app, &ctx, &state, &mut commands)
+            ctx.run_ui(egui::RawInput::default(), |_| {
+                render_player(&mut app, &ctx, &state, &mut commands);
             })
             .drop_without_applying_deltas();
             commands
@@ -1168,6 +1184,53 @@ mod tests {
     }
 
     #[test]
+    fn narrow_player_keeps_both_warnings_readable_and_controls_active() {
+        let ctx = Context::default();
+        let mut app = VoidUi::new();
+        let _ = app.open_player(&sample());
+        let warning = "Не удалось переключить дорожку";
+        let mut state = UiState {
+            live: Some(void_core::Settings { audio: "system".into(), ..Default::default() }),
+            playback: Some(Playback { warning: Some(warning.into()), ..snapshot() }),
+            ..UiState::default()
+        };
+        state.status.active = true;
+        let screen = Rect::from_min_size(egui::Pos2::ZERO, vec2(516., 600.));
+        let mut draw = || {
+            ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |_| {
+                render_player(&mut app, &ctx, &state, &mut Vec::new());
+            })
+        };
+        for _ in 0..3 {
+            draw().drop_without_applying_deltas();
+        }
+        let output = draw();
+        let row = |title: &str| {
+            output
+                .shapes
+                .iter()
+                .find_map(|shape| {
+                    let egui::Shape::Text(text) = &shape.shape else { return None };
+                    if text.galley.text() != title {
+                        return None;
+                    }
+                    assert!(!text.galley.elided, "{title}");
+                    let rect = Rect::from_min_size(text.pos, text.galley.size());
+                    assert!(
+                        shape.clip_rect.intersect(screen).contains_rect(rect),
+                        "{title}: {rect:?}"
+                    );
+                    Some(rect)
+                })
+                .unwrap_or_else(|| panic!("missing player row: {title}"))
+        };
+        let audio = row("Звук плеера может попасть в запись Windows");
+        assert!(row(warning).bottom() < audio.top());
+        assert!(audio.bottom() < row("Сохранить фрагмент").top());
+        output.drop_without_applying_deltas();
+    }
+
+    #[test]
     fn modal_fits_video_and_transport_without_scrolling() {
         use egui::{Event, Modifiers, PointerButton, RawInput};
         for (size, overlay) in
@@ -1229,10 +1292,11 @@ mod tests {
                     "{size:?} {bounds:?} {pos:?} {commands:?}"
                 );
                 if overlay {
+                    let logical = |v: i32| f32::from(i16::try_from(v).unwrap());
                     assert!(
                         mask.iter().any(|&[l, t, r, b, _]| Rect::from_min_max(
-                            pos2(l as f32, t as f32),
-                            pos2(r as f32, b as f32)
+                            pos2(logical(l), logical(t)),
+                            pos2(logical(r), logical(b))
                         )
                         .contains(pos)),
                         "{mask:?}"

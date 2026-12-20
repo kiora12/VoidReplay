@@ -1,6 +1,9 @@
 //! Isolated tests run real processes and pipes but never bind global keys or
 //! open a user profile. The only possible recording source is our test pattern.
-use super::*;
+use super::{
+    CaptureCommand, Context, Duration, Event, Host, Instant, ProcessId, Result, data_dir, ensure,
+    files, fs, log, win,
+};
 
 fn until(host: &mut Host, what: &str, mut done: impl FnMut(&Host) -> bool) -> Result<()> {
     let start = Instant::now();
@@ -22,7 +25,8 @@ fn ready(host: &Host, overlay: bool) -> bool {
     host.ui.as_ref().is_some_and(|ui| {
         ui.ready
             && ui.closing.is_none()
-            && ui.actual_overlay == overlay
+            && ui.mode.requested.is_none()
+            && ui.mode.actual == overlay
             && ui.windows.len() >= if overlay { 2 } else { 1 }
     })
 }
@@ -33,6 +37,34 @@ fn verify_mode(host: &mut Host, overlay: bool) -> Result<()> {
     until(host, "window state", |h| h.checked.is_some())?;
     log(&format!("CHECK overlay, panelHidden = {:?}", host.checked));
     ensure!(host.checked == Some((overlay, overlay)), "Передний план VOID не соответствует режиму");
+    Ok(())
+}
+
+fn cycle_open(host: &mut Host, cycle: i32) -> Result<()> {
+    if cycle == 0 {
+        win::desktop::test_open();
+        until(host, "panel", |h| ready(h, false))?;
+        pause(host, 300)?;
+        verify_mode(host, false)?;
+        // Enter through the panel button, then close with the hotkey.
+        host.ui.as_ref().context("Нет тестовой панели")?.send(Event::CheckSwitch(true))?;
+    } else {
+        host.action(4, win::now())?;
+    }
+    until(host, "overlay", |h| ready(h, true))?;
+    pause(host, 650)?;
+    verify_mode(host, true)?;
+    if cycle == 2 {
+        // Return through the renderer's gallery button, then use the hotkey.
+        host.ui.as_ref().context("Нет тестовой панели")?.send(Event::CheckSwitch(false))?;
+        until(host, "return to panel", |h| ready(h, false))?;
+        pause(host, 300)?;
+        verify_mode(host, false)?;
+        host.action(4, win::now())?;
+        until(host, "return to overlay", |h| ready(h, true))?;
+        pause(host, 350)?;
+        verify_mode(host, true)?;
+    }
     Ok(())
 }
 
@@ -57,32 +89,12 @@ pub(super) fn run(host: &mut Host, args: &[String]) -> Result<()> {
     };
     let mut previous = 0;
     for cycle in 0..3 {
-        if cycle == 0 {
-            win::desktop::test_open();
-            until(host, "panel", |h| ready(h, false))?;
-            pause(host, 300)?;
-            verify_mode(host, false)?;
-            host.action(4, win::now())?;
-        } else {
-            host.action(4, win::now())?;
-        }
-        until(host, "overlay", |h| ready(h, true))?;
-        pause(host, 650)?;
-        verify_mode(host, true)?;
-        if cycle == 2 {
-            host.action(6, win::now())?;
-            until(host, "return to panel", |h| ready(h, false))?;
-            pause(host, 300)?;
-            verify_mode(host, false)?;
-            host.action(4, win::now())?;
-            until(host, "return to overlay", |h| ready(h, true))?;
-            pause(host, 350)?;
-            verify_mode(host, true)?;
-        }
+        cycle_open(host, cycle)?;
         let ui = host.ui.as_ref().context("Интерфейс преждевременно завершился")?;
         let pid = ui.process.id();
         ensure!(pid != previous && pid != std::process::id(), "UI не был выгружен");
         previous = pid;
+        #[cfg(windows)]
         if cycle == 0 && std::env::var("VOID_TEST_FILTER").as_deref() == Ok("1") {
             let mut group = win::desktop::capture_windows();
             group.extend_from_slice(&ui.windows);

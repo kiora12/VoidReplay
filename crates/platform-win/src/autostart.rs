@@ -179,6 +179,36 @@ mod imp {
         unsafe { storage.Save(PCWSTR(filename.as_ptr()), true) }.map_err(error)
     }
 
+    struct Staging(PathBuf);
+    impl Staging {
+        fn create(dir: &Path) -> Result<Self> {
+            // A private sibling on the same volume keeps unfinished shortcuts
+            // out of Startup. Never reuse or remove a directory left by a crash.
+            let parent = dir.parent().ok_or_else(|| error("Нет родительской папки"))?;
+            let pid = std::process::id();
+            let nonce = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos();
+            for attempt in 0..32 {
+                let path = parent.join(format!(".void-shortcut-{pid}-{nonce}-{attempt}"));
+                match fs::create_dir(&path) {
+                    Ok(()) => return Ok(Self(path)),
+                    Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {}
+                    Err(err) => return Err(error(err)),
+                }
+            }
+            Err(error("Не удалось создать временную папку для ярлыка"))
+        }
+    }
+
+    impl Drop for Staging {
+        fn drop(&mut self) {
+            let _ = fs::remove_file(self.0.join(NAME));
+            let _ = fs::remove_dir(&self.0);
+        }
+    }
+
     pub(super) fn configure(dir: &Path, exe: &Path, enable: bool) -> Result<()> {
         let path = dir.join(NAME);
         let old = target(&path)?;
@@ -202,27 +232,19 @@ mod imp {
             return Ok(());
         }
         fs::create_dir_all(dir).map_err(error)?;
-        // The temporary directory is private to this operation and on the same
-        // volume. A failed write never destroys the previous working shortcut.
-        let staging = dir.join(format!(".void-shortcut-{}", std::process::id()));
-        fs::create_dir(&staging).map_err(error)?;
-        let tmp = staging.join(NAME);
-        let result = (|| {
-            save(&tmp, exe)?;
-            if !enabled(&staging, exe)? {
-                return Err(error("Проверка ярлыка не пройдена"));
-            }
-            if old.is_none() {
-                return crate::desktop::move_file_no_replace(&tmp, &path);
-            }
-            if target(&path)? != old {
-                return Err(foreign());
-            }
-            fs::rename(&tmp, &path).map_err(error)
-        })();
-        let _ = fs::remove_file(&tmp);
-        let _ = fs::remove_dir(&staging);
-        result
+        let staging = Staging::create(dir)?;
+        let tmp = staging.0.join(NAME);
+        save(&tmp, exe)?;
+        if !enabled(&staging.0, exe)? {
+            return Err(error("Проверка ярлыка не пройдена"));
+        }
+        if old.is_none() {
+            return crate::desktop::move_file_no_replace(&tmp, &path);
+        }
+        if target(&path)? != old {
+            return Err(foreign());
+        }
+        fs::rename(&tmp, &path).map_err(error)
     }
 
     #[cfg(test)]
@@ -243,7 +265,11 @@ mod imp {
                 let current = base.join("новая версия").join("VoidReplay.exe");
                 assert!(!enabled(&dir, &current)?);
                 assert!(!dir.exists());
+                let stale = dir.join(format!(".void-shortcut-{}", std::process::id()));
+                fs::create_dir_all(&stale).map_err(error)?;
                 configure(&dir, &old, true)?;
+                assert!(stale.is_dir());
+                fs::remove_dir(&stale).map_err(error)?;
                 assert!(enabled(&dir, &old)?);
                 assert!(!enabled(&dir, &current)?);
                 assert!(enabled(&dir, &old)?);

@@ -15,6 +15,7 @@ struct Mailbox {
     serial: u64,
     commands: Vec<Cmd>,
     state: Option<Result<State, String>>,
+    warning: Option<String>,
     frame: Option<Frame>,
     decoded: u64,
     quit: bool,
@@ -27,6 +28,7 @@ impl Mailbox {
             self.commands.clear();
             self.frame = None;
             self.state = None;
+            self.warning = None;
             self.decoded = 0;
         }
         // Keep only the last slider/seek value. A close or a new file always wins.
@@ -79,6 +81,9 @@ fn apply(
 }
 
 fn run(shared: &Mutex<Mailbox>, rx: &Receiver<()>, ctx: &egui::Context) {
+    // Declared first so the last player is released before WinRT shuts down.
+    #[cfg(windows)]
+    let mut runtime = None;
     let mut player = None;
     let mut last = Instant::now();
     let mut idle = false;
@@ -95,9 +100,21 @@ fn run(shared: &Mutex<Mailbox>, rx: &Receiver<()>, ctx: &egui::Context) {
             (m.serial, std::mem::take(&mut m.commands))
         };
         let forced = !commands.is_empty();
+        let mut warning = None;
         let result = (|| {
             for cmd in commands {
-                apply(&mut player, cmd)?;
+                #[cfg(windows)]
+                if runtime.is_none() && matches!(cmd, Cmd::Open { .. }) {
+                    runtime = Some(Player::worker_runtime()?);
+                }
+                // An invalid control must not shut down a healthy decoder.
+                let opening = matches!(cmd, Cmd::Open { .. });
+                if let Err(e) = apply(&mut player, cmd) {
+                    if opening {
+                        return Err(e);
+                    }
+                    warning = Some(e.to_string());
+                }
             }
             let Some(p) = &mut player else { return Ok(None) };
             let wait = if forced {
@@ -127,10 +144,16 @@ fn run(shared: &Mutex<Mailbox>, rx: &Receiver<()>, ctx: &egui::Context) {
             }
         };
         last = Instant::now();
-        let wake = shared
-            .lock()
-            .ok()
-            .and_then(|mut m| m.publish(serial, update, frame).then_some(m.overlay));
+        let wake = shared.lock().ok().and_then(|mut m| {
+            if !m.publish(serial, update, frame) {
+                return None;
+            }
+            // Frame-only updates must not overwrite warnings before the UI reads them.
+            if forced {
+                m.warning = warning;
+            }
+            Some(m.overlay)
+        });
         if let Some(overlay) = wake {
             ctx.request_repaint_of(if overlay {
                 super::overlay_id()
@@ -169,8 +192,18 @@ impl Drop for Worker {
             m.quit = true;
         }
         let _ = self.tx.try_send(());
-        if let Some(thread) = self.handle.take() {
-            let _ = thread.join();
+        if let Some(handle) = self.handle.take() {
+            // The decoder owns its WinRT/D3D resources. A stalled driver must not
+            // keep the entire disposable UI process alive on shutdown.
+            let until = Instant::now() + Duration::from_millis(750);
+            while !handle.is_finished() && Instant::now() < until {
+                thread::sleep(Duration::from_millis(5));
+            }
+            if handle.is_finished() {
+                let _ = handle.join();
+            } else {
+                super::log("Плеер ещё завершает работу в своём потоке");
+            }
         }
     }
 }
@@ -247,6 +280,7 @@ impl Hub {
                     tracks: 0,
                     track: 0,
                     error: None,
+                    warning: None,
                 });
                 self.uploads = 0;
                 self.decoded = 0;
@@ -293,6 +327,7 @@ impl Hub {
     fn fail(&mut self, message: String) {
         super::log(&format!("Плеер · {message}"));
         if let Some(s) = &mut self.playback {
+            s.warning = None;
             s.error = Some(message);
             s.paused = true;
         }
@@ -305,13 +340,14 @@ impl Hub {
         let Some(w) = &self.worker else {
             return;
         };
-        let (result, frame) = {
+        let (result, frame, warning) = {
             let Ok(mut m) = w.shared.lock() else { return };
             self.decoded = m.decoded;
-            (m.state.take(), m.frame.take())
+            (m.state.take(), m.frame.take(), m.warning.clone())
         };
         match result {
             Some(Ok(v)) => {
+                s.warning = warning;
                 s.position = v.position;
                 s.duration = v.duration;
                 s.paused = v.paused;
@@ -350,6 +386,37 @@ impl Hub {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "requires Windows MediaPlayer, D3D11 and VOID_TEST_MEDIA"]
+    fn reopen_clips_on_the_same_worker() {
+        let path = std::path::PathBuf::from(std::env::var_os("VOID_TEST_MEDIA").unwrap());
+        let ctx = egui::Context::default();
+        let mut hub = Hub::default();
+        hub.command(&ctx, Cmd::Mute(true), false);
+        for n in 0..8 {
+            let at_secs = f64::from(n % 2);
+            hub.command(&ctx, Cmd::Open { path: path.clone(), at_secs }, false);
+            let worker = hub.worker.as_ref().unwrap();
+            let start = Instant::now();
+            loop {
+                {
+                    let m = worker.shared.lock().unwrap();
+                    assert!(!matches!(&m.state, Some(Err(_))), "{:?}", m.state);
+                    if m.decoded > 0 {
+                        eprintln!("open {} decoded a frame", n + 1);
+                        break;
+                    }
+                }
+                assert!(start.elapsed() < Duration::from_secs(10), "no frame on open {}", n + 1);
+                thread::sleep(Duration::from_millis(10));
+            }
+            if n % 2 == 0 {
+                hub.close();
+            }
+        }
+    }
+
     #[test]
     fn bounded_control_and_stale_frames() {
         let mut m = Mailbox::default();

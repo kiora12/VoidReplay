@@ -2,6 +2,7 @@
 //! The child reserves stdout for this protocol. Neither UI thread performs I/O.
 
 use std::{
+    collections::VecDeque,
     io::{self, Read, Write},
     process::{Child, Command, Stdio},
     sync::{Arc, Mutex},
@@ -10,7 +11,7 @@ use std::{
 };
 
 use anyhow::{Context, Result};
-use crossbeam_channel::{Receiver, Sender, bounded, select_biased};
+use crossbeam_channel::{Receiver, Sender, TrySendError, bounded, select_biased};
 use serde::{Serialize, de::DeserializeOwned};
 
 const CAPACITY: usize = 64;
@@ -19,10 +20,55 @@ const FINISH_TIMEOUT: Duration = Duration::from_millis(1500);
 
 #[derive(Debug)]
 pub(super) struct Link<Tx, Rx> {
-    pub(super) tx: Sender<Tx>,
+    pub(super) tx: Outbox<Tx>,
     pub(super) rx: Receiver<Rx>,
     stop: Stop,
     done: Receiver<io::Result<()>>,
+}
+
+// Preserve FIFO across command types. Only consecutive replaceable snapshots
+// may collapse. The writer never holds this lock while serializing or doing I/O.
+type Items<T> = Arc<Mutex<VecDeque<T>>>;
+
+#[derive(Debug, Clone)]
+pub(super) struct Outbox<T> {
+    items: Items<T>,
+    signal: Sender<()>,
+}
+
+impl<T> Outbox<T> {
+    fn new() -> (Self, Receiver<()>) {
+        let (signal, ready) = bounded(1);
+        (Self { items: Arc::default(), signal }, ready)
+    }
+
+    pub(super) fn len(&self) -> usize {
+        self.items.lock().map_or(CAPACITY, |items| items.len())
+    }
+
+    pub(super) fn post(
+        &self,
+        value: T,
+        control: bool,
+        replaces: impl FnOnce(&T, &T) -> bool,
+    ) -> Result<()> {
+        let mut items = self.items.lock().map_err(|_| anyhow::anyhow!("Ошибка очереди VOID"))?;
+        if items.back().is_some_and(|tail| replaces(tail, &value)) {
+            items.pop_back();
+        }
+        // Keep room for protection acknowledgements, close and quit.
+        let limit = if control { CAPACITY } else { CAPACITY - 4 };
+        anyhow::ensure!(items.len() < limit, "Очередь команд VOID заполнена. Повторите действие.");
+        items.push_back(value);
+        match self.signal.try_send(()) {
+            Ok(()) | Err(TrySendError::Full(())) => Ok(()),
+            Err(TrySendError::Disconnected(())) => {
+                items.pop_back();
+                drop(items);
+                anyhow::bail!("Нет связи между панелью и фоновым процессом VOID")
+            }
+        }
+    }
 }
 
 // Wake the writer on either Link drop or reader termination, even if a UI
@@ -85,7 +131,8 @@ impl<Tx: Serialize + Send + 'static, Rx: DeserializeOwned + Send + 'static> Link
         output: impl Write + Send + 'static,
         wake: fn(),
     ) -> Result<Self> {
-        let (tx, queue) = bounded(CAPACITY);
+        let (tx, ready) = Outbox::new();
+        let queue = Arc::clone(&tx.items);
         let (incoming, rx) = bounded(CAPACITY);
         let (stop, closed) = bounded(1);
         let (complete, done) = bounded(1);
@@ -114,7 +161,7 @@ impl<Tx: Serialize + Send + 'static, Rx: DeserializeOwned + Send + 'static> Link
             wake();
         })?;
         thread::Builder::new().name("void-ipc-write".into()).spawn(move || {
-            let result = write_queue(output, &queue, &closed);
+            let result = write_queue(output, &queue, &ready, &closed);
             if result.is_err()
                 && let Ok(mut sink) = delivery.lock()
             {
@@ -176,7 +223,8 @@ impl Write for Frame {
 
 fn write_queue<T: Serialize>(
     mut output: impl Write,
-    queue: &Receiver<T>,
+    queue: &Items<T>,
+    ready: &Receiver<()>,
     closed: &Receiver<()>,
 ) -> io::Result<()> {
     let mut bytes = Frame::default();
@@ -188,19 +236,23 @@ fn write_queue<T: Serialize>(
         output.flush()
     };
     loop {
-        select_biased! {
-            recv(closed) -> _ => break,
-            recv(queue) -> item => match item {
-                Ok(item) => send(item)?,
-                Err(_) => break,
-            },
+        let stopping = select_biased! {
+            recv(closed) -> _ => true,
+            recv(ready) -> state => state.is_err(),
+        };
+        // Flush the snapshot accepted before finish(), even if a callback
+        // still holds a sender. New messages have a separate wake-up.
+        let batch = {
+            let mut queue = queue.lock().map_err(|_| io::Error::other("Ошибка очереди VOID"))?;
+            std::mem::take(&mut *queue)
+        };
+        for item in batch {
+            send(item)?;
+        }
+        if stopping {
+            return Ok(());
         }
     }
-    // A producer keeping a cloned sender alive cannot extend shutdown forever.
-    for item in queue.try_iter().take(queue.len()) {
-        send(item)?;
-    }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -213,10 +265,10 @@ mod tests {
         let (host_input, ui_output) = io::pipe()?;
         let host = Link::<String, u32>::start(host_input, host_output, || {})?;
         let ui = Link::<u32, String>::start(ui_input, ui_output, || {})?;
-        host.tx.send("Оверлей".to_owned())?;
+        host.tx.post("Оверлей".to_owned(), false, |_, _| false)?;
         assert_eq!(ui.rx.recv_timeout(FINISH_TIMEOUT)?, "Оверлей");
         let callback = ui.tx.clone();
-        callback.send(42)?;
+        callback.post(42, true, |_, _| false)?;
         ui.finish()?;
         assert_eq!(host.rx.recv_timeout(FINISH_TIMEOUT)?, 42);
         assert_eq!(
@@ -232,7 +284,7 @@ mod tests {
         let (peer, output) = io::pipe()?;
         drop(peer);
         let ui = Link::<u32, u32>::start(input, output, || {})?;
-        ui.tx.send(1)?;
+        ui.tx.post(1, false, |_, _| false)?;
         assert_eq!(
             ui.rx.recv_timeout(FINISH_TIMEOUT),
             Err(crossbeam_channel::RecvTimeoutError::Disconnected)
@@ -243,19 +295,48 @@ mod tests {
 
     #[test]
     fn shutdown_flushes_queued_messages_in_order_with_sender_alive() -> Result<()> {
-        let (tx, queue) = bounded(CAPACITY);
+        let (tx, ready) = Outbox::new();
         let (stop, closed) = bounded(1);
-        tx.send("Запись\nвключена")?;
-        tx.send("Клип сохранён")?;
+        tx.post("Запись\nвключена", false, |_, _| false)?;
+        tx.post("Клип сохранён", false, |_, _| false)?;
         stop.send(())?;
         let mut wire = Vec::new();
-        write_queue(&mut wire, &queue, &closed)?;
+        write_queue(&mut wire, &tx.items, &ready, &closed)?;
         let mut input = wire.as_slice();
         let mut bytes = Vec::new();
         assert_eq!(read_frame::<String>(&mut input, &mut bytes)?, "Запись\nвключена");
         assert_eq!(read_frame::<String>(&mut input, &mut bytes)?, "Клип сохранён");
-        assert!(input.is_empty());
+        assert_eq!(input, b"");
         assert!(read_frame::<String>(&mut input, &mut bytes).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn backpressure_reserves_control_slots_and_preserves_order() -> Result<()> {
+        let (tx, ready) = Outbox::new();
+        for n in 0..1000_u32 {
+            tx.post(n, false, |_, _| true)?;
+        }
+        assert_eq!(tx.len(), 1);
+        for n in 1..CAPACITY - 4 {
+            tx.post(u32::try_from(n)?, false, |_, _| false)?;
+        }
+        let busy = tx.post(0, false, |_, _| false);
+        assert!(busy.is_err_and(|e| e.to_string().contains("заполнена")));
+        tx.post(1000, true, |_, _| false)?;
+        let (stop, closed) = bounded(1);
+        stop.send(())?;
+        let mut wire = Vec::new();
+        write_queue(&mut wire, &tx.items, &ready, &closed)?;
+        let mut input = wire.as_slice();
+        let mut bytes = vec![];
+        assert_eq!(read_frame::<u32>(&mut input, &mut bytes)?, 999);
+        for n in 1..CAPACITY - 4 {
+            assert_eq!(read_frame::<u32>(&mut input, &mut bytes)?, u32::try_from(n)?);
+        }
+        assert_eq!(read_frame::<u32>(&mut input, &mut bytes)?, 1000);
+        drop(ready);
+        assert!(tx.post(1, true, |_, _| false).is_err_and(|e| e.to_string().contains("Нет связи")));
         Ok(())
     }
 
@@ -274,13 +355,14 @@ mod tests {
 
     #[test]
     fn oversized_output_does_not_write_even_a_prefix() -> Result<()> {
-        let (tx, queue) = bounded(1);
+        let (tx, ready) = Outbox::new();
+        let queue = Arc::clone(&tx.items);
         let (_stop, closed) = bounded(1);
-        tx.send("x".repeat(MAX_FRAME))?;
+        tx.post("x".repeat(MAX_FRAME), false, |_, _| false)?;
         drop(tx);
         let mut wire = Vec::new();
-        assert!(write_queue(&mut wire, &queue, &closed).is_err());
-        assert!(wire.is_empty());
+        assert!(write_queue(&mut wire, &queue, &ready, &closed).is_err());
+        assert_eq!(wire.as_slice(), b"");
         Ok(())
     }
 }

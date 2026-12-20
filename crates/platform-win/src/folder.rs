@@ -29,7 +29,7 @@ pub fn pick(owner: WindowHandle, start: &Path) -> Option<PathBuf> {
                 Ok(DisplayHandle::windows())
             }
         }
-        let raw = std::num::NonZeroIsize::new(owner.0 as isize)?;
+        let raw = std::num::NonZeroIsize::new(owner.0.cast_signed())?;
         let hwnd = windows::Win32::Foundation::HWND(owner.0 as *mut std::ffi::c_void);
         // SAFETY: queries only, without dereferencing any foreign window data.
         let thread = unsafe { GetWindowThreadProcessId(hwnd, None) };

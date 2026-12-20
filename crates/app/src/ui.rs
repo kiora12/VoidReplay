@@ -1,6 +1,7 @@
 //! Disposable eframe renderer. Normal captures, hotkeys, notifications and
 //! exports live in host. Local capture is only used by the standalone diagnostics.
 use std::{
+    collections::VecDeque,
     fs,
     path::{Path, PathBuf},
     process::Command,
@@ -42,6 +43,67 @@ struct OverlayView {
     regions: Vec<[i32; 5]>,
     panes: Vec<[i32; 5]>,
     changes: u32,
+    mask_failures: u8,
+    commands: OverlayCommands,
+}
+
+// Local to the renderer. Closing must survive a saturated command queue,
+// including after eframe has acknowledged Alt+F4 with CancelClose.
+#[derive(Default)]
+struct OverlayCommands {
+    items: VecDeque<(UiCommand, void_ui::Tab)>,
+    hide: bool,
+    overflow: bool,
+}
+
+impl OverlayCommands {
+    fn push(&mut self, command: UiCommand, tab: void_ui::Tab) {
+        if matches!(command, UiCommand::HideToTray) {
+            self.hide = true;
+        } else if !self.hide {
+            if matches!(command, UiCommand::UpdateSettings(_))
+                && matches!(self.items.back(), Some((UiCommand::UpdateSettings(_), _)))
+            {
+                self.items.pop_back();
+            }
+            if self.items.len() < 64 {
+                self.items.push_back((command, tab));
+            } else {
+                self.overflow = true;
+            }
+        }
+    }
+}
+
+fn update_mask(
+    ctx: &egui::Context,
+    shared: &Mutex<OverlayView>,
+    hwnd: WindowHandle,
+    regions: Vec<[i32; 5]>,
+    panes: Vec<[i32; 5]>,
+) {
+    // SetWindowRgn can synchronously send messages. Do not hold the
+    // renderer or egui memory locks while USER32 is running.
+    let ok = win::desktop::set_overlay_regions(hwnd, &regions, &panes);
+    let Ok(mut view) = shared.lock() else { return };
+    if !view.active || view.window != hwnd {
+        return;
+    }
+    if ok {
+        view.regions = regions;
+        view.panes = panes;
+        view.mask_failures = 0;
+        view.changes = view.changes.saturating_add(1);
+    } else {
+        view.mask_failures = view.mask_failures.saturating_add(1);
+        if view.mask_failures < 3 {
+            ctx.request_repaint_after(Duration::from_millis(16));
+        } else {
+            log("Не удалось установить границы виджетов оверлея после трёх попыток");
+            view.commands.hide = true;
+            ctx.request_repaint_of(egui::ViewportId::ROOT);
+        }
+    }
 }
 
 const TRAY_COMMANDS: [Option<UiCommand>; 10] = [
@@ -169,13 +231,11 @@ struct VoidApp {
     panel: WindowHandle,
     overlay_window: WindowHandle,
     overlay_view: Arc<Mutex<OverlayView>>,
-    from_overlay: Receiver<(UiCommand, void_ui::Tab)>,
-    to_host: Sender<(UiCommand, void_ui::Tab)>,
     monitor_session: bool,
     filter_request: i32,
     sharing_active: bool,
     pending_activation: bool,
-    pending_open: Option<bool>,
+    pending_open: Option<Instant>,
     notification_target: (WindowHandle, bool),
     diagnostic: Option<diagnostic::Check>,
     player_check: Option<player_check::Check>,
@@ -201,7 +261,6 @@ impl VoidApp {
         panel: WindowHandle,
         start: Option<bool>,
     ) -> Self {
-        let (to_host, from_overlay) = bounded(64);
         let diagnostic =
             (bootstrap.is_none() && TEST_DATA.get().is_some()).then(diagnostic::Check::new);
         let (remote, state) =
@@ -234,18 +293,16 @@ impl VoidApp {
             panel,
             overlay_window: WindowHandle(0),
             overlay_view: Arc::default(),
-            from_overlay,
-            to_host,
             monitor_session: false,
             filter_request: 0,
             sharing_active: false,
             pending_activation: false,
-            pending_open: start,
+            pending_open: start.map(|_| Instant::now()),
             notification_target: (WindowHandle(0), false),
             diagnostic,
             player_check: None,
             overlay: false,
-            visible: true,
+            visible: start.is_none(),
             quitting: false,
             windows: Scan::new(|()| win::sources()),
             inputs: Scan::new(|()| win::audio::mics()),
@@ -400,9 +457,7 @@ impl VoidApp {
     }
     fn apply_sharing(&mut self, allow: bool) -> Result<()> {
         self.sharing_active = false;
-        if !allow {
-            win::desktop::share_glass(false);
-        }
+        let protected = allow || win::desktop::share_glass(false);
         let panel = win::overlay_affinity(self.panel, allow);
         let overlay = if self.overlay && self.overlay_window.0 != 0 {
             win::overlay_affinity(self.overlay_window, allow)
@@ -410,16 +465,14 @@ impl VoidApp {
             0
         };
         let toast = win::desktop::share_notice(allow);
-        if panel != 0 || overlay != 0 || !toast {
+        let base_ok = panel == 0 && overlay == 0 && toast && protected;
+        if !base_ok || (allow && !win::desktop::share_glass(true)) {
             if allow {
                 let _ = self.apply_sharing(false);
             }
             anyhow::bail!(
-                "Не удалось настроить показ окон VOID · панель {panel}, оверлей {overlay}, уведомления {toast}"
+                "Не удалось настроить показ окон VOID · панель {panel}, оверлей {overlay}, уведомления {toast}, проверьте защиту подложек"
             );
-        }
-        if allow {
-            win::desktop::share_glass(true);
         }
         self.sharing_active = allow;
         Ok(())
@@ -486,7 +539,61 @@ impl VoidApp {
         }
         ctx.request_repaint_of(overlay_id());
     }
+    fn prepare_overlay(&mut self, ctx: &egui::Context) -> bool {
+        if let Some(hwnd) = win::find_overlay_hidden() {
+            if win::overlay_affinity(hwnd, false) != 0 {
+                self.say("Windows не смогла защитить оверлей от записи.");
+            } else {
+                win::set_root(hwnd);
+                let target = self.live.as_ref().unwrap_or(&self.settings);
+                let (id, monitor) = self
+                    .sources
+                    .iter()
+                    .find(|s| s.id == target.source)
+                    .map_or((WindowHandle(0), false), |s| (s.window_handle(), s.monitor));
+                if win::position_overlay(hwnd, id, monitor)
+                    && win::desktop::set_overlay_regions(hwnd, &[], &[])
+                {
+                    self.overlay_window = hwnd;
+                    return true;
+                }
+                win::set_root(self.panel);
+                self.say("Не удалось подготовить окно оверлея на выбранном мониторе.");
+            }
+        } else {
+            if self.pending_open.is_none() {
+                self.filter_windows.clear();
+            }
+            let since = self.pending_open.get_or_insert_with(Instant::now);
+            if since.elapsed() < Duration::from_secs(5) {
+                // A cold start may otherwise get only App::logic callbacks.
+                ctx.send_viewport_cmd(ViewportCommand::RequestPaintWhileHidden);
+                ctx.request_repaint_after(Duration::from_millis(45));
+                return false;
+            }
+            self.say("Windows не создала окно оверлея. Попробуйте снова.");
+        }
+        self.pending_open = None;
+        self.filter_windows.clear();
+        if !self.visible && self.remote.is_some() {
+            self.end_renderer(ctx);
+        }
+        false
+    }
+
     fn set_visible(&mut self, ctx: &egui::Context, visible: bool, overlay: bool) {
+        if visible && overlay {
+            if self.overlay {
+                ctx.send_viewport_cmd_to(overlay_id(), ViewportCommand::Focus);
+                return;
+            }
+            if !self.prepare_overlay(ctx) {
+                return;
+            }
+        }
+        if self.pending_open.take().is_some() {
+            self.filter_windows.clear();
+        }
         if self.editing {
             if let Some(client) = &self.remote {
                 let _ = client.send(Request::Editing(false));
@@ -515,29 +622,7 @@ impl VoidApp {
         }
         self.pending_activation = false;
         if visible && overlay {
-            let Some(hwnd) = win::find_overlay_hidden() else {
-                self.say("Окно оверлея ещё не готово. Повторите вызов.");
-                return;
-            };
-            if win::overlay_affinity(hwnd, false) != 0 {
-                self.say("Windows не смогла защитить оверлей от записи.");
-                return;
-            }
-            self.overlay_window = hwnd;
-            win::set_root(hwnd);
-            let target = self.live.as_ref().unwrap_or(&self.settings);
-            let (id, monitor) = self
-                .sources
-                .iter()
-                .find(|s| s.id == target.source)
-                .map_or((WindowHandle(0), false), |s| (s.window_handle(), s.monitor));
-            if !win::position_overlay(hwnd, id, monitor)
-                || !win::desktop::set_overlay_regions(hwnd, &[], &[])
-            {
-                win::set_root(self.panel);
-                self.say("Не удалось подготовить окно оверлея на выбранном мониторе.");
-                return;
-            }
+            let hwnd = self.overlay_window;
             if self.remote.is_some() {
                 win::desktop::block_panel_show(true);
             }
@@ -551,6 +636,9 @@ impl VoidApp {
                 view.ui = VoidUi::new();
                 view.window = hwnd;
                 view.regions.clear();
+                view.panes.clear();
+                view.commands = OverlayCommands::default();
+                view.mask_failures = 0;
                 view.changes = 0;
             }
             ctx.send_viewport_cmd(ViewportCommand::Visible(false));
@@ -598,7 +686,7 @@ impl VoidApp {
             return Ok(());
         }
         let mut cfg = self.settings.clone();
-        cfg.dir = text.to_owned();
+        text.clone_into(&mut cfg.dir);
         if self.remote.is_some() {
             self.update_remote(cfg, true)?;
         } else {
@@ -620,6 +708,46 @@ impl VoidApp {
         }
         Ok(())
     }
+    fn open_in_shell(&mut self, ctx: &egui::Context, clip: Option<(&Path, bool)>) -> Result<()> {
+        let root = Path::new(&self.settings.dir);
+        let mut command = Command::new("explorer.exe");
+        if let Some((path, select)) = clip {
+            files::check_clip_path(root, path)?;
+            if select {
+                command.arg("/select,");
+            }
+            command.arg(path);
+        } else {
+            fs::create_dir_all(root)?;
+            command.arg(root);
+        }
+        let _ = command
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()?;
+        if self.overlay {
+            self.set_visible(ctx, false, false);
+        }
+        Ok(())
+    }
+
+    fn recover_local(&mut self) -> Result<()> {
+        ensure!(!self.status.active, "Для восстановления остановите захват");
+        ensure!(!self.exporting, "Восстановление уже запущено");
+        let list = self.partials.clone();
+        let root = PathBuf::from(&self.settings.dir);
+        let tx = self.export_tx()?;
+        self.exporting = true;
+        std::thread::spawn(move || {
+            for path in list {
+                let _ = tx.send(files::remux_in_library(&root, &path, None));
+            }
+            let _ = tx.send(Ok("Восстановление завершено".to_owned()));
+        });
+        Ok(())
+    }
+
     fn handle_command(&mut self, ctx: &egui::Context, cmd: UiCommand, ts: i64) -> Result<()> {
         if let Some(client) = &self.remote {
             match &cmd {
@@ -686,62 +814,20 @@ impl VoidApp {
                 }
             }
             UiCommand::Capture(cap) => self.start_capture(cap, ts)?,
-            UiCommand::OpenFolder => {
-                fs::create_dir_all(&self.settings.dir)?;
-                if self.overlay {
-                    self.set_visible(ctx, false, false);
-                }
-                let _ = Command::new("explorer.exe")
-                    .stdin(std::process::Stdio::null())
-                    .stdout(std::process::Stdio::null())
-                    .stderr(std::process::Stdio::null())
-                    .arg(&self.settings.dir)
-                    .spawn()?;
-            }
-            UiCommand::PlayExternal(path) => {
-                if self.overlay {
-                    self.set_visible(ctx, false, false);
-                }
-                let _ = Command::new("explorer.exe")
-                    .stdin(std::process::Stdio::null())
-                    .stdout(std::process::Stdio::null())
-                    .stderr(std::process::Stdio::null())
-                    .arg(path)
-                    .spawn()?;
-            }
-            UiCommand::ShowInFolder(path) => {
-                if self.overlay {
-                    self.set_visible(ctx, false, false);
-                }
-                let _ = Command::new("explorer.exe")
-                    .stdin(std::process::Stdio::null())
-                    .stdout(std::process::Stdio::null())
-                    .stderr(std::process::Stdio::null())
-                    .arg("/select,")
-                    .arg(path)
-                    .spawn()?;
-            }
+            UiCommand::OpenFolder => self.open_in_shell(ctx, None)?,
+            UiCommand::PlayExternal(path) => self.open_in_shell(ctx, Some((&path, false)))?,
+            UiCommand::ShowInFolder(path) => self.open_in_shell(ctx, Some((&path, true)))?,
             UiCommand::TrimClip { path, start, end } => {
                 let tx = self.export_tx()?;
+                let root = PathBuf::from(&self.settings.dir);
+                files::check_clip_path(&root, &path)?;
                 std::thread::spawn(move || {
-                    let _ = tx.send(files::remux(&path, Some((start, end))));
+                    let _ = tx.send(files::remux_in_library(&root, &path, Some((start, end))));
                 });
                 self.say("Сохраняю копию");
             }
             UiCommand::Player(control) => self.control(ctx, control),
-            UiCommand::RecoverPartials => {
-                ensure!(!self.status.active, "Для восстановления остановите захват");
-                ensure!(!self.exporting, "Восстановление уже запущено");
-                self.exporting = true;
-                let list = self.partials.clone();
-                let tx = self.export_tx()?;
-                std::thread::spawn(move || {
-                    for path in list {
-                        let _ = tx.send(files::remux(&path, None));
-                    }
-                    let _ = tx.send(Ok("Восстановление завершено".to_owned()));
-                });
-            }
+            UiCommand::RecoverPartials => self.recover_local()?,
             UiCommand::SetOverlay(enabled) => self.set_visible(ctx, true, enabled),
             UiCommand::HideToTray => self.set_visible(ctx, false, false),
             UiCommand::Quit => {
@@ -754,8 +840,13 @@ impl VoidApp {
     }
 
     fn drain_overlay(&mut self, ctx: &egui::Context) {
-        for _ in 0..64 {
-            let Ok((cmd, tab)) = self.from_overlay.try_recv() else { break };
+        let Ok(mut view) = self.overlay_view.lock() else { return };
+        let commands = std::mem::take(&mut view.commands);
+        drop(view);
+        if commands.overflow {
+            self.say("Очередь оверлея заполнена. Повторите действие.");
+        }
+        for (cmd, tab) in commands.items {
             if !self.overlay {
                 continue;
             }
@@ -765,6 +856,9 @@ impl VoidApp {
             if let Err(err) = self.handle_command(ctx, cmd, win::now()) {
                 self.say(err.to_string());
             }
+        }
+        if commands.hide && !self.quitting {
+            self.set_visible(ctx, false, false);
         }
     }
 
@@ -957,7 +1051,7 @@ impl eframe::App for VoidApp {
             return;
         }
         if self.remote.is_some()
-            && (self.overlay || self.pending_open == Some(true))
+            && (self.overlay || (self.pending_open.is_some() && !self.visible))
             && !win::desktop::panel_hidden()
         {
             log("UI · unexpected visible panel during overlay");
@@ -987,9 +1081,11 @@ impl eframe::App for VoidApp {
             self.pending_activation = false;
             win::activate_panel();
         }
-        if self.pending_open.is_some() && win::find_overlay_hidden().is_some() {
-            let overlay = self.pending_open.take().unwrap_or(false);
-            self.set_visible(ctx, overlay, overlay);
+        if self.pending_open.is_some() {
+            self.set_visible(ctx, true, true);
+            if self.quitting {
+                return;
+            }
         }
         if !self.overlay
             && let Ok(mut hub) = self.player.lock()
@@ -1029,7 +1125,6 @@ impl eframe::App for VoidApp {
         let player = Arc::downgrade(&self.player);
         let thumbs = Arc::downgrade(&self.thumbs);
         let render_state = self.render_state.clone();
-        let tx = self.to_host.clone();
         let builder = egui::ViewportBuilder::default()
             .with_title("VOID · Оверлей")
             .with_transparent(true)
@@ -1046,7 +1141,7 @@ impl eframe::App for VoidApp {
             if let Ok(mut view) = shared.lock()
                 && view.active
             {
-                let OverlayView { ui, snapshot, .. } = &mut *view;
+                let OverlayView { ui, snapshot, commands, .. } = &mut *view;
                 let player = player.upgrade();
                 if let Some(p) = &player
                     && let Ok(mut hub) = p.lock()
@@ -1079,7 +1174,7 @@ impl eframe::App for VoidApp {
                                 hub.command(&ctx, control, true);
                             }
                         } else {
-                            let _ = tx.try_send((cmd, ui.tab));
+                            commands.push(cmd, ui.tab);
                         }
                     }
                     if forward {
@@ -1087,26 +1182,16 @@ impl eframe::App for VoidApp {
                     }
                 }
                 let (regions, panes) = ui.overlay_surfaces(&ctx);
-                let tab = ui.tab;
-                // An empty committed frame must also retire the preceding
-                // Windows mask and any local acrylic windows.
-                if (regions != view.regions || view.panes != panes) && !ctx.will_discard() {
-                    view.panes.clone_from(&panes);
+                if (view.mask_failures != 0 || regions != view.regions || view.panes != panes)
+                    && !ctx.will_discard()
+                {
                     let hwnd = view.window;
-                    view.regions.clone_from(&regions);
-                    view.changes = view.changes.saturating_add(1);
-                    // SetWindowRgn can synchronously send window messages. Never
-                    // keep the overlay mutex or an egui memory lock across it.
                     drop(view);
-                    if !win::desktop::set_overlay_regions(hwnd, &regions, &panes) {
-                        log("Не удалось установить границы виджетов оверлея");
-                        let _ = tx.try_send((UiCommand::HideToTray, tab));
-                        ctx.request_repaint_of(egui::ViewportId::ROOT);
-                    }
+                    update_mask(&ctx, &shared, hwnd, regions, panes);
                 }
             }
         });
-        if !self.visible || self.overlay || self.pending_open.is_some() {
+        if !self.visible || self.overlay {
             return;
         }
         let snapshot = self.snapshot(false);
@@ -1225,6 +1310,22 @@ pub(crate) fn launch() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn overlay_close_survives_queue_pressure_and_settings_coalesce() {
+        let mut commands = OverlayCommands::default();
+        for _ in 0..128 {
+            commands.push(UiCommand::UpdateSettings(Box::default()), void_ui::Tab::Home);
+        }
+        assert_eq!(commands.items.len(), 1);
+        for _ in 0..64 {
+            commands.push(UiCommand::Refresh, void_ui::Tab::Home);
+        }
+        assert!(commands.overflow);
+        commands.push(UiCommand::HideToTray, void_ui::Tab::Home);
+        assert!(commands.hide);
+        assert_eq!(commands.items.len(), 64);
+    }
+
     #[test]
     fn monitor_commands_do_not_require_a_foreground_game_window() {
         let mut cfg = Settings { source: "m:65537".into(), global: false, ..Settings::default() };

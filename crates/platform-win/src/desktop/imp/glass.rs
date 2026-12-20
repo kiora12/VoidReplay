@@ -11,15 +11,31 @@ use super::{
     WPARAM, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP, c_void,
     empty_region, erase_underlay, visible, w, widget_region,
 };
+use std::time::{Duration, Instant};
 use windows::Win32::Graphics::Dwm::{
     DWM_BB_BLURREGION, DWM_BB_ENABLE, DWM_BLURBEHIND, DWMSBT_TRANSIENTWINDOW,
     DwmEnableBlurBehindWindow,
 };
-use windows::Win32::UI::{Shell::SetWindowSubclass, WindowsAndMessaging::WM_NCDESTROY};
+use windows::Win32::UI::{
+    Shell::SetWindowSubclass,
+    WindowsAndMessaging::{GW_HWNDPREV, GetWindow, WM_NCDESTROY},
+};
+
+const RECHECK: Duration = Duration::from_millis(300);
+const MAX_PANES: usize = 16;
 thread_local! {
     static PROTECT_NEW: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static SHARED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    static PANES: RefCell<Vec<Pane>> = const { RefCell::new(Vec::new()) };
+    static LAYOUT: RefCell<Option<Layout>> = const { RefCell::new(None) };
+}
+
+// Keep geometry independent of HWND lifetime. A failed popup must not
+// invalidate the healthy panes or require a widget drag to restore it.
+struct Layout {
+    overlay: HWND,
+    rects: Vec<[i32; 5]>,
+    panes: Vec<Option<Pane>>,
+    checked: Instant,
 }
 
 struct Pane {
@@ -81,12 +97,12 @@ impl Pane {
         }
         .ok()?;
         let shared = SHARED.with(std::cell::Cell::get) && !PROTECT_NEW.with(std::cell::Cell::get);
-        let pane = Self { hwnd, bounds: None, shared };
+        let mut pane = Self { hwnd, bounds: None, shared };
         // SAFETY: independent procedure with static lifetime, no callback state.
         if !unsafe { SetWindowSubclass(hwnd, Some(pane_proc), 1, 0) }.as_bool() {
             return None;
         }
-        if !pane.affinity(shared) {
+        if !pane.set_share(shared) {
             return None;
         }
         let mask = empty_region()?;
@@ -117,19 +133,29 @@ impl Pane {
         Some(pane)
     }
 
-    fn affinity(&self, share: bool) -> bool {
+    fn matches_share(&self, share: bool) -> bool {
         let desired = if share { WDA_NONE } else { WDA_EXCLUDEFROMCAPTURE };
-        // SAFETY: owned, top-level popup on our UI thread.
-        if unsafe { SetWindowDisplayAffinity(self.hwnd, desired) }.is_err() {
-            return false;
-        }
         let mut actual = 0;
         // SAFETY: this live popup belongs to us and we provide a writable output.
         unsafe { GetWindowDisplayAffinity(self.hwnd, &raw mut actual) }.is_ok()
             && actual == desired.0
     }
 
-    fn position(&mut self, overlay: HWND, origin: POINT, rect: [i32; 5]) -> bool {
+    fn set_share(&mut self, share: bool) -> bool {
+        if !self.matches_share(share) {
+            let desired = if share { WDA_NONE } else { WDA_EXCLUDEFROMCAPTURE };
+            // SAFETY: owned, top-level popup on our UI thread.
+            if unsafe { SetWindowDisplayAffinity(self.hwnd, desired) }.is_err()
+                || !self.matches_share(share)
+            {
+                return false;
+            }
+        }
+        self.shared = share;
+        true
+    }
+
+    fn position(&mut self, above: HWND, origin: POINT, rect: [i32; 5]) -> bool {
         let [left, top, right, bottom, rad] = rect;
         // DWM samples the full rectangle even on windows with an HRGN.
         // Keep all four corners inside the rounded egui surface.
@@ -143,7 +169,10 @@ impl Pane {
         let x = origin.x.saturating_add(left);
         let y = origin.y.saturating_add(top);
         let bounds = [x, y, width, height, rad];
-        if self.bounds == Some(bounds) {
+        if self.bounds == Some(bounds) && visible(self.hwnd)
+            // SAFETY: check current z-order rather than assuming it survived Alt+Tab.
+            && unsafe { GetWindow(self.hwnd, GW_HWNDPREV) }.ok() == Some(above)
+        {
             return true;
         }
         if self.bounds.is_none_or(|[_, _, old_w, old_h, old_rad]| {
@@ -164,7 +193,7 @@ impl Pane {
         if unsafe {
             SetWindowPos(
                 self.hwnd,
-                Some(overlay),
+                Some(above),
                 x,
                 y,
                 width,
@@ -180,80 +209,149 @@ impl Pane {
         true
     }
 }
-pub(super) fn update(overlay: HWND, rects: &[[i32; 5]]) {
-    let mut origin = POINT::default();
-    // SAFETY: current viewport and writable physical point.
-    if !unsafe { ClientToScreen(overlay, &raw mut origin) }.as_bool() {
-        hide();
-        return;
-    }
-    PANES.with(|cell| {
-        let Ok(mut panes) = cell.try_borrow_mut() else { return };
-        panes.truncate(rects.len());
-        for (i, &r) in rects.iter().take(16).enumerate() {
-            if i == panes.len() {
-                let Some(pane) = Pane::new() else {
-                    return;
-                };
-                panes.push(pane);
+impl Layout {
+    fn refresh(&mut self) {
+        self.checked = Instant::now();
+        let mut origin = POINT::default();
+        if !visible(self.overlay)
+            // SAFETY: this is the current viewport, and origin is writable.
+            || !unsafe { ClientToScreen(self.overlay, &raw mut origin) }.as_bool()
+        {
+            // Keep the requested geometry for a later retry. Never leave a
+            // floating backdrop on the desktop without a visible overlay.
+            self.panes.clear();
+            return;
+        }
+        self.panes.resize_with(self.rects.len(), || None);
+        let mut above = self.overlay;
+        for (slot, &rect) in self.panes.iter_mut().zip(&self.rects) {
+            if slot.is_none() {
+                *slot = Pane::new();
             }
-            if !panes.get_mut(i).is_some_and(|p| p.position(overlay, origin, r)) {
-                panes.truncate(i);
-                break;
+            if let Some(pane) = slot {
+                if pane.position(above, origin, rect) {
+                    above = pane.hwnd;
+                } else {
+                    *slot = None;
+                }
             }
         }
+    }
+}
+
+pub(super) fn update(overlay: HWND, rects: &[[i32; 5]]) {
+    LAYOUT.with(|cell| {
+        let Ok(mut state) = cell.try_borrow_mut() else { return };
+        if rects.is_empty() || state.as_ref().is_some_and(|s| s.overlay != overlay) {
+            *state = None;
+        }
+        if rects.is_empty() {
+            return;
+        }
+        let layout = state.get_or_insert_with(|| Layout {
+            overlay,
+            rects: Vec::new(),
+            panes: Vec::new(),
+            checked: Instant::now(),
+        });
+        layout.rects.clear();
+        layout.rects.extend(rects.iter().take(MAX_PANES).copied());
+        layout.refresh();
     });
 }
+
 // New popups start excluded until the matching monitor filter is confirmed.
 pub(super) fn protect_new(protect: bool) {
     PROTECT_NEW.with(|f| f.set(protect));
 }
+
 pub(super) fn windows() -> Vec<HWND> {
-    PANES.with(|c| c.borrow().iter().map(|p| p.hwnd).collect())
+    LAYOUT.with(|cell| {
+        let Ok(mut state) = cell.try_borrow_mut() else { return Vec::new() };
+        let Some(layout) = state.as_mut() else { return Vec::new() };
+        // The UI synchronizes capture handles even when the mask is unchanged.
+        // Retry only at this low rate, without an extra timer or redraw loop.
+        if layout.checked.elapsed() >= RECHECK {
+            layout.refresh();
+        }
+        layout.panes.iter().flatten().map(|p| p.hwnd).collect()
+    })
 }
 
-pub(super) fn share(share: bool) {
-    SHARED.with(|flag| {
-        PANES.with(|cell| {
-            if let Ok(mut panes) = cell.try_borrow_mut() {
-                flag.set(share);
-                if !panes.iter_mut().all(|p| {
-                    if p.shared == share {
-                        return true;
-                    }
-                    if !p.affinity(share) {
-                        return false;
-                    }
-                    p.shared = share;
-                    true
-                }) {
-                    panes.clear();
-                }
-            }
-        });
+fn apply_share<T>(
+    panes: &mut [Option<T>],
+    share: bool,
+    mut set: impl FnMut(&mut T, bool) -> bool,
+) -> bool {
+    if panes.iter_mut().flatten().all(|p| set(p, share)) {
+        return true;
+    }
+    // A partly applied switch is never acknowledged. Recheck even the
+    // failing HWND: its setter may have succeeded but readback failed.
+    for slot in panes {
+        if slot.as_mut().is_some_and(|p| !set(p, false)) {
+            // Only retire a popup if we cannot confirm protection.
+            *slot = None;
+        }
+    }
+    false
+}
+
+pub(super) fn share(share: bool) -> bool {
+    SHARED.with(|flag| flag.set(false));
+    let ok = LAYOUT.with(|cell| {
+        let Ok(mut state) = cell.try_borrow_mut() else { return false };
+        state.as_mut().is_none_or(|layout| apply_share(&mut layout.panes, share, Pane::set_share))
     });
+    if ok && share {
+        SHARED.with(|flag| flag.set(true));
+    }
+    ok
 }
 
 pub(super) fn status() -> (usize, bool) {
-    PANES.with(|cell| {
-        let panes = cell.borrow();
-        let valid = panes.iter().all(|p| {
-            let expected = if p.shared { WDA_NONE } else { WDA_EXCLUDEFROMCAPTURE };
-            let mut actual = 0;
-            // SAFETY: each popup still belongs to this thread.
-            visible(p.hwnd)
-                && unsafe { GetWindowDisplayAffinity(p.hwnd, &raw mut actual) }.is_ok()
-                && actual == expected.0
-        });
-        (panes.len(), valid)
+    LAYOUT.with(|cell| {
+        let state = cell.borrow();
+        let Some(layout) = state.as_ref() else { return (0, true) };
+        let count = layout.panes.iter().flatten().count();
+        let valid = count == layout.rects.len()
+            && layout.panes.iter().flatten().all(|p| visible(p.hwnd) && p.matches_share(p.shared));
+        (count, valid)
     })
 }
 
 pub(super) fn hide() {
     let _ = SHARED.try_with(|flag| flag.set(false));
-    let _ = PANES.try_with(|cell| {
-        if let Ok(mut v) = cell.try_borrow_mut() {
-            v.clear();
+    let _ = LAYOUT.try_with(|cell| {
+        if let Ok(mut state) = cell.try_borrow_mut() {
+            *state = None;
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::apply_share;
+
+    #[test]
+    fn failed_share_rolls_back_even_after_partial_success() {
+        let mut panes = [Some((1, false)), Some((2, false)), Some((3, false))];
+        let ok = apply_share(&mut panes, true, |(id, shared), desired| {
+            *shared = desired;
+            !desired || *id != 2
+        });
+        assert!(!ok);
+        assert_eq!(panes, [Some((1, false)), Some((2, false)), Some((3, false))]);
+    }
+
+    #[test]
+    fn failed_protection_only_retires_unverifiable_hwnd() {
+        let mut panes = [Some((1, true)), Some((2, true)), Some((3, true))];
+        let ok = apply_share(&mut panes, false, |(id, shared), desired| {
+            *shared = desired;
+            *id != 2
+        });
+        assert!(!ok);
+        assert_eq!(panes, [Some((1, false)), None, Some((3, false))]);
+    }
 }

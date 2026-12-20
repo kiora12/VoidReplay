@@ -112,6 +112,7 @@ impl Session {
         Self { tx: Some(tx), rx: update_rx, handle: Some(handle) }
     }
 
+    #[must_use]
     pub fn send(&self, cmd: CaptureCommand, timestamp_us: i64) -> bool {
         self.tx.as_ref().is_some_and(|tx| tx.try_send((cmd, timestamp_us)).is_ok())
     }

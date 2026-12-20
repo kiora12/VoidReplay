@@ -3,7 +3,15 @@
 // Key items: Tab, Playback, PlayerCommand, UiState, UiCommand, VoidUi.
 // Notes: Renders either the main control panel or the transparent overlay based on UiState::overlay and returns UiCommand values for the host app to execute.
 
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "internal drawing helpers must stay crate-private to also satisfy unreachable_pub"
+)]
 mod design;
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "internal drawing helpers must stay crate-private to also satisfy unreachable_pub"
+)]
 mod icons;
 pub mod theme;
 pub mod views;
@@ -66,9 +74,15 @@ pub struct Playback {
     pub tracks: u32,
     pub track: u32,
     pub error: Option<String>,
+    /// Recoverable command failure. Keep the current frame and controls available.
+    pub warning: Option<String>,
 }
 
 #[derive(Debug, Default)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent flags in an immutable snapshot of the host"
+)]
 pub struct UiState {
     pub settings: Settings,
     pub live: Option<Settings>,
@@ -160,11 +174,11 @@ impl VoidUi {
         }
     }
 
-    pub fn customize_toolbar(&mut self) {
+    pub const fn customize_toolbar(&mut self) {
         self.overlay_page = false;
         self.customizer = Some(0);
     }
-    pub fn open_overlay_page(&mut self, tab: Tab) {
+    pub const fn open_overlay_page(&mut self, tab: Tab) {
         self.tab = tab;
         self.customizer = None;
         self.overlay_page = true;
@@ -220,6 +234,10 @@ use design::{Action, hit, label};
 use egui::{Align2, Color32 as C, Rect, Stroke, pos2, vec2};
 use icons::icon;
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "the sidebar lays out header, tabs and footer in one coordinate system"
+)]
 fn render_sidebar(
     app: &mut VoidUi,
     ui: &mut egui::Ui,
@@ -227,26 +245,27 @@ fn render_sidebar(
     _accent: C,
     cmds: &mut Vec<UiCommand>,
 ) {
-    let s = &state.settings;
-    let c = theme::colors(&s.theme, &s.accent);
-    let r = ui.max_rect();
-    ui.painter().rect_filled(r, 0, c.bg);
-    if s.theme == "glass" {
+    let settings = &state.settings;
+    let palette = theme::colors(&settings.theme, &settings.accent);
+    let bounds = ui.max_rect();
+    ui.painter().rect_filled(bounds, 0, palette.bg);
+    if settings.theme == "glass" {
         // A low-frequency gradient is cheaper than a background blur pass every frame.
         let mut mesh = egui::Mesh::default();
-        for j in 0..=16 {
-            for i in 0..=24 {
-                let (x, y) = (i as f32 / 24., j as f32 / 16.);
-                let glow =
-                    |a: f32, b: f32, r: f32| (-((x - a).powi(2) + (y - b).powi(2)) / r).exp();
-                let violet = theme::mix(c.bg, c.accent, 0.14 * glow(0.9, 0.1, 0.14));
+        for j in 0_u16..=16 {
+            for i in 0_u16..=24 {
+                let (x, y) = (f32::from(i) / 24., f32::from(j) / 16.);
+                let glow = |cx: f32, cy: f32, spread: f32| {
+                    (-(x - cx).mul_add(x - cx, (y - cy).powi(2)) / spread).exp()
+                };
+                let violet = theme::mix(palette.bg, palette.accent, 0.14 * glow(0.9, 0.1, 0.14));
                 let blue =
                     theme::mix(violet, C::from_rgb(28, 112, 179), 0.22 * glow(0.12, 1., 0.15));
                 mesh.colored_vertex(
-                    r.min + vec2(x * r.width(), y * r.height()),
+                    bounds.min + vec2(x * bounds.width(), y * bounds.height()),
                     theme::mix(blue, C::from_rgb(164, 79, 145), 0.15 * glow(0.89, 1.14, 0.14)),
                 );
-                let k = i + 25 * j;
+                let k = u32::from(i + 25 * j);
                 if i > 0 && j > 0 {
                     mesh.add_triangle(k - 26, k - 25, k);
                     mesh.add_triangle(k - 26, k, k - 1);
@@ -255,10 +274,10 @@ fn render_sidebar(
         }
         ui.painter().add(egui::Shape::mesh(mesh));
     }
-    let small = r.width() < 900. || r.height() < 615.;
+    let small = bounds.width() < 900. || bounds.height() < 615.;
     let width = if small {
         175.
-    } else if s.layout == "wide" {
+    } else if settings.layout == "wide" {
         212.
     } else {
         195.
@@ -268,20 +287,30 @@ fn render_sidebar(
         .resizable(false)
         .exact_size(width)
         .show(ui, |ui| {
-            let r = ui.max_rect();
-            ui.painter().rect_filled(r, 0, c.side);
-            ui.painter().line_segment([r.right_top(), r.right_bottom()], Stroke::new(1., c.line));
-            let x = r.left() + if small { 18. } else { 23. };
-            let y = r.top() + if small { 37. } else { 48. };
-            design::logo(ui, Rect::from_min_size(pos2(x, y - 13.), vec2(31., 26.)), c);
+            let bounds = ui.max_rect();
+            ui.painter().rect_filled(bounds, 0, palette.side);
+            ui.painter().line_segment(
+                [bounds.right_top(), bounds.right_bottom()],
+                Stroke::new(1., palette.line),
+            );
+            let x = bounds.left() + if small { 18. } else { 23. };
+            let y = bounds.top() + if small { 37. } else { 48. };
+            design::logo(ui, Rect::from_min_size(pos2(x, y - 13.), vec2(31., 26.)), palette);
             let fs = if small { 14. } else { 15.5 };
             let mut x = x + 40.;
-            for (part, col) in [("VOID", c.fg), ("//", c.accent), ("REPLAY", c.fg)] {
+            for (part, col) in
+                [("VOID", palette.fg), ("//", palette.accent), ("REPLAY", palette.fg)]
+            {
                 x = label(ui, pos2(x, y), Align2::LEFT_CENTER, part, fs, true, col).right();
             }
-            let h = if small { 37. } else { 43. };
-            let row = |y| Rect::from_min_size(pos2(r.left() + 12., y), vec2(r.width() - 24., h));
-            let mut y = r.top() + if small { 73. } else { 98. };
+            let row_height = if small { 37. } else { 43. };
+            let row = |y| {
+                Rect::from_min_size(
+                    pos2(bounds.left() + 12., y),
+                    vec2(bounds.width() - 24., row_height),
+                )
+            };
+            let mut y = bounds.top() + if small { 73. } else { 98. };
             for (tab, glyph) in [
                 (Tab::Home, "screen"),
                 (Tab::Gallery, "gallery"),
@@ -294,30 +323,30 @@ fn render_sidebar(
                     let gap = if small { 22. } else { 48. };
                     label(
                         ui,
-                        pos2(r.left() + 24., y + gap * 0.48),
+                        pos2(bounds.left() + 24., 0.48_f32.mul_add(gap, y)),
                         Align2::LEFT_CENTER,
                         "НАСТРОЙКИ",
                         11.,
                         true,
-                        c.sub.gamma_multiply(0.82),
+                        palette.sub.gamma_multiply(0.82),
                     );
                     y += gap;
                 }
-                let b = row(y);
-                let resp = hit(ui, b, glyph, true);
+                let button = row(y);
+                let resp = hit(ui, button, glyph, true);
                 let active = app.tab == tab;
                 if active || resp.hovered() {
                     ui.painter().rect_filled(
-                        b,
+                        button,
                         11,
-                        c.accent.gamma_multiply(if active { 0.14 } else { 0.07 }),
+                        palette.accent.gamma_multiply(if active { 0.14 } else { 0.07 }),
                     );
                 }
-                let fg = if active { c.accent } else { c.sub };
-                icon(ui.painter(), b.left_center() + vec2(21., 0.), glyph, 19., fg);
+                let fg = if active { palette.accent } else { palette.sub };
+                icon(ui.painter(), button.left_center() + vec2(21., 0.), glyph, 19., fg);
                 label(
                     ui,
-                    b.left_center() + vec2(42., 0.),
+                    button.left_center() + vec2(42., 0.),
                     Align2::LEFT_CENTER,
                     tab.title(),
                     if small { 13. } else { 14. },
@@ -327,7 +356,7 @@ fn render_sidebar(
                 if tab == Tab::Gallery && state.total_clips > 0 {
                     label(
                         ui,
-                        b.right_center() - vec2(13., 0.),
+                        button.right_center() - vec2(13., 0.),
                         Align2::RIGHT_CENTER,
                         &state.total_clips.to_string(),
                         12.,
@@ -341,34 +370,35 @@ fn render_sidebar(
                         cmds.push(UiCommand::Refresh);
                     }
                 }
-                y += h + 3.;
+                y += row_height + 3.;
             }
             for (i, (text, glyph)) in
                 [("Выйти", "exit"), ("Свернуть в трей", "tray"), ("Папка записей", "folder")]
                     .iter()
                     .enumerate()
             {
-                let b = row(r.bottom()
-                    - if small { 12. } else { 18. }
-                    - h
-                    - i as f32 * h
-                    - if i == 2 { 14. } else { 0. });
-                let resp = hit(ui, b, glyph, true);
+                let offset = match i {
+                    0 => row_height,
+                    1 => 2. * row_height,
+                    _ => 3_f32.mul_add(row_height, 14.),
+                };
+                let button = row(bounds.bottom() - if small { 12. } else { 18. } - offset);
+                let resp = hit(ui, button, glyph, true);
                 if i == 2 {
                     ui.painter().hline(
-                        b.x_range().shrink(10.),
-                        b.bottom() + 7.,
-                        Stroke::new(1., c.line),
+                        button.x_range().shrink(10.),
+                        button.bottom() + 7.,
+                        Stroke::new(1., palette.line),
                     );
                 }
                 if resp.hovered() {
-                    ui.painter().rect_filled(b, 11, c.accent.gamma_multiply(0.08));
+                    ui.painter().rect_filled(button, 11, palette.accent.gamma_multiply(0.08));
                 }
-                let fg = if resp.hovered() { c.fg } else { c.sub };
-                icon(ui.painter(), b.left_center() + vec2(21., 0.), glyph, 19., fg);
+                let fg = if resp.hovered() { palette.fg } else { palette.sub };
+                icon(ui.painter(), button.left_center() + vec2(21., 0.), glyph, 19., fg);
                 label(
                     ui,
-                    b.left_center() + vec2(42., 0.),
+                    button.left_center() + vec2(42., 0.),
                     Align2::LEFT_CENTER,
                     text,
                     if small { 13. } else { 14. },
@@ -392,12 +422,12 @@ fn render_central(
     _accent: C,
     cmds: &mut Vec<UiCommand>,
 ) {
-    let s = &state.settings;
-    let c = theme::colors(&s.theme, &s.accent);
+    let settings = &state.settings;
+    let c = theme::colors(&settings.theme, &settings.accent);
     let small = root.available_height() < 615. || root.available_width() < 720.;
     let pad = if small {
         22
-    } else if s.layout == "wide" {
+    } else if settings.layout == "wide" {
         40
     } else {
         36
@@ -406,12 +436,14 @@ fn render_central(
         .frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(pad, 0)))
         .show(root, |ui| {
             let offset = ((ui.available_width() - 1060.) * 0.5).max(0.);
-            let r = ui.max_rect().shrink2(vec2(offset, 0.));
-            let mut content = ui.new_child(egui::UiBuilder::new().max_rect(r));
+            let bounds = ui.max_rect().shrink2(vec2(offset, 0.));
+            let mut content = ui.new_child(egui::UiBuilder::new().max_rect(bounds));
             let ui = &mut content;
-            let h = if small { 56. } else { 84. };
-            let (top, _) =
-                ui.allocate_exact_size(vec2(ui.available_width(), h), egui::Sense::hover());
+            let heading_height = if small { 56. } else { 84. };
+            let (top, _) = ui.allocate_exact_size(
+                vec2(ui.available_width(), heading_height),
+                egui::Sense::hover(),
+            );
             let center = top.center().y + if small { 3. } else { 5. };
             label(
                 ui,
@@ -425,7 +457,7 @@ fn render_central(
             let button = Rect::from_center_size(pos2(top.right() - 55., center), vec2(110., 36.));
             if Action::new("Оверлей", "widgets")
                 .draw(ui, button, c, "show-overlay")
-                .on_hover_text(&s.keys[4])
+                .on_hover_text(&settings.keys[4])
                 .clicked()
             {
                 cmds.push(UiCommand::SetOverlay(true));
@@ -442,7 +474,7 @@ fn render_central(
             } else {
                 ("Ожидание", c.sub)
             };
-            let t = label(
+            let status_label = label(
                 ui,
                 button.left_center() - vec2(18., 0.),
                 Align2::RIGHT_CENTER,
@@ -451,7 +483,7 @@ fn render_central(
                 true,
                 color,
             );
-            ui.painter().circle_filled(t.left_center() - vec2(12., 0.), 3.5, color);
+            ui.painter().circle_filled(status_label.left_center() - vec2(12., 0.), 3.5, color);
             render_page(app, ui, state, c, small, cmds);
         });
 }
@@ -589,19 +621,21 @@ fn render_dialogs(
     }
 }
 
+fn whole_seconds(seconds: f64) -> u64 {
+    std::time::Duration::try_from_secs_f64(seconds.max(0.).floor())
+        .unwrap_or(std::time::Duration::MAX)
+        .as_secs()
+}
+
 #[must_use]
 pub fn format_duration_mmss(seconds: f64) -> String {
-    let clamped = seconds.max(0.0);
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let total = clamped.floor() as u64;
+    let total = whole_seconds(seconds);
     format!("{:02}:{:02}", total / 60, total % 60)
 }
 
 #[must_use]
 pub fn format_duration_hhmmss(seconds: f64) -> String {
-    let clamped = seconds.max(0.0);
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let total = clamped.floor() as u64;
+    let total = whole_seconds(seconds);
     format!("{:02}:{:02}:{:02}", total / 3600, (total % 3600) / 60, total % 60)
 }
 
@@ -609,7 +643,10 @@ pub fn format_duration_hhmmss(seconds: f64) -> String {
 pub fn format_bytes(bytes: u64) -> String {
     const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
     const MIB: f64 = 1024.0 * 1024.0;
-    #[allow(clippy::cast_precision_loss)]
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "only one decimal place in MiB or GiB is displayed"
+    )]
     let b = bytes as f64;
     if b >= GIB { format!("{:.1} ГБ", b / GIB) } else { format!("{:.1} МБ", b / MIB) }
 }
