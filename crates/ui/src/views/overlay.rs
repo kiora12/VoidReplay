@@ -601,6 +601,12 @@ impl VoidUi {
         self.overlay_layout.widgets_only
     }
 
+    #[doc(hidden)]
+    pub fn test_toolbar_scale(&mut self, scale: f32, opacity: f32) {
+        self.overlay_layout.toolbar.scale = scale.clamp(70., 140.);
+        self.overlay_layout.toolbar.opacity = opacity.clamp(35., 100.);
+    }
+
     pub fn set_widget_blur(&mut self, enabled: bool) {
         self.overlay_layout.widgets_only = enabled;
     }
@@ -1408,6 +1414,134 @@ mod tests {
             areas.iter().any(|r| (r[0] - 580).abs() <= 1 && (r[1] - 220).abs() <= 1),
             "{areas:?}"
         );
+    }
+
+    #[test]
+    fn scale_drag_replaces_old_overlay_surfaces_when_editor_closes() {
+        for target in [0, 3, ALL] {
+            let ctx = Context::default();
+            let mut app = VoidUi::new();
+            app.overlay_layout =
+                OverlayLayout { loaded: true, animate: false, ..Default::default() };
+            let inspect = |app: &mut VoidUi| {
+                let mut surfaces = (Vec::new(), Vec::new());
+                let output = ctx.run_ui(
+                    RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1920., 1080.))),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        let _ = app.render(ui, &UiState { overlay: true, ..Default::default() });
+                        surfaces = app.overlay_surfaces(&ctx);
+                    },
+                );
+                let mut slider = None;
+                let mut bars = 0;
+                for shape in &output.shapes {
+                    if let egui::Shape::Text(t) = &shape.shape {
+                        match t.galley.text() {
+                            "Масштаб" => {
+                                slider = Some(t.pos + vec2(230., t.galley.size().y / 2.))
+                            }
+                            "VOID" => bars += 1,
+                            _ => {}
+                        }
+                    }
+                }
+                output.drop_without_applying_deltas();
+                assert_eq!(bars, 1, "duplicate toolbar, target {target}");
+                (surfaces, slider)
+            };
+            for _ in 0..4 {
+                frame(&ctx, &mut app, vec![]);
+            }
+            let ((old, _), _) = inspect(&mut app);
+            app.customizer = Some(target);
+            for _ in 0..6 {
+                frame(&ctx, &mut app, vec![]);
+            }
+            // The common editor can scroll. Bring the scale row into view.
+            frame(&ctx, &mut app, vec![Event::PointerMoved(pos2(960., 540.))]);
+            for _ in 0..22 {
+                frame(
+                    &ctx,
+                    &mut app,
+                    vec![Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: vec2(0., -10.),
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Trackpad,
+                        modifiers: Modifiers::NONE,
+                    }],
+                );
+            }
+            for _ in 0..30 {
+                frame(&ctx, &mut app, vec![]);
+            }
+            let ((open, _), slider) = inspect(&mut app);
+            assert_eq!(open.len(), 6);
+            let start = slider.expect("visible scale slider");
+            let end = start - vec2(115., 0.);
+            let press = |pos, pressed| Event::PointerButton {
+                pos,
+                pressed,
+                button: PointerButton::Primary,
+                modifiers: Modifiers::NONE,
+            };
+            frame(&ctx, &mut app, vec![Event::PointerMoved(start)]);
+            frame(&ctx, &mut app, vec![press(start, true)]);
+            frame(&ctx, &mut app, vec![Event::PointerMoved(end)]);
+            frame(&ctx, &mut app, vec![press(end, false)]);
+            let scale = |i| if target == ALL || i == target { 0.7_f32 } else { 1. };
+            for i in 0..ALL {
+                assert_eq!(
+                    app.overlay_layout.get(i).scale,
+                    scale(i) * 100.,
+                    "target {target}, widget {i}"
+                );
+            }
+            escape(&ctx, &mut app);
+            assert!(app.customizer.is_none());
+            // Inspect the very first frame after Escape: area memory still
+            // includes the editor until the end of this frame.
+            let ((mask, panes), slider) = inspect(&mut app);
+            assert!(slider.is_none());
+            assert_eq!(mask.len(), 5, "target {target}: {mask:?}");
+            assert!(panes.iter().all(|r| mask.contains(r)));
+            let top = 1080. * 0.024;
+            let work = top + 56. * scale(0) + 14.;
+            for i in 0..ALL {
+                let w = if i == 0 { 544. } else { 372. } * scale(i);
+                let h = HEIGHTS[i] * scale(i);
+                let x = match i {
+                    0 => 960. - w / 2.,
+                    1 | 2 => 48.,
+                    _ => 1872. - w,
+                };
+                let y = match i {
+                    0 => top,
+                    2 | 4 => work + HEIGHTS[i - 1] * scale(i - 1) + 14.,
+                    _ => work,
+                };
+                let expected = [
+                    x.floor(),
+                    y.floor(),
+                    (x + w).ceil(),
+                    (y + h).ceil(),
+                    (22. * scale(i)).round(),
+                ];
+                assert!(
+                    mask.iter()
+                        .any(|r| r.iter().zip(expected).all(|(&v, e)| (v as f32 - e).abs() <= 1.)),
+                    "target {target}, widget {i}: expected {expected:?} in {mask:?}"
+                );
+            }
+            assert!(old.iter().any(|r| !mask.contains(r)));
+            app.set_widget_blur(false);
+            let ((plain, glass), _) = inspect(&mut app);
+            assert_eq!(plain, mask);
+            assert!(glass.is_empty());
+        }
     }
 
     #[test]

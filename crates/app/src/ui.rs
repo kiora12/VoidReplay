@@ -1088,10 +1088,9 @@ impl eframe::App for VoidApp {
                 }
                 let (regions, panes) = ui.overlay_surfaces(&ctx);
                 let tab = ui.tab;
-                if !regions.is_empty()
-                    && (regions != view.regions || view.panes != panes)
-                    && !ctx.will_discard()
-                {
+                // An empty committed frame must also retire the preceding
+                // Windows mask and any local acrylic windows.
+                if (regions != view.regions || view.panes != panes) && !ctx.will_discard() {
                     view.panes.clone_from(&panes);
                     let hwnd = view.window;
                     view.regions.clone_from(&regions);

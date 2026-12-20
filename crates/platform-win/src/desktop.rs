@@ -103,7 +103,7 @@ mod imp {
     use crate::error::PlatformError;
 
     const HOST_CLASS: PCWSTR = w!("VoidReplayHostV1");
-    const HOST_TITLE: PCWSTR = w!("VoidReplay.Instance.0.1.13");
+    const HOST_TITLE: PCWSTR = w!("VoidReplay.Instance.0.1.14");
     const TRAY_CALLBACK_MSG: u32 = WM_APP + 10;
     const ACTIVATE_EXISTING_MSG: u32 = WM_APP + 11;
     const WAKE_MSG: u32 = WM_APP + 12;
@@ -2008,6 +2008,12 @@ mod imp {
         }
         *region = HRGN::default();
         if redraw {
+            // An expanded region can uncover old pixels cached in the HWND
+            // bitmap. Clear only when geometry changes, clipped to our HRGN.
+            if !rects.is_empty() && !clear_backing_bitmap(hwnd) {
+                glass::hide();
+                return false;
+            }
             // The optional full-monitor dimmer is painted by egui alone. Never
             // create a monitor-sized DWM popup, even when acrylic falls back to grey.
             if panes.iter().all(|r| r[4] > 0 && rects.contains(r)) {
@@ -2048,8 +2054,19 @@ mod imp {
     ) -> LRESULT {
         use windows::Win32::UI::{
             Shell::{DefSubclassProc, RemoveWindowSubclass},
-            WindowsAndMessaging::WM_NCDESTROY,
+            WindowsAndMessaging::{WM_NCACTIVATE, WM_NCDESTROY, WM_NCPAINT},
         };
+        // winit keeps WS_CAPTION on a top-level undecorated HWND. USER32
+        // can still paint its title bar into the bitmap below DirectComposition
+        // when activation or a new window region invalidates the frame.
+        if msg == WM_NCPAINT {
+            return LRESULT(0);
+        }
+        if msg == WM_NCACTIVATE {
+            // SAFETY: keep winit's focus handling. The documented -1 sentinel
+            // tells DefWindowProc to skip drawing the non-client area.
+            return unsafe { DefSubclassProc(hwnd, msg, wp, LPARAM(-1)) };
+        }
         if msg == WM_ERASEBKGND && erase_underlay(hwnd, HDC(wp.0 as *mut c_void)) {
             return LRESULT(1);
         }
@@ -2073,7 +2090,10 @@ mod imp {
         if find_overlay() != Some(handle) {
             return false;
         }
-        let hwnd = HWND(handle.0 as *mut c_void);
+        clear_backing_bitmap(HWND(handle.0 as *mut c_void))
+    }
+
+    fn clear_backing_bitmap(hwnd: HWND) -> bool {
         // SAFETY: borrow only the visible overlay's client DC on its UI thread.
         let dc = unsafe { GetDC(Some(hwnd)) };
         if dc.is_invalid() {
@@ -2207,6 +2227,39 @@ mod imp {
         // SAFETY: queried while its owning guard is still alive.
         unsafe { PtInRegion(region, x.saturating_add(offset.x), y.saturating_add(offset.y)) }
             .as_bool()
+    }
+
+    /// Probe the overlay's own backing store, never the desktop or other apps.
+    /// A center sample alone misses caption pixels near the toolbar's upper edge.
+    #[must_use]
+    pub fn test_overlay_edge(rect: [i32; 5], activate: bool) -> Option<Vec<u32>> {
+        let hwnd = HWND(find_overlay()?.0 as *mut c_void);
+        let region = diagnostic_region(hwnd)?;
+        let offset = client_offset(hwnd)?;
+        if activate {
+            use windows::Win32::UI::WindowsAndMessaging::{SendMessageW, WM_NCACTIVATE};
+            // SAFETY: simulate a caption activation only on this diagnostic HWND.
+            unsafe { SendMessageW(hwnd, WM_NCACTIVATE, Some(WPARAM(1)), Some(LPARAM(0))) };
+        }
+        let [left, top, right, bottom, _] = rect;
+        let x = i32::midpoint(left, right);
+        // SAFETY: current visible diagnostic window on this thread.
+        let dc = unsafe { GetDC(Some(hwnd)) };
+        if dc.is_invalid() {
+            return None;
+        }
+        let samples = (top..bottom.min(top.saturating_add(12)))
+            .map(|y| {
+                if !region_contains(*region, offset, x, y) {
+                    return u32::MAX;
+                }
+                // SAFETY: only sample points inside our own window mask.
+                unsafe { GetPixel(dc, x, y) }.0
+            })
+            .collect();
+        // SAFETY: release exactly once, using the HWND which supplied the DC.
+        unsafe { ReleaseDC(Some(hwnd), dc) };
+        Some(samples)
     }
 
     /// Check the actual Windows region and one visible backing pixel per widget.
@@ -2976,6 +3029,10 @@ mod imp {
         false
     }
     pub const fn restore_focus() {}
+    pub const fn test_overlay_edge(_: [i32; 5], _: bool) -> Option<Vec<u32>> {
+        None
+    }
+
     pub const fn test_overlay_background() -> Option<[u32; 4]> {
         None
     }
@@ -3019,7 +3076,8 @@ pub use imp::{
     clear_overlay_background, find_overlay, find_overlay_hidden, hide_notice, notice_target,
     overlay_affinity, panel_hidden, position_overlay, protect_new_glass, pump_background,
     restore_focus, set_overlay_regions, set_root, set_ui_overlay, share_glass, share_notice,
-    test_glass, test_notice, test_open, test_overlay_background, test_overlay_regions,
+    test_glass, test_notice, test_open, test_overlay_background, test_overlay_edge,
+    test_overlay_regions,
 };
 
 #[must_use]

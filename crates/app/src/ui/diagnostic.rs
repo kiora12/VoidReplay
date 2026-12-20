@@ -17,6 +17,7 @@ pub(super) struct Check {
     saved: Arc<AtomicUsize>,
     requested: bool,
     blur_step: u8,
+    scale_step: usize,
     editor_bounds: Vec<[i32; 5]>,
     editor_panes: usize,
 }
@@ -28,6 +29,7 @@ impl Check {
             saved: Arc::default(),
             requested: false,
             blur_step: 0,
+            scale_step: 0,
             editor_bounds: vec![],
             editor_panes: 0,
         }
@@ -188,7 +190,7 @@ impl Check {
                         self.next();
                         return;
                     }
-                    if self.stage == 14 {
+                    if self.stage == 14 && self.scale_step == 0 {
                         let Ok(mut view) = app.overlay_view.lock() else { return };
                         let (count, valid) = win::desktop::test_glass();
                         if self.blur_step == 0 {
@@ -225,6 +227,53 @@ impl Check {
                             return;
                         }
                         log("BLUR SWITCH PASS");
+                    }
+                    if self.stage == 14 {
+                        const STEPS: &[(f32, f32)] = &[
+                            (70., 85.),
+                            (83., 85.),
+                            (140., 85.),
+                            (70., 35.),
+                            (83., 35.),
+                            (140., 35.),
+                        ];
+                        if let Some(&(scale, opacity)) =
+                            self.scale_step.checked_sub(1).and_then(|i| STEPS.get(i))
+                        {
+                            let Some((bar, pane)) = app.overlay_view.lock().ok().and_then(|v| {
+                                let rect = *v.regions.iter().min_by_key(|r| r[1])?;
+                                Some((rect, v.panes.contains(&rect)))
+                            }) else {
+                                return;
+                            };
+                            // The egui screenshot is blind to USER32 pixels underneath.
+                            // Inspect both the resized surface and caption activation.
+                            let before = win::desktop::test_overlay_edge(bar, false);
+                            let active = win::desktop::test_overlay_edge(bar, true);
+                            let clean = |pixels: &Option<Vec<u32>>| {
+                                pixels
+                                    .as_ref()
+                                    .is_some_and(|v| !v.is_empty() && v.iter().all(|&p| p == 0))
+                            };
+                            log(&format!(
+                                "UI SCALE {scale} opacity={opacity} {bar:?} pane={pane} before={before:x?} active={active:x?}"
+                            ));
+                            if !clean(&before) || !clean(&active) || pane != (opacity >= 85.) {
+                                log("UI FAIL · stale toolbar edge or unexpected acrylic");
+                                let _ = app.handle_command(ctx, UiCommand::Quit, win::now());
+                                return;
+                            }
+                        }
+                        if let Some(&(scale, opacity)) = STEPS.get(self.scale_step) {
+                            let Ok(mut view) = app.overlay_view.lock() else { return };
+                            view.ui.test_toolbar_scale(scale, opacity);
+                            drop(view);
+                            ctx.request_repaint_of(overlay_id());
+                            self.scale_step += 1;
+                            self.since = Instant::now();
+                            return;
+                        }
+                        log("SCALE EDGE PASS");
                     }
                     if self.stage == 6 || overlay {
                         app.set_visible(ctx, false, false);
