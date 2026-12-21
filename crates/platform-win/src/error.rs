@@ -6,6 +6,8 @@
 #[non_exhaustive]
 #[derive(Debug, thiserror::Error)]
 pub enum PlatformError {
+    #[error("Поверхность захвата ещё не соответствует новому размеру кадра.")]
+    StaleSurface,
     #[error("{0}")]
     Message(String),
     #[error("Ошибка Windows API ({action}): {detail}")]

@@ -51,8 +51,14 @@ fn fullscreen_foreground() -> Option<HWND> {
     let mut name = [0_u16; 64];
     // SAFETY: GetClassNameW is bounded by the provided writable slice.
     let _ = unsafe { GetClassNameW(active, &mut name) };
-    if matches!(from_wide_nul(&name).as_str(), "WorkerW" | "Progman" | "Shell_TrayWnd") {
+    let class = from_wide_nul(&name);
+    if matches!(class.as_str(), "WorkerW" | "Progman" | "Shell_TrayWnd") {
         return None;
+    }
+    // SDL can report a smaller client than the monitor while CS2 is scaling
+    // a 4:3 image. Do not request keyboard focus even during that transition.
+    if passive_game_class(&class) {
+        return Some(active);
     }
     let (_, area) = display_bounds(monitor_of(active))?;
     let mut client = RECT::default();
@@ -64,6 +70,10 @@ fn fullscreen_foreground() -> Option<HWND> {
         return None;
     }
     covers_display(origin, client, area).then_some(active)
+}
+
+fn passive_game_class(class: &str) -> bool {
+    ["SDL_app", "SDL3_app", "Valve001"].iter().any(|name| class.eq_ignore_ascii_case(name))
 }
 
 pub(super) fn prepare(window: HWND, diagnostic: bool) {
@@ -158,6 +168,14 @@ pub(super) unsafe fn filter(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Opt
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scaled_source_windows_never_require_full_display_coverage_for_passive_input() {
+        for class in ["SDL_app", "SDL3_APP", "Valve001"] {
+            assert!(passive_game_class(class));
+        }
+        assert!(!passive_game_class("Chrome_WidgetWin_1"));
+    }
 
     #[test]
     fn fullscreen_client_is_distinct_from_desktop_maximize() {

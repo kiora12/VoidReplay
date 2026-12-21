@@ -563,7 +563,10 @@ impl VoidApp {
         ctx.request_repaint_of(overlay_id());
     }
     fn prepare_overlay(&mut self, ctx: &egui::Context) -> bool {
-        if let Some(hwnd) = win::find_overlay_hidden() {
+        if self.remote.is_some() && TEST_DATA.get().is_none() && win::foreground::exclusive_game() {
+            // The game can switch modes while the frontend is starting.
+            log("Оверлей · смена режима во время запуска, фокус оставлен игре");
+        } else if let Some(hwnd) = win::find_overlay_hidden() {
             if win::overlay_affinity(hwnd, false) != 0 {
                 self.say("Windows не смогла защитить оверлей от записи.");
             } else {

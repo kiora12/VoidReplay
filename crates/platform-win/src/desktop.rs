@@ -104,7 +104,7 @@ mod imp {
     use crate::error::PlatformError;
 
     const HOST_CLASS: PCWSTR = w!("VoidReplayHostV1");
-    const HOST_TITLE: PCWSTR = w!("VoidReplay.Instance.0.1.21");
+    const HOST_TITLE: PCWSTR = w!("VoidReplay.Instance.0.1.22");
     const TRAY_CALLBACK_MSG: u32 = WM_APP + 10;
     const ACTIVATE_EXISTING_MSG: u32 = WM_APP + 11;
     const WAKE_MSG: u32 = WM_APP + 12;
@@ -1026,8 +1026,9 @@ mod imp {
         let saved = ["Клип сохранён", "Запись сохранена", "Видео сохранено"]
             .iter()
             .any(|&p| text.starts_with(p));
-        let failed =
-            ["Ошибка", "Не удалось", "Запись прервана"].iter().any(|&p| text.starts_with(p));
+        let failed = ["Ошибка", "Не удалось", "Запись прервана", "Клип не сохранён"]
+            .iter()
+            .any(|&p| text.starts_with(p));
         let recording = text.starts_with("Запись включена");
         let (accent, background) = if saved {
             (rgb(110, 224, 182), rgb(30, 58, 54))

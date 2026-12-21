@@ -722,22 +722,19 @@ fn capture_rows(
     if resp.clicked() {
         out.push(UiCommand::Capture(CaptureCommand::Replay));
     }
+    let (filled, limit) = design::replay_progress(st.seconds, settings.before);
     label(
         ui,
         at(354., 220.),
         Align2::RIGHT_CENTER,
-        &format!(
-            "{} / {}",
-            format_duration_mmss(st.seconds),
-            format_duration_mmss(design::replay_seconds(settings.before))
-        ),
+        &format!("{} / {}", format_duration_mmss(filled), format_duration_mmss(limit)),
         13.,
         true,
         palette.sub,
     );
     let track = span(243., 4.);
     ui.painter().rect_filled(track, 2, palette.line);
-    let ratio = design::fraction(st.seconds / design::replay_seconds(settings.before));
+    let ratio = design::fraction(filled / limit);
     if ratio > 0. {
         ui.painter().rect_filled(
             Rect::from_min_size(track.min, vec2(track.width() * ratio, 4.)),

@@ -45,6 +45,7 @@ pub(super) struct Replay {
     pub(super) waiting: bool,
     enabled: bool,
     previous_source: Option<String>,
+    monitor_retries: u8,
 }
 
 impl Replay {
@@ -65,11 +66,24 @@ impl Replay {
 
     pub(super) fn session_ended(&mut self, live: Option<&Settings>) {
         if self.saved.is_some() {
+            // A monitor can change mode without changing its handle. Allow
+            // two reopens via the normal scan and identity checks. Never
+            // retry user stop or spin forever on an unusable encoder.
+            if matches!(self.saved, Some(Target::Monitor(_))) && self.monitor_retries < 2 {
+                self.monitor_retries += 1;
+                self.previous_source = None;
+                self.waiting = true;
+                return;
+            }
             // Wait for a new instance. A broken encoder must not trigger
             // an endless two-second restart loop on the same game.
             self.previous_source = live.map(|cfg| cfg.source.clone());
             self.waiting = true;
         }
+    }
+
+    pub(super) const fn confirmed_stream(&mut self) {
+        self.monitor_retries = 0;
     }
 
     pub(super) fn store(&self, cfg: &mut Settings) {
@@ -101,6 +115,9 @@ impl Replay {
     }
 
     pub(super) fn begin(&mut self, src: &Source, cmd: CaptureCommand, automatic: bool) {
+        if !self.waiting {
+            self.monitor_retries = 0;
+        }
         self.waiting = false;
         self.previous_source = None;
         self.session = if automatic { Some(Target::AutoGame) } else { Target::identify(src) };
@@ -142,6 +159,22 @@ mod tests {
         let bytes = serde_json::to_vec(&cfg).unwrap();
         let (mut prefs, _) = Settings::from_profile(&bytes).unwrap();
         Replay::load(&mut prefs)
+    }
+
+    #[test]
+    fn monitor_recovers_on_the_same_handle_without_unbounded_restarts() {
+        let live = Settings { source: "m:65537".into(), ..Settings::default() };
+        let mut replay =
+            Replay { saved: Some(Target::Monitor("display".into())), ..Replay::default() };
+        for _ in 0..2 {
+            replay.session_ended(Some(&live));
+            assert!(replay.waiting && replay.previous_source.is_none());
+        }
+        replay.session_ended(Some(&live));
+        assert_eq!(replay.previous_source.as_ref(), Some(&live.source));
+        replay.confirmed_stream();
+        replay.session_ended(Some(&live));
+        assert!(replay.previous_source.is_none());
     }
 
     #[test]

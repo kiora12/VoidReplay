@@ -397,16 +397,17 @@ pub fn render(
                 app.tab = Tab::Quality;
             }
             let pos = pos2(left, bounds.top() + if small { 74. } else { 98. });
+            let (filled, limit) = design::replay_progress(st.seconds, cfg.before);
             let timer = label(
                 ui,
                 pos,
                 Align2::LEFT_CENTER,
-                &format_duration_mmss(st.seconds),
+                &format_duration_mmss(filled),
                 if small { 38. } else { 46. },
                 true,
                 c.fg,
             );
-            let duration = format_duration_mmss(design::replay_seconds(cfg.before));
+            let duration = format_duration_mmss(limit);
             label(
                 ui,
                 pos2(timer.right() + 12., pos.y + 11.),
@@ -423,7 +424,7 @@ pub fn render(
             design::meter(
                 ui,
                 progress,
-                design::fraction(st.seconds / design::replay_seconds(cfg.before)),
+                design::fraction(filled / limit),
                 80,
                 c.accent,
                 c.fg.gamma_multiply(0.14),

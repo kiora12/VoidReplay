@@ -473,7 +473,7 @@ impl Controller {
 
     fn clip(&mut self, t: i64) {
         if !self.status.replay {
-            self.note("Сначала включите мгновенный повтор");
+            self.note("Клип не сохранён · повтор выключен");
             return;
         }
         let video_end = self.last_for(TrackId::Video);
@@ -495,11 +495,11 @@ impl Controller {
             self.sweep();
         }
         if video_end == 0 || !self.ready() {
-            self.note("Буфер ещё не готов или окно свёрнуто");
+            self.note("Клип не сохранён · буфер ещё не готов");
             return;
         }
         let Some(request) = Request::mark(&self.ids, t, self.cfg.before.saturating_mul(US)) else {
-            self.note("Буфер ещё не готов");
+            self.note("Клип не сохранён · ожидаю ключевой кадр");
             return;
         };
         if self.jobs.load(Ordering::Acquire).saturating_add(self.requests.len()) >= MAX_JOBS {
@@ -908,6 +908,23 @@ mod tests {
             duration_us: US,
             data: Budget::default().allocate(b"fixture").unwrap(),
         }
+    }
+
+    #[test]
+    fn empty_buffer_never_acknowledges_a_saved_clip() {
+        let mut ctl = replay();
+        let (tx, rx) = bounded(16);
+        ctl.updates = tx;
+        ctl.clip(2 * US);
+        assert!(ctl.requests.is_empty() && ctl.jobs.load(Ordering::Acquire) == 0);
+        let messages: Vec<_> = rx
+            .try_iter()
+            .filter_map(|u| match u {
+                Update::Info(line) => Some(line),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(messages, ["Клип не сохранён · буфер ещё не готов"]);
     }
 
     #[test]

@@ -250,6 +250,24 @@ pub(crate) const fn fraction(value: f64) -> f32 {
     value.clamp(0., 1.) as f32
 }
 
-pub(crate) fn replay_seconds(seconds: i64) -> f64 {
-    f64::from(u32::try_from(seconds.max(1)).unwrap_or(u32::MAX))
+/// The ring retains the previous keyframe. Show only the requested portion,
+/// without truncating media, changing the gallery or the recording timer.
+pub(crate) fn replay_progress(seconds: f64, before: i64) -> (f64, f64) {
+    let limit = f64::from(u32::try_from(before.max(1)).unwrap_or(u32::MAX));
+    (seconds.max(0.).min(limit), limit)
+}
+
+#[test]
+fn replay_progress_hides_only_the_keyframe_margin() {
+    for (actual, before, expected) in [
+        (31., 30, "00:30"),
+        (7.9, 30, "00:07"),
+        (0., 30, "00:00"),
+        (91., 90, "01:30"),
+        (1.7, 1, "00:01"),
+    ] {
+        let (shown, limit) = replay_progress(actual, before);
+        assert_eq!(crate::format_duration_mmss(shown), expected);
+        assert!(shown <= limit);
+    }
 }

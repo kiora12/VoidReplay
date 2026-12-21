@@ -491,12 +491,22 @@ impl Host {
         if self.quitting {
             return Ok(());
         }
+        if overlay && !self.diagnostic && win::foreground::exclusive_game() {
+            // Even a passive topmost window can make a mode-switching game minimize.
+            // No renderer launch, toast or focus transfer. Keep the hotkeys active.
+            self.message = "Эксклюзивный режим · для оверлея выберите «На весь экран в окне». Горячие клавиши работают.".into();
+            log(&self.message);
+            self.dirty = true;
+            return Ok(());
+        }
         if let Some(ui) = &mut self.ui {
             if ui.closing.is_some() {
                 self.reopen = Some(overlay);
                 return Ok(());
             }
-            win::desktop::allow_foreground(ui.process.id());
+            if !overlay {
+                win::desktop::allow_foreground(ui.process.id());
+            }
             let id = ui.mode.show_id.wrapping_add(1);
             ui.send(Event::Show(overlay, id))?;
             ui.mode.show_id = id;
@@ -509,7 +519,7 @@ impl Host {
         let pid = process.id();
         win::video::set_ui_process(pid);
         self.invalidate_filter();
-        if !self.diagnostic {
+        if !self.diagnostic && !overlay {
             win::desktop::allow_foreground(pid);
         }
         self.ui = Some(Frontend {
@@ -637,6 +647,12 @@ impl Host {
 
     fn capture(&mut self, cmd: CaptureCommand, at: i64) -> Result<()> {
         self.allow_capture(cmd)?;
+        if cmd == CaptureCommand::Clip && self.session.is_none() {
+            if self.replay.waiting || self.pending.is_some() {
+                anyhow::bail!("Клип не сохранён · ожидание кадров от источника");
+            }
+            anyhow::bail!("Клип не сохранён · повтор выключен");
+        }
         if self.replay.waiting && matches!(cmd, CaptureCommand::Replay | CaptureCommand::Stop) {
             self.pending = None;
             self.cancel_wait();
@@ -780,7 +796,12 @@ impl Host {
                 Err(TryRecvError::Empty) => break,
             };
             match item {
-                Update::State(status) => self.status = status,
+                Update::State(status) => {
+                    if status.video_frames >= 600 {
+                        self.replay.confirmed_stream();
+                    }
+                    self.status = status;
+                }
                 Update::Info(line) => self.say(line),
                 Update::Log(line) => log(&line),
                 Update::Done => {

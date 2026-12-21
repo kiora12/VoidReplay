@@ -1,8 +1,20 @@
 //! Opt-in GPU test. No files, audio, hooks, user configuration or display changes.
 //! Simulate the fullscreen predicate, never the source APIs or encoder.
-use super::{Arc, CaptureEvent, Ordering, Settings, WorkerSink, run_with};
+use super::{Arc, CaptureEvent, Ordering, Settings, WorkerSink, monitor::Presentation, run_with};
 use crate::capture::CaptureMsg;
 use std::time::{Duration, Instant};
+
+thread_local! {
+    static OLD_WIDTH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+// One stale descriptor on the test capture thread, never a real display change.
+// Only report a smaller allocation so the actual bounds check rejects it.
+pub(super) fn simulate_old_width(desc: &mut super::D3D11_TEXTURE2D_DESC) {
+    if OLD_WIDTH.replace(false) {
+        desc.Width = desc.Width.saturating_mul(3) / 4;
+    }
+}
 
 #[test]
 #[ignore = "requires an explicitly chosen, moving SDR display"]
@@ -26,9 +38,18 @@ fn switch_monitor_backends() -> Result<(), Box<dyn std::error::Error>> {
     let sink = WorkerSink::for_test(tx, Arc::clone(&stop));
     let worker = std::thread::spawn(move || {
         let mut start = None;
+        let mut injected = false;
         run_with(&sink, &monitor, &settings, |_| {
             let time = start.get_or_insert_with(Instant::now).elapsed().as_millis();
-            (1600..3600).contains(&time)
+            if time >= 4250 && !injected {
+                OLD_WIDTH.set(true);
+                injected = true;
+            }
+            match time {
+                0..800 => Presentation::Desktop,
+                1600..3600 => Presentation::Exclusive,
+                _ => Presentation::Borderless,
+            }
         })
     });
     let started = Instant::now();
@@ -63,7 +84,7 @@ fn switch_monitor_backends() -> Result<(), Box<dyn std::error::Error>> {
     stop.store(true, Ordering::Release);
     worker.join().map_err(|_| "capture thread failed")??;
     println!("video packets per session {counts:?}");
-    assert_eq!(modes, [false, true, false]);
+    assert_eq!(modes, [false, true, false, false]);
     assert!(counts.iter().all(|count| *count >= 3));
     assert!(monotonic);
     assert_eq!(tracks, 1);

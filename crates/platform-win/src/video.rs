@@ -911,15 +911,20 @@ mod imp {
             let mut tex_desc = D3D11_TEXTURE2D_DESC::default();
             // SAFETY: the source frame lease remains alive until the GPU reads have been issued.
             unsafe { texture.GetDesc(&raw mut tex_desc) };
-            if tex_desc.Width < self.size.Width.cast_unsigned()
-                || tex_desc.Height < self.size.Height.cast_unsigned()
-                || tex_desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM
+            #[cfg(test)]
+            mode_test::simulate_old_width(&mut tex_desc);
+            if tex_desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM
                 || tex_desc.ArraySize != 1
                 || tex_desc.SampleDesc.Count != 1
             {
-                return Err(PlatformError::msg(
-                    "Размер или формат текстуры изменился во время захвата.",
-                ));
+                return Err(PlatformError::msg("Неподдерживаемый формат текстуры захвата."));
+            }
+            if tex_desc.Width < self.size.Width.cast_unsigned()
+                || tex_desc.Height < self.size.Height.cast_unsigned()
+            {
+                // ContentSize can already be the new mode while WGC still
+                // lends a texture from the old pool. Never blit past its bounds.
+                return Err(PlatformError::StaleSurface);
             }
 
             let Some(out_view) = self.output_views.get(slot).and_then(Option::as_ref) else {
@@ -1162,7 +1167,7 @@ mod imp {
         source: &Source,
         settings: &Settings,
     ) -> Result<(), PlatformError> {
-        run_with(sink, source, settings, monitor::Screen::fullscreen)
+        run_with(sink, source, settings, monitor::Screen::presentation)
     }
 
     #[allow(clippy::too_many_lines)]
@@ -1170,7 +1175,7 @@ mod imp {
         sink: &WorkerSink,
         source: &Source,
         settings: &Settings,
-        mut fullscreen: impl FnMut(monitor::Screen) -> bool,
+        mut presentation: impl FnMut(monitor::Screen) -> monitor::Presentation,
     ) -> Result<(), PlatformError> {
         let _apartment = WinRtApartment::init()?;
         if let Ok(info) = AnalyticsInfo::VersionInfo()
@@ -1317,6 +1322,9 @@ mod imp {
         let mut next_health = started.saturating_add(1000);
         let mut next_mode = started;
         let mut mode = input::DesktopMode::default();
+        let mut cadence = input::Cadence::default();
+        let mut next_warning = started;
+        let mut stale_since = None;
         let mut unavailable = None;
         let mut last_submit_ms = started;
         let mut rearmed = false;
@@ -1375,6 +1383,8 @@ mod imp {
                 next_health = now_ms.saturating_add(1000);
             }
             if sink.in_standby() {
+                cadence = input::Cadence::default();
+                mode.arm(now_ms);
                 std::thread::sleep(std::time::Duration::from_millis(150));
                 continue;
             }
@@ -1411,12 +1421,17 @@ mod imp {
                     display = Some(screen);
                     check_sdr(&dxgi, current_display)?;
                 }
-                let desired = mode.prefer_dxgi(fullscreen(screen), now_ms);
+                let state = presentation(screen);
+                let mut desired = mode.prefer_dxgi(state, now_ms);
                 let desktop = input.as_ref().is_some_and(Input::desktop);
-                let stalled =
-                    desired && desktop && !changed && mode.stalled(now_ms, crate::capture::idle_ms);
+                let stalled = state != monitor::Presentation::Desktop
+                    && !changed
+                    && mode.stalled(now_ms, crate::capture::idle_ms);
                 if stalled {
-                    log("DXGI · нет новых кадров при активном вводе, переподключаю монитор".into());
+                    if mode.starved() {
+                        desired = mode.prefer_dxgi(state, now_ms);
+                    }
+                    log("Нет новых кадров при активном вводе, переподключаю монитор".into());
                 }
                 if changed || desired != desktop || stalled {
                     if let Some(old) = input.take() {
@@ -1427,9 +1442,9 @@ mod imp {
                     }
                     match Input::monitor(screen, desired, &interop, &dxgi, &pipeline, sink) {
                         Ok(next) => {
-                            if next.desktop() {
-                                mode.arm(now_ms);
-                            } else if desired {
+                            mode.arm(now_ms);
+                            cadence = input::Cadence::default();
+                            if !next.desktop() && desired {
                                 mode.unavailable(now_ms);
                             }
                             if unavailable.is_some() || captured > 0 {
@@ -1467,12 +1482,29 @@ mod imp {
                 }
                 Err(error) => return Err(error),
             };
-            if desktop {
-                mode.arm(now_ms);
-            }
+            mode.arm(now_ms);
             captured = captured.saturating_add(1);
             let result = frame.convert(&mut pipeline, &clock, sink);
             drop(frame);
+            if matches!(result, Err(PlatformError::StaleSurface)) {
+                // The monitor identity and rectangle may already be current.
+                // Reopen only the reader, keeping the encoder and ring intact.
+                let since = *stale_since.get_or_insert(now_ms);
+                if now_ms.saturating_sub(since) >= 5_000 {
+                    return Err(PlatformError::StaleSurface);
+                }
+                if since == now_ms {
+                    log("Смена разрешения · пропускаю кадр старого размера".into());
+                }
+                sink.emit_event(CaptureEvent::VideoResize);
+                if source.monitor {
+                    restart = true;
+                } else if let Input::Windows(wgc) = reader {
+                    wgc.recreate(&pipeline.wgc_device, wgc.size, sink)?;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(30));
+                continue;
+            }
             if source.monitor
                 && let Err(error) = &result
             {
@@ -1491,10 +1523,28 @@ mod imp {
             let Some((slot, pts_us)) = result? else {
                 continue;
             };
+            stale_since = None;
             pipeline.encoder.submit(slot, pts_us, &mut |pkt| {
                 sink.emit_packet(TrackId::Video, pkt.pts_us, pkt.duration_us, pkt.is_idr, pkt.data);
             })?;
             clock.submit(pts_us);
+            if let Some(slow) = cadence.observe(pts_us, fps)
+                && crate::capture::idle_ms().is_some_and(|ms| ms < 1000)
+            {
+                let switch = mode.starved();
+                if switch || now_ms >= next_warning {
+                    let backend = if desktop { "DXGI" } else { "WGC" };
+                    let change = if switch { " · переключаю захват" } else { "" };
+                    log(format!(
+                        "{backend} · {} из {fps} кадр/с, пауз {}, до {} мс{change}",
+                        slow.fps, slow.gaps, slow.worst_ms
+                    ));
+                    next_warning = now_ms.saturating_add(30_000);
+                }
+                if switch {
+                    next_mode = now_ms;
+                }
+            }
             last_submit_ms = now_ms;
             rearmed = false;
             submitted = submitted.saturating_add(1);

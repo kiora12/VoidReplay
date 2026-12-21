@@ -2,6 +2,68 @@
 //! command lines and directory names are never used as labels.
 use void_core::WindowHandle;
 
+/// A borderless window is still composited. Avoid raising any top-level
+/// window over a game which owns the output or has switched its display mode.
+#[cfg(windows)]
+pub(crate) fn exclusive_display(display: windows::Win32::Graphics::Gdi::HMONITOR) -> bool {
+    use windows::Win32::{
+        Graphics::Gdi::{
+            DEVMODEW, ENUM_CURRENT_SETTINGS, ENUM_REGISTRY_SETTINGS, EnumDisplaySettingsW,
+            GetMonitorInfoW, MONITORINFO, MONITORINFOEXW,
+        },
+        UI::Shell::{QUNS_RUNNING_D3D_FULL_SCREEN, SHQueryUserNotificationState},
+    };
+    use windows::core::PCWSTR;
+    if display.is_invalid() {
+        return false;
+    }
+    // SAFETY: the shell returns the notification state by value. No activation.
+    if matches!(unsafe { SHQueryUserNotificationState() }, Ok(QUNS_RUNNING_D3D_FULL_SCREEN)) {
+        return true;
+    }
+    let mut info = MONITORINFOEXW::default();
+    info.monitorInfo.cbSize = u32::try_from(size_of::<MONITORINFOEXW>()).unwrap_or_default();
+    // SAFETY: the extended struct begins with MONITORINFO and advertises its full size.
+    if !unsafe { GetMonitorInfoW(display, (&raw mut info).cast::<MONITORINFO>()) }.as_bool()
+        || !info.szDevice.contains(&0)
+    {
+        return false;
+    }
+    let dimensions = |mode| {
+        let mut dm =
+            DEVMODEW { dmSize: u16::try_from(size_of::<DEVMODEW>()).ok()?, ..DEVMODEW::default() };
+        // SAFETY: a terminated monitor name and a correctly sized local DEVMODEW.
+        let read =
+            unsafe { EnumDisplaySettingsW(PCWSTR(info.szDevice.as_ptr()), mode, &raw mut dm) };
+        (read.as_bool() && dm.dmPelsWidth > 0 && dm.dmPelsHeight > 0)
+            .then_some((dm.dmPelsWidth, dm.dmPelsHeight))
+    };
+    matches!(
+        (dimensions(ENUM_CURRENT_SETTINGS), dimensions(ENUM_REGISTRY_SETTINGS)),
+        (Some(live), Some(saved)) if live != saved
+    )
+}
+
+#[cfg(windows)]
+#[must_use]
+pub fn exclusive_game() -> bool {
+    use windows::Win32::{
+        Graphics::Gdi::{MONITOR_DEFAULTTONULL, MonitorFromWindow},
+        UI::WindowsAndMessaging::GetForegroundWindow,
+    };
+    // SAFETY: synchronous read-only queries on borrowed USER32 handles.
+    let foreground = unsafe { GetForegroundWindow() };
+    // SAFETY: null and stale windows produce a null monitor, never a fallback display.
+    let monitor = unsafe { MonitorFromWindow(foreground, MONITOR_DEFAULTTONULL) };
+    exclusive_display(monitor)
+}
+
+#[cfg(not(windows))]
+#[must_use]
+pub const fn exclusive_game() -> bool {
+    false
+}
+
 #[cfg(not(windows))]
 #[must_use]
 pub const fn application(_monitor: WindowHandle) -> Option<String> {

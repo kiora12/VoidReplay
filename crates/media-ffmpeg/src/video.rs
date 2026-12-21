@@ -604,7 +604,9 @@ fn configure_codec(
             ("rc-lookahead", "0"),
             ("zerolatency", "1"),
             ("surfaces", "6"),
-            ("delay", if fast && config.fps == 60 { "3" } else { "0" }),
+            // Let the hardware finish prior submissions while we acquire
+            // the next image. No B-frames, lookahead or change in quality.
+            ("delay", if config.fps >= 60 { "3" } else { "0" }),
         ],
         Encoder::Amf => &[
             ("usage", "lowlatency"),

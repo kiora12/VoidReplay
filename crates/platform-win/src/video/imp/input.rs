@@ -4,6 +4,7 @@ use super::{
     CaptureEvent, FrameClock, GraphicsCaptureItem, HMONITOR, HWND, IDXGIFactory1,
     IGraphicsCaptureItemInterop, Pipeline, PlatformError, SizeInt32, WorkerSink,
     duplication::{DesktopFrame, Duplication},
+    monitor::Presentation,
     wgc,
 };
 use std::{
@@ -34,22 +35,40 @@ pub(super) struct DesktopMode {
     retry_at: u64,
     last_image: u64,
     next_probe: u64,
+    presentation: Presentation,
+    fallback: bool,
+    probed: bool,
 }
 
 impl DesktopMode {
-    pub(super) fn prefer_dxgi(&mut self, fullscreen: bool, now: u64) -> bool {
-        if !fullscreen {
-            *self = Self::default();
+    pub(super) fn prefer_dxgi(&mut self, presentation: Presentation, now: u64) -> bool {
+        if self.presentation != presentation {
+            *self = Self { presentation, last_image: now, ..Self::default() };
         }
-        fullscreen && now >= self.retry_at
+        (presentation == Presentation::Exclusive || self.fallback) && now >= self.retry_at
+    }
+
+    /// Only try a second backend once per borderless session. In exclusive
+    /// mode WGC can keep returning a stale desktop with fresh timestamps.
+    pub(super) const fn starved(&mut self) -> bool {
+        if !matches!(self.presentation, Presentation::Borderless) || self.probed {
+            return false;
+        }
+        self.fallback = !self.fallback;
+        self.probed = !self.fallback;
+        true
     }
 
     pub(super) const fn unavailable(&mut self, now: u64) {
         self.retry_at = now.saturating_add(5_000);
+        self.probed |= self.fallback;
+        self.fallback = false;
     }
 
     pub(super) const fn lost(&mut self, now: u64) {
         self.retry_at = now.saturating_add(700);
+        self.probed |= self.fallback;
+        self.fallback = false;
     }
 
     pub(super) const fn arm(&mut self, now: u64) {
@@ -68,6 +87,53 @@ impl DesktopMode {
         }
         self.next_probe = now.saturating_add(15_000);
         true
+    }
+}
+
+/// Count real output gaps, not just failed surface allocations. No history
+/// allocation or per-frame logging, and no fabricated frames in the replay.
+#[derive(Default)]
+pub(super) struct Cadence {
+    since: Option<i64>,
+    last: i64,
+    submitted: i64,
+    gaps: u32,
+    worst: i64,
+}
+
+pub(super) struct SlowWindow {
+    pub(super) fps: i64,
+    pub(super) gaps: u32,
+    pub(super) worst_ms: i64,
+}
+
+impl Cadence {
+    pub(super) fn observe(&mut self, pts: i64, target: i32) -> Option<SlowWindow> {
+        let Some(since) = self.since else {
+            self.since = Some(pts);
+            self.last = pts;
+            return None;
+        };
+        let delta = pts.saturating_sub(self.last);
+        self.last = pts;
+        self.submitted += 1;
+        let hz = i64::from(target.clamp(1, 120));
+        if delta > 3_000_000 / hz {
+            self.gaps += 1;
+            self.worst = self.worst.max(delta);
+        }
+        let elapsed = pts.saturating_sub(since);
+        if elapsed < 2_000_000 {
+            return None;
+        }
+        let fps = self.submitted * 1_000_000 / elapsed;
+        let slow = (self.gaps >= 3 && fps * 5 < hz * 4).then_some(SlowWindow {
+            fps,
+            gaps: self.gaps,
+            worst_ms: self.worst / 1000,
+        });
+        *self = Self { since: Some(pts), last: pts, ..Self::default() };
+        slow
     }
 }
 
@@ -228,20 +294,53 @@ impl Frame<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
-    fn fullscreen_monitor_prefers_dxgi_until_alt_tab_or_backend_failure() {
+    fn detects_repeated_gameplay_gaps_but_not_steady_lower_fps_or_one_pause() {
+        let mut cadence = Cadence::default();
+        for i in 0..=60 {
+            assert!(cadence.observe(i * 1_000_000 / 30, 60).is_none());
+        }
+        assert!(cadence.observe(8_000_000, 60).is_none());
+        let mut time = 8_000_000;
+        let report = (1..=68).find_map(|i| {
+            time += if i % 16 == 0 { 250_000 } else { 16_667 };
+            cadence.observe(time, 60)
+        });
+        assert!(report.is_some_and(|bad| bad.fps < 40 && bad.worst_ms == 250 && bad.gaps >= 3));
+    }
+    #[test]
+    fn exclusive_monitor_prefers_dxgi_until_alt_tab_or_backend_failure() {
+        use Presentation::{Desktop, Exclusive};
         let mut mode = DesktopMode::default();
-        assert!(!mode.prefer_dxgi(false, 0));
-        assert!(mode.prefer_dxgi(true, 180));
+        assert!(!mode.prefer_dxgi(Desktop, 0));
+        assert!(mode.prefer_dxgi(Exclusive, 180));
         mode.lost(200);
-        assert!(!mode.prefer_dxgi(true, 899));
-        assert!(mode.prefer_dxgi(true, 900));
+        assert!(!mode.prefer_dxgi(Exclusive, 899));
+        assert!(mode.prefer_dxgi(Exclusive, 900));
         mode.unavailable(950);
-        assert!(!mode.prefer_dxgi(true, 5_949));
-        assert!(mode.prefer_dxgi(true, 5_950));
+        assert!(!mode.prefer_dxgi(Exclusive, 5_949));
+        assert!(mode.prefer_dxgi(Exclusive, 5_950));
         mode.unavailable(6_000);
-        assert!(!mode.prefer_dxgi(false, 6_050));
-        assert!(mode.prefer_dxgi(true, 6_100));
+        assert!(!mode.prefer_dxgi(Desktop, 6_050));
+        assert!(mode.prefer_dxgi(Exclusive, 6_100));
+    }
+
+    #[test]
+    fn borderless_uses_wgc_and_can_fall_back_without_oscillating() {
+        use Presentation::{Borderless, Desktop, Exclusive};
+        let mut mode = DesktopMode::default();
+        assert!(!mode.prefer_dxgi(Borderless, 0));
+        assert!(mode.starved());
+        assert!(mode.prefer_dxgi(Borderless, 3_000));
+        assert!(mode.starved());
+        assert!(!mode.prefer_dxgi(Borderless, 6_000));
+        assert!(!mode.starved());
+        assert!(!mode.prefer_dxgi(Borderless, 9_000));
+        assert!(mode.prefer_dxgi(Exclusive, 10_000));
+        assert!(!mode.starved());
+        assert!(!mode.prefer_dxgi(Desktop, 11_000));
+        assert!(!mode.starved());
     }
 
     #[test]

@@ -27,6 +27,14 @@ pub(super) struct Screen {
     rect: RECT,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub(super) enum Presentation {
+    #[default]
+    Desktop,
+    Borderless,
+    Exclusive,
+}
+
 impl Screen {
     pub(super) const fn size(self) -> SizeInt32 {
         SizeInt32 {
@@ -35,7 +43,17 @@ impl Screen {
         }
     }
 
-    pub(super) fn fullscreen(self) -> bool {
+    pub(super) fn presentation(self) -> Presentation {
+        if !self.fullscreen() {
+            Presentation::Desktop
+        } else if crate::foreground::exclusive_display(self.handle) {
+            Presentation::Exclusive
+        } else {
+            Presentation::Borderless
+        }
+    }
+
+    fn fullscreen(self) -> bool {
         // SAFETY: borrowed handles queried only synchronously, no hooks.
         let hwnd = unsafe { GetForegroundWindow() };
         if hwnd.is_invalid()

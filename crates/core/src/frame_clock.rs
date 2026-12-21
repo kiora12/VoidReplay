@@ -38,7 +38,9 @@ impl FrameClock {
         let delta_scaled =
             i128::from(pts_us.saturating_sub(prev)).saturating_mul(i128::from(self.fps));
         let period = i128::from(Self::PERIOD);
-        scaled.saturating_add(period / 8) >= i128::from(self.next) && delta_scaled >= period / 2
+        // Choose the closest output time slot. A source at 60 Hz with ±3 ms
+        // jitter must not lose every early frame and fall to 30 Hz.
+        scaled.saturating_add(period / 2) >= i128::from(self.next) && delta_scaled >= period / 2
     }
 
     pub const fn submit(&mut self, pts_us: i64) {
@@ -81,5 +83,22 @@ mod tests {
         clock.submit(100_000);
         assert!(!clock.ready(105_000));
         assert!(clock.ready(116_700));
+    }
+
+    #[test]
+    fn keeps_jittered_vsync_and_paces_fast_displays() {
+        for hz in [60, 120, 144, 165, 240] {
+            let mut clock = FrameClock::new(60);
+            let mut accepted = 0;
+            for step in 0..hz * 30 {
+                let jitter = if hz == 60 { (step * 5 % 7 - 3) * 1000 } else { 0 };
+                let pts = 10_000 + step * 1_000_000 / hz + jitter;
+                if clock.ready(pts) {
+                    clock.submit(pts);
+                    accepted += 1;
+                }
+            }
+            assert!((1799..=1801).contains(&accepted), "{hz} Hz gave {accepted}");
+        }
     }
 }

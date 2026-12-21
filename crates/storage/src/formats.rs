@@ -164,6 +164,26 @@ fn convert(
     Ok(())
 }
 
+fn confirm_output(path: &Path) -> Result<(), StorageError> {
+    let file = File::open(path)?;
+    let stat = file.metadata()?;
+    if !stat.is_file() || stat.len() == 0 {
+        return Err(StorageError::msg("Не удалось подтвердить сохранение видео"));
+    }
+    Ok(())
+}
+
+#[test]
+fn a_missing_or_empty_file_cannot_trigger_success() -> Result<(), StorageError> {
+    let path = std::env::temp_dir().join(format!("void-final-check-{}.mp4", std::process::id()));
+    let empty = File::create_new(&path)?;
+    assert!(confirm_output(&path).is_err());
+    drop(empty);
+    fs::remove_file(&path)?;
+    assert!(confirm_output(&path).is_err());
+    Ok(())
+}
+
 pub(super) fn publish(
     partial: &Path,
     mp4: &Path,
@@ -186,6 +206,7 @@ pub(super) fn publish(
         let payload = serde_json::to_string(&meta)?;
         match convert(partial, &dest, format, &payload, streams, seconds) {
             Ok(()) => {
+                confirm_output(&dest)?;
                 // Both paths are our own unpublished/staged files. The user's
                 // source of a trim or recovery is never passed as partial.
                 let extra = if fs::remove_file(partial).is_ok() {
@@ -206,5 +227,6 @@ pub(super) fn publish(
     }
     move_file_no_replace(partial, mp4)
         .map_err(|_| StorageError::msg("Не удалось переименовать файл. Исходник сохранён"))?;
+    confirm_output(mp4)?;
     Ok(format!("Видео сохранено · {seconds:.1} с{warning}"))
 }
