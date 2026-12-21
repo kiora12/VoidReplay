@@ -492,7 +492,7 @@ fn quality_rows(ui: &Ui, bounds: Rect, palette: Colors, state: &UiState) {
     );
     for ((glyph, key, value), y) in [
         ("memory", "Буфер повтора", format_bytes(st.memory as u64)),
-        ("activity", "Пропущено кадров", st.drops.to_string()),
+        ("activity", "Пропуски за сеанс", st.drops.to_string()),
         ("disk", "Свободно на диске", state.free_bytes.map_or_else(|| "—".into(), format_bytes)),
     ]
     .iter()
@@ -2158,6 +2158,62 @@ mod tests {
             let result = frame(vec![press(row, false)]);
             assert!(result.iter().any(|cmd|matches!(cmd,UiCommand::Player(crate::PlayerCommand::Open{path,at_secs})if *at_secs==0. && !path.ends_with("1.mp4"))),"{result:?}");
         }
+    }
+
+    #[test]
+    fn game_to_desktop_resize_keeps_drag_and_blur_in_physical_pixels() {
+        let ctx = Context::default();
+        let mut app = VoidUi::new();
+        let mut state = UiState { overlay: true, ..Default::default() };
+        state.settings.other.insert("overlayLayout".into(), serde_json::json!({"animate":false}));
+        let mut paint = |size: Vec2, dpi: f32, events| {
+            let mut raw = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size / dpi)),
+                events,
+                ..Default::default()
+            };
+            raw.viewports.get_mut(&egui::ViewportId::ROOT).unwrap().native_pixels_per_point =
+                Some(dpi);
+            let mut surfaces = (Vec::new(), Vec::new());
+            ctx.run_ui(raw, |ui| {
+                let _ = app.render(ui, &state);
+                surfaces = app.overlay_surfaces(&ctx);
+            })
+            .drop_without_applying_deltas();
+            surfaces
+        };
+        let game = vec2(1280., 960.);
+        let desktop = vec2(1920., 1080.);
+        for _ in 0..3 {
+            paint(game, 1., vec![]);
+        }
+        let (game_regions, _) = paint(game, 1., vec![]);
+        assert!(game_regions.iter().any(|r| r[0] == 32 && r[1] == 93));
+        let mut frame = |events| paint(desktop, 1.25, events);
+        frame(vec![]);
+        let (areas, panes) = frame(vec![]);
+        assert_eq!(areas, panes);
+        assert!(areas.iter().any(|r| r[0] == 48 && r[1] == 113), "{areas:?}");
+        assert!(areas.iter().any(|r| r[2] == 1872));
+        let start = pos2(128., 112.);
+        let end = start + vec2(100., 44.);
+        let press = |pos, pressed| Event::PointerButton {
+            pos,
+            pressed,
+            button: PointerButton::Primary,
+            modifiers: Modifiers::NONE,
+        };
+        frame(vec![Event::PointerMoved(start)]);
+        frame(vec![press(start, true)]);
+        frame(vec![Event::PointerMoved(end)]);
+        frame(vec![press(end, false)]);
+        let (moved, glass) = frame(vec![]);
+        assert_eq!(moved, glass);
+        assert!(
+            moved.iter().any(|r| (r[0] - 173).abs() <= 1 && (r[1] - 168).abs() <= 1),
+            "{moved:?}"
+        );
+        assert!(!moved.iter().any(|r| r[0] == 48 && r[1] == 113));
     }
 
     #[test]

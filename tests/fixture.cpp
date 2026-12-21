@@ -240,7 +240,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR args, int) {
     cls.lpfnWndProc = windowProc;
     if (!RegisterClassW(&cls)) return 1;
     Pattern pattern;
-    const bool bench = GetEnvironmentVariableW(L"VOIDREPLAY_BENCH_1080", nullptr, 0) != 0;
+    const bool resize = GetEnvironmentVariableW(L"VOIDREPLAY_FIXTURE_RESIZE", nullptr, 0) != 0;
+    const bool bench = resize || GetEnvironmentVariableW(L"VOIDREPLAY_BENCH_1080", nullptr, 0) != 0;
     RECT bounds{0, 0, bench ? 1920 : Pattern::width, bench ? 1080 : Pattern::height};
     const DWORD style = bench ? WS_POPUP : WS_OVERLAPPEDWINDOW;
     AdjustWindowRect(&bounds, style, FALSE);
@@ -260,7 +261,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR args, int) {
                         step[1] == 0 && step[0] == L'6' ? 6 : 16;
     Trace trace(seconds, period);
     Pulse pulse;
-    pattern.audio = pulse.start(bench && !GetEnvironmentVariableW(L"VOIDREPLAY_BENCH_SOUND", nullptr, 0));
+    pattern.audio = pulse.start(bench && !resize && !GetEnvironmentVariableW(L"VOIDREPLAY_BENCH_SOUND", nullptr, 0));
     const auto start = GetTickCount64();
     HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
     LARGE_INTEGER first{};
@@ -269,7 +270,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR args, int) {
         CloseHandle(timer);
         timer = nullptr;
     }
-    bool running = true;
+    bool running = true, narrow = false, sizeError = false;
     while (running) {
         MSG msg{};
         while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
@@ -283,6 +284,22 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR args, int) {
         if (pattern.audio && !pulse.update(pattern.sample)) pattern.audio = false;
         if (!pattern.audio) pattern.sample = elapsed * rate / 1000;
         const auto pollEnd = trace.now();
+        if (resize) {
+            // Normal replay cuts at 6 and 17 seconds. Each clip must contain
+            // both transitions, away from flashes on whole-second boundaries.
+            const auto ms = pattern.sample * 1000 / rate;
+            const bool next = (ms >= 3350 && ms < 4500) || (ms >= 14350 && ms < 15500);
+            if (next != narrow) {
+                const int w = next ? 1280 : 1920, h = next ? 960 : 1080;
+                RECT actual{};
+                if (!SetWindowPos(window, nullptr, 0, 0, w, h, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOZORDER) ||
+                    !GetClientRect(window, &actual) || actual.right != w || actual.bottom != h) {
+                    sizeError = true;
+                    break;
+                }
+                narrow = next;
+            }
+        }
         const BOOL drawn = RedrawWindow(window, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW);
         trace.add(pollStart, pollEnd, pattern.sample, pattern.paintCount, pattern.audio, drawn);
         MsgWaitForMultipleObjectsEx(timer ? 1 : 0, timer ? &timer : nullptr, timer ? 100 : 16,
@@ -290,5 +307,6 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR args, int) {
     }
     if (timer) CloseHandle(timer);
     if (IsWindow(window)) DestroyWindow(window);
+    if (sizeError) return 3;
     return pattern.audio ? 0 : 2;
 }

@@ -42,6 +42,7 @@ struct OverlayView {
     window: WindowHandle,
     regions: Vec<[i32; 5]>,
     panes: Vec<[i32; 5]>,
+    reflow: bool,
     changes: u32,
     mask_failures: u8,
     commands: OverlayCommands,
@@ -528,14 +529,24 @@ impl VoidApp {
                 self.say("Не удалось подготовить прозрачный фон оверлея.");
                 return;
             }
-            win::activate_panel();
+            if !win::desktop::passive_overlay(hwnd) {
+                win::activate_panel();
+            }
+        }
+        let reflow = win::desktop::refresh_overlay_display(hwnd);
+        if reflow && TEST_DATA.get().is_none() {
+            // Monitor titles include the dimensions at the time of enumeration.
+            self.windows.request(());
         }
         let snap = self.snapshot(true);
         if let Ok(mut view) = self.overlay_view.lock() {
             // A first paint may have run with the native viewport still hidden.
-            if activated {
+            if activated || reflow {
                 view.regions.clear();
+                view.panes.clear();
+                view.mask_failures = 0;
             }
+            view.reflow |= reflow;
             view.active = true;
             view.snapshot = snap;
         }
@@ -583,10 +594,31 @@ impl VoidApp {
         false
     }
 
+    fn close_overlay(&mut self, ctx: &egui::Context, return_to_app: bool) {
+        let _ = win::overlay_affinity(self.overlay_window, false);
+        // Withdraw hit regions before any other app receives focus.
+        let _ = win::desktop::set_overlay_regions(self.overlay_window, &[], &[]);
+        ctx.send_viewport_cmd_to(overlay_id(), ViewportCommand::CursorVisible(true));
+        ctx.send_viewport_cmd_to(overlay_id(), ViewportCommand::Visible(false));
+        if let Ok(mut view) = self.overlay_view.lock() {
+            view.active = false;
+            view.snapshot = UiState::default();
+            view.ui.reset_transient();
+        }
+        if return_to_app {
+            win::restore_focus();
+        }
+        win::set_root(self.panel);
+        self.overlay = false;
+        self.reset_filter();
+    }
+
     fn set_visible(&mut self, ctx: &egui::Context, visible: bool, overlay: bool) {
         if visible && overlay {
             if self.overlay {
-                ctx.send_viewport_cmd_to(overlay_id(), ViewportCommand::Focus);
+                if !win::desktop::passive_overlay(self.overlay_window) {
+                    ctx.send_viewport_cmd_to(overlay_id(), ViewportCommand::Focus);
+                }
                 return;
             }
             if !self.prepare_overlay(ctx) {
@@ -609,19 +641,7 @@ impl VoidApp {
         self.ui.set_player_fullscreen(ctx, false, false);
         self.ui.reset_transient();
         if self.overlay {
-            let _ = win::overlay_affinity(self.overlay_window, false);
-            ctx.send_viewport_cmd_to(overlay_id(), ViewportCommand::Visible(false));
-            if let Ok(mut view) = self.overlay_view.lock() {
-                view.active = false;
-                view.snapshot = UiState::default();
-                view.ui.reset_transient();
-            }
-            if !visible {
-                win::restore_focus();
-            }
-            win::set_root(self.panel);
-            self.overlay = false;
-            self.reset_filter();
+            self.close_overlay(ctx, !visible);
         }
         self.pending_activation = false;
         if visible && overlay {
@@ -640,13 +660,17 @@ impl VoidApp {
                 view.window = hwnd;
                 view.regions.clear();
                 view.panes.clear();
+                view.reflow = false;
                 view.commands = OverlayCommands::default();
                 view.mask_failures = 0;
                 view.changes = 0;
             }
             ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+            // with_active(false) keeps winit's ShowWindow on SW_SHOWNOACTIVATE.
             ctx.send_viewport_cmd_to(overlay_id(), ViewportCommand::Visible(true));
-            ctx.send_viewport_cmd_to(overlay_id(), ViewportCommand::Focus);
+            if !win::desktop::passive_overlay(hwnd) {
+                ctx.send_viewport_cmd_to(overlay_id(), ViewportCommand::Focus);
+            }
             ctx.request_repaint_of(overlay_id());
             ctx.request_repaint();
             self.refresh();
@@ -1021,6 +1045,7 @@ impl VoidApp {
             message: self.message.clone(),
             free_bytes: self.free,
             overlay,
+            passive_overlay: overlay && win::desktop::passive_overlay(self.overlay_window),
             exporting: self.exporting,
             sharing_active: self.sharing_active,
             autostart: self.autostart,
@@ -1145,6 +1170,12 @@ impl eframe::App for VoidApp {
             if let Ok(mut view) = shared.lock()
                 && view.active
             {
+                if std::mem::take(&mut view.reflow) {
+                    // Rebuild egui hit testing with the new native size and DPI.
+                    // Keep the live player, settings page and unsaved controls.
+                    ctx.stop_dragging();
+                    ctx.request_discard("overlay display changed");
+                }
                 let OverlayView { ui, snapshot, commands, .. } = &mut *view;
                 let player = player.upgrade();
                 if let Some(p) = &player

@@ -1,0 +1,70 @@
+//! Opt-in GPU test. No files, audio, hooks, user configuration or display changes.
+//! Simulate the fullscreen predicate, never the source APIs or encoder.
+use super::{Arc, CaptureEvent, Ordering, Settings, WorkerSink, run_with};
+use crate::capture::CaptureMsg;
+use std::time::{Duration, Instant};
+
+#[test]
+#[ignore = "requires an explicitly chosen, moving SDR display"]
+fn switch_monitor_backends() -> Result<(), Box<dyn std::error::Error>> {
+    let Ok(chosen) = std::env::var("VOID_TEST_OUTPUT") else { return Ok(()) };
+    let monitor = crate::desktop::sources()
+        .into_iter()
+        .find(|s| s.monitor && s.id == chosen)
+        .ok_or("Select a connected monitor by its source ID")?;
+    let settings = Settings {
+        audio: "off".into(),
+        width: 1280,
+        height: 720,
+        fps: 30,
+        source: chosen,
+        ..Settings::default()
+    };
+    let (tx, rx) = crossbeam_channel::bounded(64);
+    let stop = Arc::default();
+    let sink = WorkerSink::for_test(tx, Arc::clone(&stop));
+    let worker = std::thread::spawn(move || {
+        let mut start = None;
+        run_with(&sink, &monitor, &settings, |_| {
+            let time = start.get_or_insert_with(Instant::now).elapsed().as_millis();
+            (1600..3600).contains(&time)
+        })
+    });
+    let started = Instant::now();
+    let mut pts = None;
+    let mut monotonic = true;
+    let mut counts = vec![];
+    let mut modes = vec![];
+    let mut tracks = 0;
+    while started.elapsed() < Duration::from_secs(6) {
+        match rx.recv_timeout(Duration::from_millis(100)) {
+            Ok(CaptureMsg::Packet(packet)) => {
+                monotonic &= pts.is_none_or(|t| t < packet.pts_us);
+                pts = Some(packet.pts_us);
+                if let Some(count) = counts.last_mut() {
+                    *count += 1;
+                }
+            }
+            Ok(CaptureMsg::Track(_)) => tracks += 1,
+            Ok(CaptureMsg::Event(CaptureEvent::Log(log))) => {
+                let dxgi = log.starts_with("DXGI ·");
+                if dxgi || log.starts_with("WGC · сеанс") || log.starts_with("WGC · Windows")
+                {
+                    modes.push(dxgi);
+                    counts.push(0);
+                }
+                println!("{log}");
+            }
+            Err(crossbeam_channel::RecvTimeoutError::Disconnected) => break,
+            _ => {}
+        }
+    }
+    stop.store(true, Ordering::Release);
+    worker.join().map_err(|_| "capture thread failed")??;
+    println!("video packets per session {counts:?}");
+    assert_eq!(modes, [false, true, false]);
+    assert!(counts.iter().all(|count| *count >= 3));
+    assert!(monotonic);
+    assert_eq!(tracks, 1);
+    Ok(())
+}

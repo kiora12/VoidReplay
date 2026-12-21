@@ -1093,6 +1093,7 @@ fn controls_visible(
     player: &mut ClipPlayer,
     p: Option<&Playback>,
     panel: Rect,
+    overlay: bool,
 ) -> bool {
     let (now, active) = ctx.input(|input| {
         (
@@ -1115,7 +1116,11 @@ fn controls_visible(
         ctx.request_repaint_after(Duration::from_secs_f64(remaining));
         true
     } else {
-        ctx.set_cursor_icon(egui::CursorIcon::None);
+        // A passive overlay shares the game's pointer. Never ask winit to
+        // suppress that cursor when the player controls fade away.
+        if !overlay && ctx.input(|i| i.focused) {
+            ctx.set_cursor_icon(egui::CursorIcon::None);
+        }
         false
     }
 }
@@ -1149,7 +1154,7 @@ pub(crate) fn fullscreen(
         screen.center_bottom() - vec2(0., 22. + height / 2.),
         vec2(width, height),
     );
-    if controls_visible(&ctx, player, playback, panel) {
+    if controls_visible(&ctx, player, playback, panel, state.overlay) {
         exit |= fullscreen_chrome(ui, screen, player, c);
         if let Some(p) = available {
             ui.painter().rect_filled(panel, 19, Color32::from_rgba_unmultiplied(10, 10, 18, 230));

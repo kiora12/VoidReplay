@@ -144,6 +144,7 @@ pub enum CaptureEvent {
     Log(String),
     SourceClosed(String),
     VideoDrops(i32),
+    VideoResize,
     OverlayFilter(i32),
     AudioPeak { channel: usize, percent: i32 },
 }

@@ -338,15 +338,19 @@ pub fn render(ui_state: &mut VoidUi, ui: &mut Ui, state: &UiState, commands: &mu
                 if response.on_hover_text(format!("Изменить сочетание {current}")).clicked()
                 {
                     ui_state.hotkey_dialog = Some(HotkeyEditor::from_binding(idx, current));
-                    commands.push(UiCommand::SetEditingHotkeys(true));
+                    if !state.passive_overlay {
+                        commands.push(UiCommand::SetEditingHotkeys(true));
+                    }
                 }
             }
         });
     ui.add_space(14.);
     ui.label(
-        egui::RichText::new(
-            "Выберите сочетание, чтобы записать новое с клавиатуры или составить его из списка.",
-        )
+        egui::RichText::new(if state.passive_overlay {
+            "Клавиатура остаётся у игры. Составьте сочетание мышью из списка."
+        } else {
+            "Выберите сочетание, чтобы записать новое с клавиатуры или составить его из списка."
+        })
         .size(13.)
         .color(c.sub),
     );
@@ -411,6 +415,32 @@ fn key_selector(editor: &mut HotkeyEditor, ui: &mut Ui, c: Colors) {
     }
 }
 
+fn binding_preview(ui: &mut Ui, editor: &mut HotkeyEditor, c: Colors, passive: bool) {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 76.), Sense::hover());
+    if passive {
+        draw_binding(ui, rect, &editor.formatted(), c, false);
+        return;
+    }
+    let caption = if editor.listening {
+        "Нажмите новое сочетание".to_owned()
+    } else {
+        format!("{} · Записать заново", editor.formatted())
+    };
+    let listen = Action::new(&caption, "keyboard").kind(Kind::Tinted).draw(ui, rect, c, "listen");
+    if editor.listening {
+        ui.painter().rect_stroke(
+            rect.expand(3.),
+            14,
+            Stroke::new(1.5, c.accent),
+            StrokeKind::Outside,
+        );
+    }
+    if listen.clicked() {
+        editor.listening = true;
+        editor.error = None;
+    }
+}
+
 pub fn render_dialog(
     ui_state: &mut VoidUi,
     ctx: &Context,
@@ -426,10 +456,15 @@ pub fn render_dialog(
     let mut saved = None;
     // Enter confirms a recorded combination, even if a modifier chip or
     // the record button still has keyboard focus.
-    let confirm = !editor.listening
+    let confirm = !state.passive_overlay
+        && !editor.listening
         && !egui::Popup::is_any_open(ctx)
         && ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, Key::Enter));
-    editor.listen(ctx);
+    if state.passive_overlay {
+        editor.listening = false;
+    } else {
+        editor.listen(ctx);
+    }
     let modal = Modal::new(egui::Id::unique("hotkey-editor"))
         .frame(Frame::window(&ctx.global_style()).inner_margin(24))
         .backdrop_color(Color32::from_rgba_unmultiplied(3, 3, 12, 193))
@@ -453,31 +488,14 @@ pub fn render_dialog(
                 .on_hover_text("Закрыть")
                 .clicked();
             ui.add_space(20.);
-            let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 76.), Sense::hover());
-            let caption = if editor.listening {
-                "Нажмите новое сочетание".to_owned()
-            } else {
-                format!("{} · Записать заново", editor.formatted())
-            };
-            let listen =
-                Action::new(&caption, "keyboard").kind(Kind::Tinted).draw(ui, rect, c, "listen");
-            if editor.listening {
-                ui.painter().rect_stroke(
-                    rect.expand(3.),
-                    14,
-                    Stroke::new(1.5, c.accent),
-                    StrokeKind::Outside,
-                );
-            }
-            if listen.clicked() {
-                editor.listening = true;
-                editor.error = None;
-            }
+            binding_preview(ui, &mut editor, c, state.passive_overlay);
             ui.add_space(18.);
             ui.label(
-                egui::RichText::new(
-                    "Выберите из списка или нажмите клавиши. Enter — сохранить, Esc — отменить.",
-                )
+                egui::RichText::new(if state.passive_overlay {
+                    "Игра получает ввод с клавиатуры. Выберите клавишу и модификаторы мышью."
+                } else {
+                    "Выберите из списка или нажмите клавиши. Enter — сохранить, Esc — отменить."
+                })
                 .size(13.)
                 .color(c.sub),
             );
@@ -509,7 +527,9 @@ pub fn render_dialog(
         ui_state.hotkey_dialog = Some(editor);
         return;
     }
-    commands.push(UiCommand::SetEditingHotkeys(false));
+    if !state.passive_overlay {
+        commands.push(UiCommand::SetEditingHotkeys(false));
+    }
 }
 
 #[cfg(test)]
@@ -534,6 +554,35 @@ mod tests {
         let editor = HotkeyEditor::from_binding(4, "Ctrl+Shift+K");
         assert_eq!(editor.formatted(), "Ctrl+Shift+K");
         assert!(HotkeyEditor::from_binding(usize::MAX, "Alt+K").validate(&cfg).is_err());
+    }
+
+    #[test]
+    fn passive_overlay_leaves_game_keys_alone_and_allows_manual_binding() {
+        let ctx = Context::default();
+        let mut ui = VoidUi::new();
+        let state = UiState { overlay: true, passive_overlay: true, ..Default::default() };
+        let mut commands = Vec::new();
+        ui.hotkey_dialog = Some(HotkeyEditor::from_binding(4, "Ctrl+Alt+V"));
+        let key = |key| egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            modifiers: egui::Modifiers::NONE,
+            pressed: true,
+            repeat: false,
+        };
+        for events in [vec![], vec![], vec![key(Key::PageDown)], vec![key(Key::Enter)]] {
+            ctx.run_ui(egui::RawInput { events, ..Default::default() }, |_| {
+                render_dialog(&mut ui, &ctx, &state, &mut commands);
+            })
+            .drop_without_applying_deltas();
+        }
+        let editor = ui.hotkey_dialog.as_mut().unwrap();
+        assert!(!editor.listening);
+        assert_eq!(editor.formatted(), "Ctrl+Alt+V");
+        assert!(commands.is_empty());
+        editor.modifiers[0] = false;
+        editor.manual();
+        assert_eq!(editor.validate(&state.settings).unwrap().keys[4], "Alt+V");
     }
 
     #[test]

@@ -12,6 +12,7 @@ use crate::error::PlatformError;
 #[cfg(windows)]
 mod imp {
     mod glass;
+    mod overlay_input;
     use std::{
         cell::RefCell,
         collections::VecDeque,
@@ -103,7 +104,7 @@ mod imp {
     use crate::error::PlatformError;
 
     const HOST_CLASS: PCWSTR = w!("VoidReplayHostV1");
-    const HOST_TITLE: PCWSTR = w!("VoidReplay.Instance.0.1.18");
+    const HOST_TITLE: PCWSTR = w!("VoidReplay.Instance.0.1.19");
     const TRAY_CALLBACK_MSG: u32 = WM_APP + 10;
     const ACTIVATE_EXISTING_MSG: u32 = WM_APP + 11;
     const WAKE_MSG: u32 = WM_APP + 12;
@@ -261,7 +262,7 @@ mod imp {
         host: HWND,
         panel: HWND,
         main_panel: HWND,
-        previous: Option<(HWND, u32)>,
+        previous: Option<(HWND, u32, u32)>,
         next_monitor: Option<HMONITOR>,
         notice_until: Option<Instant>,
         toast: Option<HWND>,
@@ -1541,7 +1542,7 @@ mod imp {
                 // SAFETY: releases capture on our own controls only.
                 let _ = unsafe { ReleaseCapture() };
             }
-            if !diagnostic {
+            if !diagnostic && !overlay_input::passive(panel) {
                 // SAFETY: checks current foreground window.
                 if unsafe { GetForegroundWindow() } != panel {
                     // SAFETY: brings panel to foreground.
@@ -1772,13 +1773,24 @@ mod imp {
         locate_overlay(false)
     }
 
+    #[must_use]
+    pub fn passive_overlay(handle: WindowHandle) -> bool {
+        overlay_input::passive(HWND(handle.0 as *mut c_void))
+    }
+
+    #[must_use]
+    pub fn test_passive_overlay(handle: WindowHandle) -> bool {
+        DESKTOP.with(|cell| cell.borrow().as_ref().is_some_and(|st| st.diagnostic))
+            && overlay_input::check(HWND(handle.0 as *mut c_void))
+    }
+
     /// Change the active input root without showing the other window.
     pub fn set_root(handle: WindowHandle) {
         let next = HWND(handle.0 as *mut c_void);
         if !own_window(next) {
             return;
         }
-        let Some((old, main)) = DESKTOP.with(|cell| {
+        let Some((old, main, diagnostic)) = DESKTOP.with(|cell| {
             let mut guard = cell.try_borrow_mut().ok()?;
             let st = guard.as_mut()?;
             if st.main_panel.0.is_null() || next == st.host || Some(next) == st.toast {
@@ -1798,26 +1810,36 @@ mod imp {
                     previous = st.selected;
                 }
                 let mut pid = 0;
-                if !previous.0.is_null() {
-                    // SAFETY: store the PID so we can reject stale HWNDs on return.
-                    let _ = unsafe { GetWindowThreadProcessId(previous, Some(&raw mut pid)) };
-                }
-                st.previous = (pid != 0).then_some((previous, pid));
+                let thread = if !previous.0.is_null() && visible(previous) && !minimized(previous) {
+                    // SAFETY: store both IDs so we can reject stale HWNDs on return.
+                    unsafe { GetWindowThreadProcessId(previous, Some(&raw mut pid)) }
+                } else {
+                    0
+                };
+                st.previous = (pid != 0 && thread != 0).then_some((previous, pid, thread));
             }
             let old = std::mem::replace(&mut st.panel, next);
             sync_bindings(st);
-            Some((old, st.main_panel))
+            Some((old, st.main_panel, st.diagnostic))
         }) else {
             return;
         };
         if next == main {
             glass::hide();
         } else {
+            if old != next {
+                overlay_input::prepare(next, diagnostic);
+            }
             // SAFETY: this is our UI thread's overlay viewport.
             let ex = unsafe { GetWindowLongPtrW(next, GWL_EXSTYLE) };
             let tool = isize::try_from(WS_EX_TOOLWINDOW.0).unwrap_or_default();
             let app = isize::try_from(WS_EX_APPWINDOW.0).unwrap_or_default();
-            let style = (ex | tool) & !app;
+            let block = isize::try_from(WS_EX_NOACTIVATE.0).unwrap_or_default();
+            let style = if overlay_input::passive(next) {
+                (ex | tool | block) & !app
+            } else {
+                (ex | tool) & !(app | block)
+            };
             if style != ex {
                 // SAFETY: remove the overlay's taskbar entry, without changing visibility.
                 let _ = unsafe { SetWindowLongPtrW(next, GWL_EXSTYLE, style) };
@@ -1835,9 +1857,15 @@ mod imp {
                 };
             }
         }
+        if old != next {
+            release_pointer(old);
+        }
+    }
+
+    fn release_pointer(old: HWND) {
         // SAFETY: checks the current mouse capture owner on this UI thread.
         let capture = unsafe { GetCapture() };
-        if old != next && !old.0.is_null() && !capture.0.is_null()
+        if !old.0.is_null() && !capture.0.is_null()
             // SAFETY: release only this application's previous input root.
             && (capture == old || unsafe { IsChild(old, capture) }.as_bool())
         {
@@ -1848,29 +1876,57 @@ mod imp {
 
     /// Return focus only if the user has not switched away from the overlay.
     pub fn restore_focus() {
-        let Some((target, expected, panel)) = DESKTOP.with(|cell| {
+        let Some(((target, expected, thread), panel)) = DESKTOP.with(|cell| {
             let mut guard = cell.try_borrow_mut().ok()?;
             let st = guard.as_mut()?;
-            let (target, pid) = st.previous.take()?;
-            (!st.diagnostic && st.panel != st.main_panel).then_some((target, pid, st.panel))
+            let previous = st.previous.take()?;
+            (!st.diagnostic && st.panel != st.main_panel).then_some((previous, st.panel))
         }) else {
             return;
         };
+        release_pointer(panel);
         let mut pid = 0;
         // SAFETY: only use the remembered HWND if it still belongs to the same app.
-        let _ = unsafe { GetWindowThreadProcessId(target, Some(&raw mut pid)) };
-        if expected == pid
+        let owner = unsafe { GetWindowThreadProcessId(target, Some(&raw mut pid)) };
+        if !overlay_input::passive(panel)
+            && owner == thread
+            && expected == pid
             // SAFETY: only reactivate a different application.
             && pid != unsafe { GetCurrentProcessId() }
-            && visible(target) && !minimized(target)
+            && visible(target)
             // SAFETY: verify that the target accepts focus before restoring it.
             && unsafe { IsWindowEnabled(target) }.as_bool()
             // SAFETY: ensure the overlay still owns the foreground.
             && unsafe { GetForegroundWindow() } == panel
         {
+            if minimized(target) {
+                use windows::Win32::UI::WindowsAndMessaging::{SW_RESTORE, ShowWindowAsync};
+                // SAFETY: only a previously visible, non-minimized foreground
+                // window while VOID still has focus. Do not block on its thread.
+                let _ = unsafe { ShowWindowAsync(target, SW_RESTORE) };
+            }
             // SAFETY: uses the verified former foreground HWND.
             let _ = unsafe { SetForegroundWindow(target) };
         }
+    }
+
+    // Keep the monitor selected on entry. Activating the overlay can itself
+    // trigger a display-mode switch and change the foreground HWND.
+    #[derive(Clone, Copy)]
+    struct OverlayTarget {
+        window: HWND,
+        monitor: HMONITOR,
+        area: RECT,
+        dpi: u32,
+    }
+
+    thread_local! {
+        static OVERLAY_TARGET: std::cell::Cell<Option<OverlayTarget>> = const { std::cell::Cell::new(None) };
+    }
+
+    fn display_bounds(monitor: HMONITOR) -> Option<(HMONITOR, RECT)> {
+        let area = monitor_info(monitor)?.rcMonitor;
+        (area.right > area.left && area.bottom > area.top).then_some((monitor, area))
     }
 
     /// Size the borderless egui viewport to the target monitor in physical
@@ -1891,19 +1947,11 @@ mod imp {
             return false;
         }
         let display = HMONITOR(monitor_for_target(target, is_monitor) as *mut c_void);
-        let Some(area) = monitor_info(display)
-            .or_else(|| {
-                monitor_info(HMONITOR(monitor_for_target(WindowHandle(0), false) as *mut c_void))
-            })
-            .map(|info| info.rcMonitor)
-        else {
+        let Some((display, area)) = display_bounds(display).or_else(|| {
+            display_bounds(HMONITOR(monitor_for_target(WindowHandle(0), false) as *mut c_void))
+        }) else {
             return false;
         };
-        let width = area.right.saturating_sub(area.left);
-        let height = area.bottom.saturating_sub(area.top);
-        if width <= 0 || height <= 0 {
-            return false;
-        }
         // Reusing the same (procedure, id) pair updates the existing subclass.
         // SAFETY: only our thread's overlay. No context pointer or borrowed state
         // survives the call. The callback removes itself on WM_NCDESTROY.
@@ -1918,19 +1966,67 @@ mod imp {
         let _ = unsafe {
             DwmSetWindowAttribute(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, (&raw const material).cast(), 4)
         };
+        fit_overlay(hwnd, display, area)
+    }
+
+    fn fit_overlay(hwnd: HWND, monitor: HMONITOR, area: RECT) -> bool {
         // SAFETY: own top-level viewport, never show or activate it here.
-        unsafe {
+        if unsafe {
             SetWindowPos(
                 hwnd,
                 Some(HWND_TOPMOST),
                 area.left,
                 area.top,
-                width,
-                height,
+                area.right.saturating_sub(area.left),
+                area.bottom.saturating_sub(area.top),
                 SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOCOPYBITS,
             )
         }
-        .is_ok()
+        .is_err()
+        {
+            return false;
+        }
+        // SAFETY: sample the window's DPI after synchronous DPI-change processing.
+        let dpi = unsafe { GetDpiForWindow(hwnd) };
+        OVERLAY_TARGET.set(Some(OverlayTarget { window: hwnd, monitor, area, dpi }));
+        true
+    }
+
+    /// Reconcile the current display with the live viewport on the existing UI
+    /// tick. A true result invalidates the renderer's cached mask and input map.
+    #[must_use]
+    pub fn refresh_overlay_display(handle: WindowHandle) -> bool {
+        let hwnd = HWND(handle.0 as *mut c_void);
+        let Some(old) = OVERLAY_TARGET.get().filter(|s| s.window == hwnd) else {
+            return false;
+        };
+        let Some((monitor, area)) = display_bounds(old.monitor).or_else(|| {
+            // SAFETY: USER32 resolves the current display if a mode switch
+            // replaced the previous HMONITOR. Do not follow another app.
+            display_bounds(unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) })
+        }) else {
+            return false;
+        };
+        let mut current = RECT::default();
+        // SAFETY: output is a writable local for our thread's own viewport.
+        if unsafe { GetWindowRect(hwnd, &raw mut current) }.is_err() {
+            return false;
+        }
+        if current == area && old.area == area && old.monitor == monitor && old.dpi != 0
+            // SAFETY: read-only query on the same live HWND.
+            && old.dpi == unsafe { GetDpiForWindow(hwnd) }
+        {
+            return false;
+        }
+        // Hide old hit targets and retire their glass before moving the HWND.
+        // Never hold renderer state across reentrant USER32 calls. If the
+        // monitor is still switching, the next tick retries the same target.
+        if !set_overlay_regions(handle, &[], &[]) {
+            return false;
+        }
+        release_pointer(hwnd);
+        let _ = fit_overlay(hwnd, monitor, area);
+        true
     }
 
     // SetWindowRgn uses the outer window's origin, including any invisible
@@ -2081,8 +2177,14 @@ mod imp {
     ) -> LRESULT {
         use windows::Win32::UI::{
             Shell::{DefSubclassProc, RemoveWindowSubclass},
-            WindowsAndMessaging::{WM_NCACTIVATE, WM_NCDESTROY, WM_NCPAINT},
+            WindowsAndMessaging::{
+                WM_DISPLAYCHANGE, WM_DPICHANGED, WM_NCACTIVATE, WM_NCDESTROY, WM_NCPAINT,
+            },
         };
+        // SAFETY: pass the original live USER32 arguments to this viewport's filter.
+        if let Some(result) = unsafe { overlay_input::filter(hwnd, msg, wp, lp) } {
+            return result;
+        }
         // winit keeps WS_CAPTION on a top-level undecorated HWND. USER32
         // can still paint its title bar into the bitmap below DirectComposition
         // when activation or a new window region invalidates the frame.
@@ -2096,6 +2198,15 @@ mod imp {
         }
         if msg == WM_ERASEBKGND && erase_underlay(hwnd, HDC(wp.0 as *mut c_void)) {
             return LRESULT(1);
+        }
+        // Do not resize recursively inside winit's scale-factor callback.
+        // WM_DISPLAYCHANGE can arrive after Windows already resized the HWND.
+        if matches!(msg, WM_DISPLAYCHANGE | WM_DPICHANGED | WM_NCDESTROY) {
+            let _ = OVERLAY_TARGET.try_with(|cell| {
+                if let Some(old) = cell.get().filter(|s| s.window == hwnd) {
+                    cell.set((msg != WM_NCDESTROY).then_some(OverlayTarget { dpi: 0, ..old }));
+                }
+            });
         }
         if msg == WM_NCDESTROY
             || (msg == windows::Win32::UI::WindowsAndMessaging::WM_SHOWWINDOW && wp.0 == 0)
@@ -3044,6 +3155,12 @@ mod imp {
         None
     }
     pub const fn set_root(_handle: WindowHandle) {}
+    pub const fn passive_overlay(_handle: WindowHandle) -> bool {
+        false
+    }
+    pub const fn test_passive_overlay(_handle: WindowHandle) -> bool {
+        false
+    }
     #[must_use]
     pub const fn share_glass(_share: bool) -> bool {
         true
@@ -3069,6 +3186,9 @@ mod imp {
         false
     }
     pub const fn clear_overlay_background(_handle: WindowHandle) -> bool {
+        false
+    }
+    pub const fn refresh_overlay_display(_handle: WindowHandle) -> bool {
         false
     }
     pub const fn overlay_affinity(_handle: WindowHandle, _share: bool) -> u32 {
@@ -3127,10 +3247,10 @@ mod imp {
 pub use imp::{
     DesktopGuard, SingleInstanceGuard, allow_foreground, block_panel_show, capture_windows,
     clear_overlay_background, find_overlay, find_overlay_hidden, hide_notice, notice_target,
-    overlay_affinity, panel_hidden, position_overlay, protect_new_glass, pump_background,
-    restore_focus, set_overlay_regions, set_root, set_ui_overlay, share_glass, share_notice,
-    test_glass, test_notice, test_open, test_overlay_background, test_overlay_edge,
-    test_overlay_regions,
+    overlay_affinity, panel_hidden, passive_overlay, position_overlay, protect_new_glass,
+    pump_background, refresh_overlay_display, restore_focus, set_overlay_regions, set_root,
+    set_ui_overlay, share_glass, share_notice, test_glass, test_notice, test_open,
+    test_overlay_background, test_overlay_edge, test_overlay_regions, test_passive_overlay,
 };
 
 #[must_use]

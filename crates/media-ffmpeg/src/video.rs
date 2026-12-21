@@ -349,7 +349,9 @@ impl VideoEncoder {
         self.receive(on_packet)
     }
 
-    fn receive(
+    /// Poll ready packets without sending a flush frame. A delayed hardware
+    /// encoder may have completed work since our last submission.
+    pub fn receive(
         &mut self,
         on_packet: &mut impl FnMut(EncodedVideoPacket<'_>),
     ) -> Result<(), MediaError> {

@@ -2384,7 +2384,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "void-core"
-version = "0.1.18"
+version = "0.1.19"
 dependencies = [
  "serde",
  "serde_json",
@@ -2393,7 +2393,7 @@ dependencies = [
 
 [[package]]
 name = "void-engine"
-version = "0.1.18"
+version = "0.1.19"
 dependencies = [
  "crossbeam-channel",
  "serde",
@@ -2404,7 +2404,7 @@ dependencies = [
 
 [[package]]
 name = "void-media"
-version = "0.1.18"
+version = "0.1.19"
 dependencies = [
  "bindgen",
  "thiserror 2.0.21",
@@ -2414,7 +2414,7 @@ dependencies = [
 
 [[package]]
 name = "void-platform-win"
-version = "0.1.18"
+version = "0.1.19"
 dependencies = [
  "crossbeam-channel",
  "raw-window-handle",
@@ -2429,7 +2429,7 @@ dependencies = [
 
 [[package]]
 name = "void-replay"
-version = "0.1.18"
+version = "0.1.19"
 dependencies = [
  "anyhow",
  "chrono",
@@ -2449,7 +2449,7 @@ dependencies = [
 
 [[package]]
 name = "void-storage"
-version = "0.1.18"
+version = "0.1.19"
 dependencies = [
  "chrono",
  "crossbeam-channel",
@@ -2462,7 +2462,7 @@ dependencies = [
 
 [[package]]
 name = "void-ui"
-version = "0.1.18"
+version = "0.1.19"
 dependencies = [
  "chrono",
  "egui",

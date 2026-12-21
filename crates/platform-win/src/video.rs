@@ -7,6 +7,10 @@ use void_core::{Encoder, Settings, Source, WindowHandle};
 
 #[cfg(windows)]
 mod adapters;
+#[cfg(windows)]
+mod duplication;
+#[cfg(windows)]
+mod monitor;
 #[cfg(any(windows, test))]
 mod selection;
 
@@ -91,8 +95,13 @@ mod imp {
     };
     use windows_collections::{IIterable, IVectorView};
 
-    use super::{adapters, selection};
+    mod input;
+    #[cfg(test)]
+    mod mode_test;
+    mod wgc;
+    use super::{adapters, duplication, monitor, selection};
     use crate::{capture::WorkerSink, error::PlatformError};
+    use input::Input;
 
     // Windows.Graphics.winmd, UniversalApiContract 19. These two optional
     // interfaces are newer than the windows 0.62 projections. Query the actual
@@ -356,6 +365,7 @@ mod imp {
 
     #[derive(Default)]
     struct MonitorFilter {
+        confirmed: FilterRequest,
         current: FilterRequest,
         pending: Option<u64>,
     }
@@ -415,6 +425,7 @@ mod imp {
                         let current = state.request == request;
                         drop(state);
                         if current {
+                            self.confirmed = request.clone();
                             sink.emit_event(CaptureEvent::OverlayFilter(request.generation));
                         }
                         return;
@@ -849,24 +860,25 @@ mod imp {
         fn convert(
             &mut self,
             gpu: &Gpu,
-            frame: &Direct3D11CaptureFrame,
+            texture: &ID3D11Texture2D,
             slot: usize,
         ) -> Result<(), PlatformError> {
             let (Some(formats), Some(vp)) = (self.formats.as_ref(), self.processor.as_ref()) else {
                 return Err(PlatformError::msg("Видеопроцессор D3D11 не инициализирован"));
             };
-            let surface = frame
-                .Surface()
-                .map_err(|e| PlatformError::Win32 { action: "Surface", detail: e.to_string() })?;
-            let access: IDirect3DDxgiInterfaceAccess =
-                surface.cast().map_err(|e| PlatformError::Win32 {
-                    action: "IDirect3DDxgiInterfaceAccess",
-                    detail: e.to_string(),
-                })?;
-            // SAFETY: extracts the underlying `ID3D11Texture2D` from the checked-out WGC surface.
-            let texture: ID3D11Texture2D = unsafe { access.GetInterface() }.map_err(|e| {
-                PlatformError::Win32 { action: "GetInterface", detail: e.to_string() }
-            })?;
+            let mut tex_desc = D3D11_TEXTURE2D_DESC::default();
+            // SAFETY: the source frame lease remains alive until the GPU reads have been issued.
+            unsafe { texture.GetDesc(&raw mut tex_desc) };
+            if tex_desc.Width < self.size.Width.cast_unsigned()
+                || tex_desc.Height < self.size.Height.cast_unsigned()
+                || tex_desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM
+                || tex_desc.ArraySize != 1
+                || tex_desc.SampleDesc.Count != 1
+            {
+                return Err(PlatformError::msg(
+                    "Размер или формат текстуры изменился во время захвата.",
+                ));
+            }
 
             let Some(out_view) = self.output_views.get(slot).and_then(Option::as_ref) else {
                 return Err(PlatformError::msg("Нет выходного view NV12"));
@@ -884,20 +896,14 @@ mod imp {
             };
 
             if self.try_direct {
-                let mut tex_desc = D3D11_TEXTURE2D_DESC::default();
-                // SAFETY: reads WGC texture dimensions and format.
-                unsafe { texture.GetDesc(&raw mut tex_desc) };
                 if tex_desc.Width == u32::try_from(self.size.Width).unwrap_or(0)
                     && tex_desc.Height == u32::try_from(self.size.Height).unwrap_or(0)
-                    && tex_desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM
-                    && tex_desc.ArraySize == 1
-                    && tex_desc.SampleDesc.Count == 1
                 {
                     let mut borrowed_view = None;
                     // SAFETY: attempts zero-copy video processor input view on the live WGC texture.
                     let ok = unsafe {
                         gpu.video.CreateVideoProcessorInputView(
-                            &texture,
+                            texture,
                             formats,
                             &raw const in_desc,
                             Some(&raw mut borrowed_view),
@@ -989,7 +995,7 @@ mod imp {
                     0,
                     0,
                     0,
-                    &texture,
+                    texture,
                     0,
                     Some(&raw const region),
                 );
@@ -1109,11 +1115,20 @@ mod imp {
         Some((borderless, false))
     }
 
-    #[allow(clippy::too_many_lines)]
     pub(super) fn run_video(
         sink: &WorkerSink,
         source: &Source,
         settings: &Settings,
+    ) -> Result<(), PlatformError> {
+        run_with(sink, source, settings, monitor::Screen::fullscreen)
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn run_with(
+        sink: &WorkerSink,
+        source: &Source,
+        settings: &Settings,
+        mut fullscreen: impl FnMut(monitor::Screen) -> bool,
     ) -> Result<(), PlatformError> {
         let _apartment = WinRtApartment::init()?;
         if let Ok(info) = AnalyticsInfo::VersionInfo()
@@ -1185,26 +1200,32 @@ mod imp {
                     detail: e.to_string(),
                 }
             })?;
-        let item: GraphicsCaptureItem = if source.monitor {
-            // SAFETY: creates a WGC item for the selected monitor.
-            unsafe { interop.CreateForMonitor(current_display) }.map_err(|e| {
-                PlatformError::Win32 { action: "CreateForMonitor", detail: e.to_string() }
-            })?
+        let mut identity = None;
+        let mut display = None;
+        let mut window_item: Option<GraphicsCaptureItem> = None;
+        let pool_size = if source.monitor {
+            let (id, screen) = monitor::Monitor::identify(current_display)
+                .ok_or_else(|| PlatformError::msg("Выбранный монитор недоступен."))?;
+            identity = Some(id);
+            display = Some(screen);
+            screen.size()
         } else {
-            // SAFETY: creates a WGC item for the selected window.
-            unsafe { interop.CreateForWindow(window) }.map_err(|e| PlatformError::Win32 {
-                action: "CreateForWindow",
+            // SAFETY: same_window checks the selected HWND before and after the call.
+            let item: GraphicsCaptureItem =
+                unsafe { interop.CreateForWindow(window) }.map_err(|e| PlatformError::Win32 {
+                    action: "CreateForWindow",
+                    detail: e.to_string(),
+                })?;
+            if !same_window() {
+                return Err(PlatformError::msg("Окно игры сменилось. Выберите источник заново."));
+            }
+            let size = item.Size().map_err(|e| PlatformError::Win32 {
+                action: "GraphicsCaptureItem::Size",
                 detail: e.to_string(),
-            })?
+            })?;
+            window_item = Some(item);
+            size
         };
-
-        if !source.monitor && !same_window() {
-            return Err(PlatformError::msg("Окно игры сменилось. Выберите источник заново."));
-        }
-        let mut pool_size = item.Size().map_err(|e| PlatformError::Win32 {
-            action: "GraphicsCaptureItem::Size",
-            detail: e.to_string(),
-        })?;
         if pool_size.Width <= 0 || pool_size.Height <= 0 {
             return Err(PlatformError::msg("Разверните окно игры перед началом захвата."));
         }
@@ -1227,62 +1248,21 @@ mod imp {
         if sink.is_stopped() {
             return Ok(());
         }
-        let (selected, Pipeline { gpu, wgc_device, mut encoder, mut converter }) = opened?;
-        if !source.monitor && !same_window() {
-            return Err(PlatformError::msg("Окно игры сменилось. Выберите источник заново."));
-        }
-        let wake = Arc::new(WakeEvent::new()?);
-        let wake_close = Arc::clone(&wake);
-        let close_token = item
-            .Closed(&TypedEventHandler::new(move |_, _| {
-                wake_close.closed.store(true, Ordering::Release);
-                wake_close.signal();
-                Ok(())
-            }))
-            .map_err(|e| PlatformError::Win32 {
-                action: "GraphicsCaptureItem::Closed",
-                detail: e.to_string(),
-            })?;
-
-        let format = DirectXPixelFormat::B8G8R8A8UIntNormalized;
-        let depth = 4_i32;
-        let pool =
-            Direct3D11CaptureFramePool::CreateFreeThreaded(&wgc_device, format, depth, pool_size)
-                .map_err(|e| PlatformError::Win32 {
-                action: "CreateFreeThreaded",
-                detail: e.to_string(),
-            })?;
-        let wake_frame = Arc::clone(&wake);
-        let frame_token = pool
-            .FrameArrived(&TypedEventHandler::new(move |_, _| {
-                wake_frame.signal();
-                Ok(())
-            }))
-            .map_err(|e| PlatformError::Win32 { action: "FrameArrived", detail: e.to_string() })?;
-        let session = pool.CreateCaptureSession(&item).map_err(|e| PlatformError::Win32 {
-            action: "CreateCaptureSession",
-            detail: e.to_string(),
-        })?;
-        let _capture_guard =
-            CaptureGuard { pool: Some(pool.clone()), session: Some(session.clone()) };
-        if sink.is_stopped() {
-            let _ = pool.RemoveFrameArrived(frame_token);
-            let _ = item.RemoveClosed(close_token);
-            return Ok(());
-        }
-        // This is a per-session preference. Windows retains control if
-        // borderless access isn't available or another capturer needs the border.
-        let requested = session.SetIsBorderRequired(false).is_ok();
-        session
-            .StartCapture()
-            .map_err(|e| PlatformError::Win32 { action: "StartCapture", detail: e.to_string() })?;
-
+        let (selected, mut pipeline) = opened?;
+        let mut input = if let Some(item) = window_item {
+            if !same_window() {
+                return Err(PlatformError::msg("Окно игры сменилось. Выберите источник заново."));
+            }
+            Some(Input::windows(item, &pipeline, sink)?)
+        } else {
+            None
+        };
         sink.emit_event(CaptureEvent::EncoderSelected(selected));
         sink.emit_track(Track {
             id: TrackId::Video,
             width_or_rate: width,
             height_or_channels: height,
-            extra: encoder.extradata().to_vec(),
+            extra: pipeline.encoder.extradata().to_vec(),
         });
         let label = selected.label();
         log(format!(
@@ -1290,115 +1270,179 @@ mod imp {
             selected.preset(fast),
             bitrate / 1000
         ));
-        let borderless = requested && matches!(session.IsBorderRequired(), Ok(false));
-        sink.emit_event(CaptureEvent::Log(if borderless {
-            "WGC · сеанс без системной рамки".into()
-        } else {
-            "WGC · Windows сохранила рамку захвата".into()
-        }));
-
         // SAFETY: reads monotonic tick count for device health checks.
         let started = unsafe { GetTickCount64() };
-        let mut next_check = started.saturating_add(1000);
+        let mut next_health = started.saturating_add(1000);
+        let mut next_mode = started;
+        let mut retry_dxgi = 0;
+        let mut unavailable = None;
         let mut last_submit_ms = started;
         let mut rearmed = false;
         let mut clock = FrameClock::new(i64::from(fps));
         let mut captured = 0_u64;
         let mut submitted = 0_u64;
-        let mut filter = MonitorFilter::default();
-
-        while !sink.is_stopped() && !wake.closed.load(Ordering::Acquire) {
+        let mut source_closed = false;
+        let mut restart = false;
+        let mut restarts_total = 0_u32;
+        while !sink.is_stopped() {
             // SAFETY: reads monotonic tick count.
             let now_ms = unsafe { GetTickCount64() };
-            if now_ms >= next_check {
-                if !source.monitor && !same_window() {
-                    wake.closed.store(true, Ordering::Release);
-                    break;
-                }
-                // SAFETY: checks whether the D3D11 device was removed/reset.
-                unsafe { gpu.device.GetDeviceRemovedReason() }.map_err(|e| {
+            let closed = std::mem::take(&mut restart) || input.as_ref().is_some_and(Input::closed);
+            if !source.monitor && (closed || (now_ms >= next_health && !same_window())) {
+                source_closed = true;
+                break;
+            }
+            if now_ms >= next_health {
+                // SAFETY: the encoder and processor both retain this live device.
+                unsafe { pipeline.gpu.device.GetDeviceRemovedReason() }.map_err(|e| {
                     PlatformError::Win32 {
                         action: "Видеоустройство потеряно. Запустите повтор заново",
                         detail: e.to_string(),
                     }
                 })?;
-                // Lack of WGC frames is not an encoder failure. Keep the original
-                // capture item alive even if the game started minimized.
-                if submitted >= 4 && !encoder.has_output() && now_ms.saturating_sub(started) > 8000
+                if submitted >= 4
+                    && !pipeline.encoder.has_output()
+                    && now_ms.saturating_sub(started) > 8000
                 {
                     return Err(PlatformError::msg(format!(
                         "Нет видеопакетов. Разверните игру и проверьте захват и кодировщик {label}."
                     )));
                 }
-                let screen = get_display();
-                // SAFETY: checks whether DXGI factory still matches monitor topology.
-                if screen != current_display || !unsafe { dxgi.IsCurrent() }.as_bool() {
-                    dxgi = create_factory()?;
-                    current_display = screen;
-                    check_sdr(&dxgi, current_display)?;
+                if !source.monitor {
+                    let screen = get_display();
+                    // SAFETY: reads topology validity through an owned factory.
+                    if screen != current_display || !unsafe { dxgi.IsCurrent() }.as_bool() {
+                        dxgi = create_factory()?;
+                        current_display = screen;
+                        check_sdr(&dxgi, current_display)?;
+                    }
                 }
-                // Retry a stalled frame pool at most once until a new frame
-                // arrives. Keep the WGC session, HWND and its exclusion list.
-                if !rearmed
+                if !closed
+                    && !rearmed
                     && !sink.in_standby()
                     && now_ms.saturating_sub(last_submit_ms) >= 8000
                     && crate::capture::idle_ms().is_some_and(|ms| ms < 3000)
+                    && let Some(Input::Windows(reader)) = &mut input
                 {
                     rearmed = true;
-                    if pool.Recreate(&wgc_device, format, depth, pool_size).is_ok() {
-                        sink.emit_event(CaptureEvent::Log(
-                            "WGC · обновлён пул кадров после простоя".into(),
-                        ));
-                    }
+                    reader.recreate(&pipeline.wgc_device, reader.size, sink)?;
                 }
-                next_check = now_ms.saturating_add(1000);
+                next_health = now_ms.saturating_add(1000);
             }
-
             if sink.in_standby() {
-                // A finite frame pool provides backpressure. Do not copy,
-                // convert or encode desktop frames while the user is away.
                 std::thread::sleep(std::time::Duration::from_millis(150));
                 continue;
             }
-            let Ok(frame) = pool.TryGetNextFrame() else {
-                // SAFETY: waits for next frame notification or 80ms health-check deadline.
-                if unsafe { WaitForSingleObject(wake.handle, 80) } == WAIT_FAILED {
-                    return Err(PlatformError::msg("Сбой ожидания кадра WGC"));
+
+            // Mode changes invalidate output handles and may not send another WGC frame.
+            // Revalidate this specific monitor independently of the captured content.
+            if let Some(id) = &identity
+                && (now_ms >= next_mode || closed || input.is_none())
+            {
+                next_mode = now_ms.saturating_add(180);
+                let mut screen = id.current(current_display);
+                // SAFETY: IsCurrent is a read-only query on the retained COM factory.
+                let topology = !unsafe { dxgi.IsCurrent() }.as_bool();
+                let changed =
+                    closed || topology || screen != display || screen.is_none() || input.is_none();
+                if changed {
+                    dxgi = create_factory()?;
+                    screen = id.resolve(&dxgi);
                 }
-                continue;
+                let Some(screen) = screen else {
+                    if let Some(old) = input.take() {
+                        old.retire(sink)?;
+                    }
+                    if now_ms.saturating_sub(*unavailable.get_or_insert(now_ms)) > 4000 {
+                        return Err(PlatformError::msg(
+                            "Выбранный монитор отключён. Выберите источник заново.",
+                        ));
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                    continue;
+                };
+                if changed {
+                    current_display = screen.handle;
+                    display = Some(screen);
+                    check_sdr(&dxgi, current_display)?;
+                }
+                let active = fullscreen(screen);
+                if !active {
+                    retry_dxgi = 0;
+                }
+                let desired = active
+                    && now_ms >= retry_dxgi
+                    && input::allow_duplication(active, settings.share_overlay, input::ui_open());
+                let desktop = input.as_ref().is_some_and(Input::desktop);
+                if changed || desired != desktop {
+                    if let Some(old) = input.take() {
+                        old.retire(sink)?;
+                    }
+                    if sink.is_stopped() {
+                        break;
+                    }
+                    match Input::monitor(screen, desired, &interop, &dxgi, &pipeline, sink) {
+                        Ok(next) => {
+                            if desired && !next.desktop() {
+                                retry_dxgi = now_ms.saturating_add(5000);
+                            }
+                            if unavailable.is_some() || captured > 0 {
+                                restarts_total = restarts_total.saturating_add(1);
+                            }
+                            input = Some(next);
+                            unavailable = None;
+                            last_submit_ms = now_ms;
+                            rearmed = false;
+                        }
+                        Err(error) => {
+                            if now_ms.saturating_sub(*unavailable.get_or_insert(now_ms)) > 4000 {
+                                return Err(error);
+                            }
+                            std::thread::sleep(std::time::Duration::from_millis(100));
+                            continue;
+                        }
+                    }
+                }
+            }
+
+            let Some(reader) = input.as_mut() else { continue };
+            let desktop = reader.desktop();
+            let frame = match reader.next(&pipeline, source.monitor, sink) {
+                Ok(Some(frame)) => frame,
+                Ok(None) => continue,
+                Err(error) if source.monitor => {
+                    log(format!("Смена режима захвата · {error}"));
+                    if desktop {
+                        retry_dxgi = now_ms.saturating_add(700);
+                    }
+                    restart = true;
+                    std::thread::sleep(std::time::Duration::from_millis(60));
+                    continue;
+                }
+                Err(error) => return Err(error),
             };
             captured = captured.saturating_add(1);
-            if source.monitor {
-                filter.update(sink, &session, &frame);
+            let result = frame.convert(&mut pipeline, &clock, sink);
+            drop(frame);
+            if source.monitor
+                && let Err(error) = &result
+            {
+                // A WGC frame can still reference the old texture during a display
+                // transition. Retry only on evidence of a source change, never
+                // on an arbitrary encoder or allocation failure.
+                if let Some(id) = &identity
+                    && (id.current(current_display) != display || reader.closed())
+                {
+                    log(format!("Изменение размера кадра · {error}"));
+                    restart = true;
+                    sink.emit_event(CaptureEvent::VideoResize);
+                    continue;
+                }
             }
-            let Ok(size) = frame.ContentSize() else {
-                let _ = frame.Close();
+            let Some((slot, pts_us)) = result? else {
                 continue;
             };
-            if size.Width <= 0 || size.Height <= 0 {
-                let _ = frame.Close();
-                continue;
-            }
-            if size.Width != pool_size.Width || size.Height != pool_size.Height {
-                let _ = frame.Close();
-                pool_size = size;
-                let _ = pool.Recreate(&wgc_device, format, depth, pool_size);
-                sink.emit_event(CaptureEvent::VideoDrops(1));
-                continue;
-            }
-            let pts_us = frame.SystemRelativeTime().map_or(-1, |ts| ts.Duration / 10);
-            if !clock.ready(pts_us) {
-                let _ = frame.Close();
-                continue;
-            }
-            let Some(slot) = converter.acquire_output(&gpu, &mut encoder, size)? else {
-                let _ = frame.Close();
-                sink.emit_event(CaptureEvent::VideoDrops(1));
-                continue;
-            };
-            converter.convert(&gpu, &frame, slot)?;
-            let _ = frame.Close();
-            encoder.submit(slot, pts_us, &mut |pkt| {
+            pipeline.encoder.submit(slot, pts_us, &mut |pkt| {
                 sink.emit_packet(TrackId::Video, pkt.pts_us, pkt.duration_us, pkt.is_idr, pkt.data);
             })?;
             clock.submit(pts_us);
@@ -1406,19 +1450,16 @@ mod imp {
             rearmed = false;
             submitted = submitted.saturating_add(1);
         }
-
-        let _ = pool.RemoveFrameArrived(frame_token);
-        let _ = item.RemoveClosed(close_token);
-        encoder.finish(&mut |pkt| {
+        drop(input);
+        pipeline.encoder.finish(&mut |pkt| {
             sink.emit_packet(TrackId::Video, pkt.pts_us, pkt.duration_us, pkt.is_idr, pkt.data);
         })?;
-        log(format!("WGC {captured}, {label} {submitted}"));
-        if wake.closed.load(Ordering::Acquire) {
+        log(format!("Захват {captured}, {label} {submitted}, смен источника {restarts_total}"));
+        if source_closed {
             sink.emit_event(CaptureEvent::SourceClosed("Источник видео закрыт".into()));
         }
         Ok(())
     }
-
     #[cfg(test)]
     mod overlay_tests {
         use super::{Arc, FilterRequest, Owner, UiProcess, WindowHandle};

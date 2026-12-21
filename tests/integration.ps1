@@ -3,12 +3,15 @@
     .\tests\integration.ps1 -Bin .\dist -Stress
     .\tests\integration.ps1 -Bin .\dist -VideoProfile fast60
     .\tests\integration.ps1 -Bin .\dist -Encoder amf
+    .\tests\integration.ps1 -Bin .\dist -ResizeWindow -Encoder amf
     .\tests\integration.ps1 -Bin .\dist -SoakMinutes 30 -OutputRoot D:\VoidTests
 
     Требуются Windows 11, выбранный H.264-кодировщик, устройство вывода звука, Python 3.10+,
     MSVC x64 и Windows SDK. Не сворачивайте тестовое окно. Оно воспроизводит
     негромкие импульсы. При -Stress вместе с -SoakMinutes запись Session идёт
     всё время. При 20 Мбит/с за 30 минут нужно около 5 ГБ.
+    -ResizeWindow меняет размер только тестового окна. Оба клипа должны показать
+    движение при 1920×1080 → 1280×960 → 1920×1080 без перезапуска захвата.
 #>
 [CmdletBinding()]
 param(
@@ -21,10 +24,12 @@ param(
     [string] $OutputRoot,
     [string] $Python = 'python.exe',
     [ValidateSet('auto','nvenc','amf','qsv','cpu')]
-    [string] $Encoder = 'auto'
+    [string] $Encoder = 'auto',
+    [switch] $ResizeWindow
 )
 Set-StrictMode -Version Latest
 if ($Stress -and $VideoProfile -ne 'normal') {throw 'Для Stress используется стандартный профиль.'}
+if ($ResizeWindow -and ($Stress -or $SoakMinutes)) {throw 'Смена размеров рассчитана на обычный сценарий в 21 с.'}
 $ErrorActionPreference = 'Stop'
 # Получаем коды возврата явно, включая отрицательные результаты analyze.py.
 if (Test-Path variable:PSNativeCommandUseErrorActionPreference) {
@@ -80,6 +85,8 @@ function Start-TestChild([string] $Program, [string] $Arguments) {
     if ($Program -eq $fixtureExe) {
         # Переменная доступна только этому экземпляру тестового окна.
         $spec.EnvironmentVariables['VOIDREPLAY_FIXTURE_TRACE'] = $tracePath
+        $spec.EnvironmentVariables.Remove('VOIDREPLAY_FIXTURE_RESIZE')
+        if ($ResizeWindow) { $spec.EnvironmentVariables['VOIDREPLAY_FIXTURE_RESIZE'] = '1' }
     }
     return [System.Diagnostics.Process]::Start($spec)
 }
@@ -151,7 +158,7 @@ try {
     try { $fixtureCode = Complete-TestChild $fixture $true }
     finally { $recorderCode = Complete-TestChild $recorder $false }
 }
-if ($fixtureCode -ne 0) { Add-TestFailure "Код fixture.exe — $fixtureCode. Код 2 означает проблему вывода звука." }
+if ($fixtureCode -ne 0) { Add-TestFailure "Код fixture.exe — $fixtureCode. Код 2 означает проблему вывода звука, 3 — смены размера окна." }
 if (-not (Test-Path -LiteralPath $tracePath -PathType Leaf)) {
     Add-TestFailure 'Нет журнала перерисовки и позиции звука fixture-trace.csv.'
 } else {
@@ -240,6 +247,14 @@ foreach ($video in ($files | Where-Object Name -NotLike '*.partial.mp4')) {
     # В Session две части соединены через паузу с ожиданием IDR. Для оценки
     # непрерывных импульсов используем только Clip, включая последний при soak.
     if ($clip) {
+        if ($ResizeWindow) {
+            try {
+                $motion = & $Python -B (Join-Path $PSScriptRoot 'check_resize.py') $ff $path
+                if ($LASTEXITCODE -ne 0 -or !$motion) { throw 'Не подтверждены движение и обе смены размера окна.' }
+                $check.resize = ($motion -join '') | ConvertFrom-Json
+                Write-Host "  Смена формата и движение · $($check.resize.aspect -join ' → ')"
+            } catch { Add-TestFailure "$name — $($_.Exception.Message)" }
+        }
         foreach ($track in 0, 1) {
             try {
                 $raw = & $Python -B $analyzer $path --ffmpeg $ff --ffprobe $probe --audio $track --json
@@ -257,6 +272,7 @@ foreach ($video in ($files | Where-Object Name -NotLike '*.partial.mp4')) {
 $report = [ordered]@{
     mode = $mode; seconds = $duration; fixtureExit = $fixtureCode; appExit = $recorderCode
     requestedEncoder = $Encoder; actualEncoder = $activeEncoder
+    resizeWindow = [bool]$ResizeWindow
     fixtureTrace = 'fixture-trace.csv'
     files = $checks.ToArray(); errors = $failures.ToArray(); passed = ($failures.Count -eq 0)
 }

@@ -98,6 +98,8 @@ pub struct UiState {
     pub message: String,
     pub free_bytes: Option<u64>,
     pub overlay: bool,
+    /// Fullscreen game retains keyboard focus. Mouse controls stay available.
+    pub passive_overlay: bool,
     pub exporting: bool,
     pub sharing_active: bool,
     pub autostart: bool,
@@ -734,6 +736,7 @@ mod tests {
             message: "Клип сохранён".into(),
             free_bytes: Some(120 * 1024 * 1024 * 1024),
             overlay,
+            passive_overlay: false,
             exporting: false,
             sharing_active: false,
             autostart: false,

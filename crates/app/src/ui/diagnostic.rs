@@ -20,6 +20,7 @@ pub(super) struct Check {
     scale_step: usize,
     editor_bounds: Vec<[i32; 5]>,
     editor_panes: usize,
+    stale_viewport: Option<(u32, Vec<[i32; 5]>, usize)>,
 }
 impl Check {
     pub(super) fn new() -> Self {
@@ -32,6 +33,7 @@ impl Check {
             scale_step: 0,
             editor_bounds: vec![],
             editor_panes: 0,
+            stale_viewport: None,
         }
     }
     fn next(&mut self) {
@@ -115,6 +117,7 @@ impl Check {
                         ));
                         log(&format!("UI overlay {id} · {changes} region changes · {rects:?}"));
                         if !valid
+                            || !win::desktop::test_passive_overlay(app.overlay_window)
                             || (count != 0 && count != panes.len())
                             || panes.len() + usize::from(id != 8) != rects.len()
                             || (id != 8
@@ -147,6 +150,9 @@ impl Check {
                             return;
                         }
                         log(&format!("UI overlay {id} · HWND background clear"));
+                        if id == 8 {
+                            log("PASSIVE OVERLAY PASS · WS_EX_NOACTIVATE, MA_NOACTIVATE, no focus");
+                        }
                         if id == 12 {
                             log("TRANSPARENT TOOLBAR PASS · no native backdrop at 35%");
                         }
@@ -180,6 +186,34 @@ impl Check {
                     self.requested = true;
                 }
                 if self.saved.load(Ordering::Acquire) == self.stage + 1 {
+                    if self.stage == 8 {
+                        let Ok(view) = app.overlay_view.lock() else { return };
+                        let (count, valid) = win::desktop::test_glass();
+                        let Some((changes, rects, panes)) = &self.stale_viewport else {
+                            // Simulate the stale window left by a fullscreen game.
+                            // Resize only this disposable viewport, never the display.
+                            self.stale_viewport = Some((view.changes, view.regions.clone(), count));
+                            drop(view);
+                            ctx.send_viewport_cmd_to(
+                                overlay_id(),
+                                ViewportCommand::InnerSize(egui::vec2(777., 511.)),
+                            );
+                            ctx.request_repaint_of(overlay_id());
+                            self.since = Instant::now();
+                            return;
+                        };
+                        if view.changes <= *changes
+                            || view.reflow
+                            || view.regions != *rects
+                            || !valid
+                            || count != *panes
+                            || !win::desktop::test_overlay_regions(app.overlay_window, rects)
+                            || win::desktop::test_overlay_background() != Some([0; 4])
+                        {
+                            return;
+                        }
+                        log("OVERLAY RESIZE PASS · original hit mask, glass and backing restored");
+                    }
                     if let Some(tab) = tabs.get(self.stage + 1) {
                         app.ui.tab = *tab;
                     }

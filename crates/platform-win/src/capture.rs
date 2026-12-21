@@ -61,6 +61,11 @@ pub(crate) struct WorkerSink {
 }
 
 impl WorkerSink {
+    #[cfg(all(windows, test))]
+    pub(crate) fn for_test(tx: Sender<CaptureMsg>, stop: Arc<AtomicBool>) -> Self {
+        Self { tx, stop, standby: Arc::default(), budget: Budget::default() }
+    }
+
     #[cfg(windows)]
     pub(crate) fn in_standby(&self) -> bool {
         self.standby.load(Ordering::Acquire)

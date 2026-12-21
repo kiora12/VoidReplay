@@ -84,6 +84,8 @@ pub struct Status {
     pub elapsed: f64,
     pub peaks: [i32; 3],
     pub drops: i32,
+    #[serde(default)]
+    pub resize_drops: i32,
     pub memory: usize,
 }
 
@@ -730,6 +732,20 @@ impl Controller {
         self.publish_state(t);
     }
 
+    fn dropped(&mut self, count: i32, resize: bool) {
+        self.status.drops = self.status.drops.saturating_add(count);
+        if resize {
+            self.status.resize_drops = self.status.resize_drops.saturating_add(count);
+            return;
+        }
+        let busy = self.status.drops.saturating_sub(self.status.resize_drops);
+        if busy == 1 || busy % 60 == 0 {
+            self.publish(Update::Log(format!(
+                "Заняты все поверхности кодировщика · пропущено за сеанс {busy}"
+            )));
+        }
+    }
+
     fn run(
         mut self,
         source: Source,
@@ -785,7 +801,7 @@ impl Controller {
                             self.note(text);
                             stopping = true;
                         }
-                        CaptureEvent::OverlayFilter(id) if monitor && id > 0 => {
+                        CaptureEvent::OverlayFilter(id) if monitor && id >= 0 => {
                             self.status.overlay_filter = id;
                             self.publish_state(self.clock.at(now()));
                         }
@@ -796,9 +812,8 @@ impl Controller {
                             }
                             self.publish_state(self.clock.at(now()));
                         }
-                        CaptureEvent::VideoDrops(count) => {
-                            self.status.drops = self.status.drops.saturating_add(count);
-                        }
+                        CaptureEvent::VideoResize => self.dropped(1, true),
+                        CaptureEvent::VideoDrops(count) => self.dropped(count, false),
                         CaptureEvent::AudioPeak { channel, percent } if !self.status.waiting => {
                             if let Some(slot) = self.status.peaks.get_mut(channel) {
                                 *slot = percent;

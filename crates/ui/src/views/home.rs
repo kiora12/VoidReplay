@@ -508,7 +508,10 @@ pub fn render(
         out.push(UiCommand::Refresh);
     }
     if st.drops > 0 {
-        ui.colored_label(RED, format!("Пропущено кадров — {}", st.drops));
+        let busy = st.drops.saturating_sub(st.resize_drops);
+        let color = if busy > 0 { RED } else { c.sub };
+        ui.colored_label(color, format!("Пропуски за сеанс {} · смена размера {} · кодировщик {}", st.drops, st.resize_drops, busy))
+            .on_hover_text("Смена размера окна или экрана учитывается отдельно. «Кодировщик» означает, что все поверхности кодировщика были заняты. Счётчики накопительные за текущий сеанс.");
     }
     if state.free_bytes.is_some_and(|b| b < 2_147_483_648) {
         ui.colored_label(RED, "На диске осталось менее 2 ГБ.");
