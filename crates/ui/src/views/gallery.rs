@@ -258,14 +258,19 @@ fn controls(
     let refresh = Rect::from_center_size(folder.left_center() - vec2(28., 0.), vec2(38., 38.));
     let search = Rect::from_min_max(bar.min, refresh.left_bottom() - vec2(9., 0.));
     let fill = if state.settings.theme == "glass" { c.field.gamma_multiply(0.46) } else { c.field };
-    let frame = Frame::new().corner_radius(11).stroke(Stroke::new(1., c.line)).fill(fill);
+    // With a custom frame egui ignores TextEdit::margin. Include the 1 pt stroke
+    // in the 12 pt inset so the placeholder, caret and query start together.
+    let frame = Frame::new()
+        .inner_margin(egui::Margin::symmetric(11, 5))
+        .corner_radius(11)
+        .stroke(Stroke::new(1., c.line))
+        .fill(fill);
     let response = ui.place(
         search,
         egui::TextEdit::singleline(&mut ui_state.search)
             .id_salt("gallery-search")
             .frame(frame)
             .hint_text("Игра, дата или имя файла")
-            .margin(egui::Margin::symmetric(12, 6))
             .desired_width(f32::INFINITY)
             .align(Align2::LEFT_CENTER),
     );
@@ -1831,6 +1836,37 @@ mod tests {
             matches!(seek.as_slice(),[UiCommand::Player(PlayerCommand::Seek(t))]if (*t-4.).abs()<0.02),
             "{seek:?}"
         );
+    }
+
+    #[test]
+    fn search_placeholder_and_query_share_inset_and_vertical_center() {
+        let ctx = Context::default();
+        crate::theme::windows_fonts(&ctx);
+        crate::theme::apply_theme(&ctx, "glass", "violet");
+        let mut app = VoidUi::new();
+        let state = UiState::default();
+        for width in [560., 690., 908.] {
+            for (query, expected) in [("", "Игра, дата или имя файла"), ("osu!", "osu!")]
+            {
+                query.clone_into(&mut app.search);
+                let mut origin = egui::Pos2::ZERO;
+                let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                    ui.set_width(width);
+                    origin = ui.next_widget_position();
+                    render(&mut app, ui, &state, &mut Vec::new());
+                });
+                let rect = output.shapes.iter().find_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.text() == expected && !t.galley.elided => {
+                        Some(Rect::from_min_size(t.pos, t.galley.size()))
+                    }
+                    _ => None,
+                });
+                output.drop_without_applying_deltas();
+                let rect = rect.expect("visible search text");
+                assert!((rect.left() - origin.x - 12.).abs() <= 1., "{expected}: {rect:?}");
+                assert!((rect.center().y - origin.y - 19.).abs() <= 1., "{expected}: {rect:?}");
+            }
+        }
     }
 
     #[test]

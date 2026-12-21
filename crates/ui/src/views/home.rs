@@ -7,7 +7,73 @@ use crate::{
     theme::{Colors, RED, colors},
 };
 use egui::{Align2, Color32 as C, Rect, Sense, Shape, Stroke, Ui, pos2, vec2};
-use void_core::CaptureCommand as Cmd;
+use void_core::{CaptureCommand as Cmd, Settings, Source};
+
+const AUTO_LABEL: &str = "Автоопределение игры";
+
+// Automatic selection is a preference, not a window ID. The mixer must exclude
+// the same game PID that the capture selector displays.
+pub(super) fn selected_source(state: &UiState) -> Option<&Source> {
+    let id = if state.settings.source == Settings::AUTO_GAME {
+        let live = state.live.as_ref()?;
+        if !live.source.starts_with("w:") {
+            return None;
+        }
+        &live.source
+    } else {
+        &state.settings.source
+    };
+    state.sources.iter().find(|src| src.id == *id)
+}
+
+fn source_menu(ui: &mut Ui, app: &mut VoidUi, state: &UiState, out: &mut Vec<UiCommand>) {
+    let automatic = state.settings.source == Settings::AUTO_GAME;
+    if ui
+        .selectable_label(automatic, AUTO_LABEL)
+        .on_hover_text("Включите повтор. VOID дождётся игры и начнёт захват её окна.")
+        .clicked()
+    {
+        let mut cfg = state.settings.clone();
+        Settings::AUTO_GAME.clone_into(&mut cfg.source);
+        cfg.auto = false;
+        cfg.auto_exe.clear();
+        if cfg.audio == "system" {
+            "game".clone_into(&mut cfg.audio);
+        }
+        out.push(UiCommand::UpdateSettings(Box::new(cfg)));
+        ui.close();
+    }
+    ui.separator();
+    if state.sources.is_empty() {
+        ui.weak("Нет доступных окон. Обновите список.");
+    }
+    for monitor in [false, true] {
+        if state.sources.iter().any(|config| config.monitor == monitor) {
+            ui.small(if monitor { "Мониторы" } else { "Окна" });
+        }
+        for src in state.sources.iter().filter(|config| config.monitor == monitor) {
+            if ui
+                .add(
+                    egui::Button::selectable(src.id == state.settings.source, &src.name).truncate(),
+                )
+                .on_hover_text(&src.name)
+                .clicked()
+            {
+                if monitor {
+                    app.monitor_dialog = Some(src.clone());
+                } else {
+                    let mut config = state.settings.clone();
+                    config.source.clone_from(&src.id);
+                    if config.chat == src.pid {
+                        config.chat = 0;
+                    }
+                    out.push(UiCommand::UpdateSettings(Box::new(config)));
+                }
+                ui.close();
+            }
+        }
+    }
+}
 
 pub(crate) fn source(
     ui: &Ui,
@@ -33,15 +99,20 @@ pub(crate) fn source(
     let area = Rect::from_min_max(bounds.min, pos2(right.left() - 10., bounds.bottom()));
     let resp = design::hit(ui, area, "pick-source", true);
     let fg = if resp.hovered() { c.accent } else { c.fg };
-    let selected = state.sources.iter().find(|config| config.id == state.settings.source);
-    let name = selected.map_or(
-        if state.settings.source.is_empty() {
-            "Выберите окно игры"
-        } else {
-            "Источник недоступен"
-        },
-        |config| config.name.as_str(),
-    );
+    let selected = selected_source(state);
+    let auto_name;
+    let name = if state.settings.source == Settings::AUTO_GAME {
+        auto_name = selected.map(|game| format!("Авто · {}", game.name));
+        auto_name.as_deref().unwrap_or(AUTO_LABEL)
+    } else if let Some(src) = selected {
+        &src.name
+    } else if state.status.waiting && !state.status.active {
+        "Ожидание источника повтора"
+    } else if state.settings.source.is_empty() {
+        "Выберите окно игры"
+    } else {
+        "Источник недоступен"
+    };
     let glyph = area.left_center() + vec2(17., 0.);
     if compact {
         ui.painter().rect(
@@ -82,38 +153,9 @@ pub(crate) fn source(
     design::clipped(ui, name_box, name, if compact { 13. } else { 16. }, true, fg);
     egui::Popup::menu(&resp).width(area.width().max(320.)).show(|ui| {
         ui.set_max_width(area.width().max(320.));
-        egui::ScrollArea::vertical().max_height(300.).show(ui, |ui| {
-            if state.sources.is_empty() {
-                ui.weak("Нет доступных окон. Обновите список.");
-            }
-            for monitor in [false, true] {
-                if state.sources.iter().any(|config| config.monitor == monitor) {
-                    ui.small(if monitor { "Мониторы" } else { "Окна" });
-                }
-                for src in state.sources.iter().filter(|config| config.monitor == monitor) {
-                    if ui
-                        .add(
-                            egui::Button::selectable(src.id == state.settings.source, &src.name)
-                                .truncate(),
-                        )
-                        .on_hover_text(&src.name)
-                        .clicked()
-                    {
-                        if monitor {
-                            app.monitor_dialog = Some(src.clone());
-                        } else {
-                            let mut config = state.settings.clone();
-                            config.source.clone_from(&src.id);
-                            if config.chat == src.pid {
-                                config.chat = 0;
-                            }
-                            out.push(UiCommand::UpdateSettings(Box::new(config)));
-                        }
-                        ui.close();
-                    }
-                }
-            }
-        });
+        egui::ScrollArea::vertical()
+            .max_height(300.)
+            .show(ui, |ui| source_menu(ui, app, state, out));
     });
 }
 
@@ -410,12 +452,17 @@ pub fn render(
             )
             .kind(if on { Kind::Normal } else { Kind::Primary })
             .draw(ui, primary_button, c, "replay")
+            .on_hover_text("VOID запомнит переключатель и возобновит повтор при следующем запуске.")
             .clicked()
             {
                 out.push(UiCommand::Capture(Cmd::Replay));
             }
             clip_action(ui, secondary_button, c, state, out);
-            let line = if st.waiting {
+            let line = if st.waiting && !st.active && settings.source == Settings::AUTO_GAME {
+                "Ждём игру. Когда она откроется, повтор начнётся автоматически.".to_owned()
+            } else if st.waiting && !st.active {
+                "Ждём прежний источник. Можно выбрать другой или выключить повтор.".to_owned()
+            } else if st.waiting {
                 "Повтор ждёт активности и продолжится автоматически.".to_owned()
             } else if on && super::encoder::cpu_fallback(state) {
                 format!("Запись на CPU может снизить FPS игры. Клип · {}", settings.keys[0])
@@ -425,7 +472,7 @@ pub fn render(
                     settings.keys[0], cfg.before
                 )
             } else {
-                "Повтор кодирует видео в фоне. При 30 кадр/с нагрузка ниже.".to_owned()
+                "Повтор кодирует видео в фоне. При 30 кадрах в секунду нагрузка ниже.".to_owned()
             };
             design::clipped(
                 ui,
@@ -450,7 +497,7 @@ pub fn render(
     box2.max.x = box2.min.x + 160.;
     let mut box3 = bounds;
     box3.min.x = box2.right() + 6.;
-    if Action::new(&format!("{}p · {} кадр/с · {} Мбит/с", cfg.height, cfg.fps, cfg.mbps), "tune")
+    if Action::new(&format!("{}p{} · {} Мбит/с", cfg.height, cfg.fps, cfg.mbps), "tune")
         .kind(Kind::Ghost)
         .draw(ui, box1, c, "profile")
         .clicked()
@@ -515,5 +562,91 @@ pub fn render(
     }
     if state.free_bytes.is_some_and(|b| b < 2_147_483_648) {
         ui.colored_label(RED, "На диске осталось менее 2 ГБ.");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::{Context, Event, Modifiers, PointerButton, Pos2, RawInput};
+
+    #[test]
+    fn game_detection_is_available_before_a_game_opens_and_follows_the_live_window() {
+        for (compact, audio, expected) in [(false, "system", "game"), (true, "off", "off")] {
+            let ctx = Context::default();
+            crate::theme::windows_fonts(&ctx);
+            crate::theme::apply_theme(&ctx, "glass", "violet");
+            let mut app = VoidUi::new();
+            let mut state = UiState::default();
+            state.settings.audio = audio.into();
+            state.settings.auto = true;
+            state.settings.auto_exe = "previous.exe".into();
+            let bounds = Rect::from_min_size(
+                pos2(20., 25.),
+                if compact { vec2(336., 36.) } else { vec2(540., 38.) },
+            );
+            let mut frame = |state: &UiState, events, find: &str| {
+                let mut commands = Vec::new();
+                let output = ctx.run_ui(RawInput { events, ..Default::default() }, |ui| {
+                    source(
+                        ui,
+                        bounds,
+                        colors("glass", "violet"),
+                        &mut app,
+                        state,
+                        &mut commands,
+                        compact,
+                    );
+                });
+                let pos = output.shapes.iter().find_map(|s| match &s.shape {
+                    Shape::Text(t) if t.galley.text() == find && !t.galley.elided => {
+                        Some(Rect::from_min_size(t.pos, t.galley.size()).center())
+                    }
+                    _ => None,
+                });
+                output.drop_without_applying_deltas();
+                (commands, pos)
+            };
+            let mut click = |pos: Pos2| {
+                let button = |pressed| Event::PointerButton {
+                    pos,
+                    pressed,
+                    button: PointerButton::Primary,
+                    modifiers: Modifiers::NONE,
+                };
+                frame(&state, vec![], "");
+                frame(&state, vec![Event::PointerMoved(pos)], "");
+                frame(&state, vec![button(true)], "");
+                let (commands, _) = frame(&state, vec![button(false)], "");
+                frame(&state, vec![], "");
+                (commands, frame(&state, vec![], AUTO_LABEL).1)
+            };
+            let (_, entry) = click(bounds.center());
+            let (commands, _) = click(entry.expect("automatic choice in the source menu"));
+            let [UiCommand::UpdateSettings(cfg)] = commands.as_slice() else {
+                panic!("{commands:?}");
+            };
+            assert_eq!(cfg.source, Settings::AUTO_GAME);
+            assert!(!cfg.auto && cfg.auto_exe.is_empty());
+            assert_eq!(cfg.audio, expected);
+            state.settings.clone_from(cfg);
+            state.status.waiting = true;
+            state.status.replay = true;
+            assert!(frame(&state, vec![], AUTO_LABEL).1.is_some());
+            state.sources.push(Source {
+                id: "w:15:9".into(),
+                pid: 15,
+                hwnd: 9,
+                name: "Deadlock".into(),
+                exe: "deadlock.exe".into(),
+                path: "C:\\Games\\deadlock.exe".into(),
+                monitor: false,
+            });
+            state.live = Some(Settings { source: "w:15:9".into(), ..state.settings.clone() });
+            state.status.waiting = false;
+            state.status.active = true;
+            assert_eq!(selected_source(&state).map(|s| s.pid), Some(15));
+            assert!(frame(&state, vec![], "Авто · Deadlock").1.is_some());
+        }
     }
 }

@@ -1,5 +1,5 @@
-//! Opt-in per-user Startup shortcut. Queries are read-only, including after
-//! moving a portable install. Only an explicit set(true) retargets a stale link.
+//! Opt-in per-user Startup shortcut. Queries are read-only. A new portable
+//! release may inherit a managed shortcut from an older sibling release.
 
 use crate::PlatformError;
 
@@ -17,6 +17,15 @@ pub fn set(enabled: bool) -> Result<(), PlatformError> {
         let startup = imp::folder()?;
         let exe = std::env::current_exe().map_err(imp::error)?;
         imp::configure(&startup, &exe, enabled)
+    })
+}
+
+/// Only the normal host calls this, after acquiring the instance guard.
+#[cfg(windows)]
+pub fn upgrade_portable() -> Result<bool, PlatformError> {
+    imp::run(|| {
+        let exe = std::env::current_exe().map_err(imp::error)?;
+        imp::upgrade(&imp::folder()?, &exe, env!("CARGO_PKG_VERSION"))
     })
 }
 
@@ -160,6 +169,47 @@ mod imp {
         a.as_os_str().eq_ignore_ascii_case(b.as_os_str())
     }
 
+    // Only the layout shipped in the portable ZIP qualifies. Never scan for
+    // executables or select a build that the user hasn't actually launched.
+    fn portable(exe: &Path) -> Option<(&Path, &str, [u32; 3])> {
+        if !exe.file_name()?.eq_ignore_ascii_case("VoidReplay.exe") {
+            return None;
+        }
+        let dir = exe.parent()?;
+        let name = dir.file_name()?.to_str()?;
+        let version = name.strip_prefix("VoidReplay-")?.strip_suffix("-x64")?;
+        let mut parts = version.split('.');
+        let mut number = [0; 3];
+        for component in &mut number {
+            let part = parts.next()?;
+            if !part.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            *component = part.parse().ok()?;
+        }
+        parts.next().is_none().then_some((dir.parent()?, version, number))
+    }
+
+    pub(super) fn upgrade(dir: &Path, exe: &Path, version: &str) -> Result<bool> {
+        let Some((root, folder_version, new)) = portable(exe) else {
+            return Ok(false);
+        };
+        if folder_version != version {
+            return Ok(false);
+        }
+        let Some(previous) = target(&dir.join(NAME))? else {
+            return Ok(false);
+        };
+        let Some((old_root, _, old)) = portable(&previous) else {
+            return Ok(false);
+        };
+        if !same_path(root, old_root) || new <= old {
+            return Ok(false);
+        }
+        install(dir, exe, Some(&previous))?;
+        Ok(true)
+    }
+
     fn save(path: &Path, exe: &Path) -> Result<()> {
         let shell = link()?;
         let storage: IPersistFile = shell.cast().map_err(error)?;
@@ -232,6 +282,11 @@ mod imp {
             return Ok(());
         }
         fs::create_dir_all(dir).map_err(error)?;
+        install(dir, exe, old.as_deref())
+    }
+
+    fn install(dir: &Path, exe: &Path, old: Option<&Path>) -> Result<()> {
+        let path = dir.join(NAME);
         let staging = Staging::create(dir)?;
         let tmp = staging.0.join(NAME);
         save(&tmp, exe)?;
@@ -241,7 +296,7 @@ mod imp {
         if old.is_none() {
             return crate::desktop::move_file_no_replace(&tmp, &path);
         }
-        if target(&path)? != old {
+        if target(&path)?.as_deref() != old {
             return Err(foreign());
         }
         fs::rename(&tmp, &path).map_err(error)
@@ -250,6 +305,43 @@ mod imp {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn portable_upgrade_only_inherits_older_sibling_shortcuts() -> Result<()> {
+            run(|| {
+                let base = Staging::create(&std::env::temp_dir().join("Startup"))?;
+                let dir = base.0.join("Автозагрузка");
+                let path = dir.join(NAME);
+                let package =
+                    |v: &str| base.0.join(format!("VoidReplay-{v}-x64")).join("VoidReplay.exe");
+                let old = package("0.1.9");
+                let new = package("0.1.19");
+                assert!(!upgrade(&dir, &new, "0.1.19")?);
+                assert!(!dir.exists());
+                configure(&dir, &old, true)?;
+                let original = fs::read(&path).map_err(error)?;
+                let other = base.0.join("другая папка/VoidReplay-0.1.19-x64/VoidReplay.exe");
+                assert!(!upgrade(&dir, &other, "0.1.19")?);
+                assert!(!upgrade(&dir, &new, "0.1.18")?);
+                assert!(!upgrade(&dir, &package("0.1.20-test"), "0.1.20-test")?);
+                assert!(!upgrade(&dir, &new.with_file_name("Other.exe"), "0.1.19")?);
+                assert_eq!(fs::read(&path).map_err(error)?, original);
+                assert!(upgrade(&dir, &new, "0.1.19")?);
+                assert!(enabled(&dir, &new)?);
+                assert!(!upgrade(&dir, &new, "0.1.19")?);
+                assert!(!upgrade(&dir, &old, "0.1.9")?);
+                assert!(enabled(&dir, &new)?);
+                let next = package("0.2.0");
+                assert!(upgrade(&dir, &next, "0.2.0")?);
+                assert!(enabled(&dir, &next)?);
+                configure(&dir, &next, false)?;
+                assert!(install(&dir, &next, Some(&new)).is_err());
+                assert!(!upgrade(&dir, &package("1.0.0"), "1.0.0")?);
+                assert!(!path.exists());
+                fs::remove_dir(&dir).map_err(error)?;
+                Ok(())
+            })
+        }
         #[test]
         fn isolated_startup_link_is_opt_in_and_respects_other_files() -> Result<()> {
             run(|| {

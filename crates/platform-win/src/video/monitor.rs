@@ -7,13 +7,15 @@ use windows::{
         Graphics::{
             Dxgi::IDXGIFactory1,
             Gdi::{
-                ClientToScreen, DISPLAY_DEVICEW, EnumDisplayDevicesW, GetMonitorInfoW, HMONITOR,
-                MONITOR_DEFAULTTONULL, MONITORINFO, MONITORINFOEXW, MonitorFromWindow,
+                ClientToScreen, DISPLAY_DEVICE_ACTIVE, DISPLAY_DEVICEW, EnumDisplayDevicesW,
+                GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONULL, MONITORINFO, MONITORINFOEXW,
+                MonitorFromWindow,
             },
         },
         UI::WindowsAndMessaging::{
-            GetClassNameW, GetClientRect, GetDesktopWindow, GetForegroundWindow, GetShellWindow,
-            GetWindowThreadProcessId, IsIconic, IsWindowVisible,
+            EDD_GET_DEVICE_INTERFACE_NAME, GetClassNameW, GetClientRect, GetDesktopWindow,
+            GetForegroundWindow, GetShellWindow, GetWindowThreadProcessId, IsIconic,
+            IsWindowVisible,
         },
     },
     core::PCWSTR,
@@ -77,10 +79,12 @@ impl Screen {
 }
 
 const fn covers(screen: RECT, origin: POINT, client: RECT) -> bool {
-    screen.left == origin.x
-        && screen.top == origin.y
-        && screen.right - screen.left == client.right
-        && screen.bottom - screen.top == client.bottom
+    // Keep this consistent with passive overlay activation. A game can
+    // overscan the display by a few pixels during resolution changes.
+    origin.x <= screen.left
+        && origin.y <= screen.top
+        && origin.x.saturating_add(client.right) >= screen.right
+        && origin.y.saturating_add(client.bottom) >= screen.bottom
 }
 
 pub(super) struct Monitor {
@@ -98,23 +102,48 @@ fn information(handle: HMONITOR) -> Option<MONITORINFOEXW> {
         .then_some(info)
 }
 
-fn device_path(name: &[u16; 32]) -> Option<[u16; 128]> {
-    if !name.contains(&0) {
+fn display_device(name: &[u16; 32], index: u32) -> Option<DISPLAY_DEVICEW> {
+    if name.first() == Some(&0) || !name.contains(&0) {
         return None;
     }
     let mut device = DISPLAY_DEVICEW {
         cb: u32::try_from(size_of::<DISPLAY_DEVICEW>()).ok()?,
         ..Default::default()
     };
-    // SAFETY: null-terminated GDI name, live output buffer. Flag 1 requests the
+    // SAFETY: null-terminated GDI name, live output buffer. The flag requests the
     // monitor interface path, which survives display mode changes.
-    if unsafe { EnumDisplayDevicesW(PCWSTR(name.as_ptr()), 0, &raw mut device, 1) }.as_bool()
-        && device.DeviceID.first().is_some_and(|c| *c != 0)
-    {
-        Some(device.DeviceID)
-    } else {
-        None
+    unsafe {
+        EnumDisplayDevicesW(
+            PCWSTR(name.as_ptr()),
+            index,
+            &raw mut device,
+            EDD_GET_DEVICE_INTERFACE_NAME,
+        )
     }
+    .as_bool()
+    .then_some(device)
+}
+
+fn device_path(name: &[u16; 32]) -> Option<[u16; 128]> {
+    let path = display_device(name, 0)?.DeviceID;
+    path.first().is_some_and(|c| *c != 0).then_some(path)
+}
+
+pub(super) fn identity(handle: HMONITOR) -> Option<String> {
+    let name = information(handle)?.szDevice;
+    // A mirrored GDI output may represent several active physical monitors.
+    // It is unsafe to choose one by index when restoring after a reboot.
+    let mut active = (0_u32..)
+        .map_while(|index| display_device(&name, index))
+        .filter(|device| device.StateFlags.contains(DISPLAY_DEVICE_ACTIVE));
+    let path = active.next()?.DeviceID;
+    if active.next().is_some() || information(handle)?.szDevice != name {
+        return None;
+    }
+    let end = path.iter().position(|&unit| unit == 0)?;
+    let mut id = String::from_utf16(path.get(..end)?).ok()?;
+    id.make_ascii_lowercase();
+    id.starts_with(r"\\?\display#").then_some(id)
 }
 
 impl Monitor {
@@ -158,14 +187,33 @@ impl Monitor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
-    fn exact_client_bounds_on_the_selected_display_only() {
+    #[ignore = "requires a connected monitor with a unique device interface"]
+    fn connected_monitor_identity() -> Result<(), &'static str> {
+        let display = crate::desktop::sources()
+            .into_iter()
+            .find(|source| source.monitor)
+            .ok_or("No connected monitor")?;
+        let handle = display.window_handle();
+        let key = super::super::monitor_identity(handle).ok_or("No unique monitor interface")?;
+        // Never print a device path, even on assertion failure.
+        assert!(super::super::monitor_identity(handle).is_some_and(|id| id == key));
+        println!("m:{}", handle.0);
+        Ok(())
+    }
+
+    #[test]
+    fn client_must_cover_the_selected_display_even_on_negative_coordinates() {
         let origin = POINT { x: -1280, y: 0 };
         let screen = RECT { left: -1280, top: 0, right: 0, bottom: 960 };
         let client = RECT { right: 1280, bottom: 960, ..Default::default() };
         assert!(covers(screen, origin, client));
         assert!(!covers(screen, POINT::default(), client));
         assert!(!covers(screen, origin, RECT { bottom: 920, ..client }));
-        assert!(!covers(screen, origin, RECT { right: 1920, bottom: 1080, ..client }));
+        let overscan = POINT { x: -1281, y: -1 };
+        assert!(covers(screen, overscan, RECT { right: 1282, bottom: 962, ..client }));
+        assert!(!covers(screen, overscan, client));
+        assert!(!covers(screen, POINT { x: -1279, y: 0 }, RECT { right: 1920, ..client }));
     }
 }

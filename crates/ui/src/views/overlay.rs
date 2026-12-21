@@ -1,4 +1,8 @@
 //! Independent, DPI-aware native overlay. Positions are fractions of the usable screen.
+#[cfg(test)]
+mod drag_tests;
+mod grid;
+
 use super::{gallery, home};
 use crate::{
     Tab, UiCommand, UiState, VoidUi,
@@ -11,6 +15,7 @@ use egui::{
     Align2, Area, Color32 as C, Context, Id, LayerId, Order, Pos2, Rect, RichText, Sense, Stroke,
     StrokeKind, Ui, Vec2, pos2, vec2,
 };
+pub(crate) use grid::Drag;
 use serde::{Deserialize, Serialize};
 use void_core::{CaptureCommand, Settings};
 
@@ -358,7 +363,7 @@ fn recent_clips(
                 let thumb =
                     Rect::from_center_size(item.left_center() + vec2(36., 0.), vec2(72., 40.5));
                 gallery::thumbnail(ui, thumb, state.thumbnails.get(&clip.path).copied(), c, active);
-                let title = Rect::from_min_max(item.min + vec2(83., 0.), item.max - vec2(54., 0.));
+                let title = Rect::from_min_max(item.min + vec2(83., 0.), item.max - vec2(60., 0.));
                 design::clipped(
                     ui,
                     title.translate(vec2(0., -10.)),
@@ -378,7 +383,7 @@ fn recent_clips(
                 let duration = gallery::duration_or_format(clip);
                 label(
                     ui,
-                    item.right_center() - vec2(3., 0.),
+                    item.right_center() - vec2(9., 0.),
                     Align2::RIGHT_CENTER,
                     &duration,
                     12.,
@@ -525,7 +530,9 @@ fn capture_rows(
         ui,
         at(32., 123.),
         Align2::LEFT_CENTER,
-        if st.waiting {
+        if st.waiting && !st.active && state.settings.source != Settings::AUTO_GAME {
+            "Ожидание источника"
+        } else if st.waiting {
             "Ожидание игры"
         } else if st.paused {
             "Пауза"
@@ -547,7 +554,8 @@ fn capture_rows(
     );
     home::record_actions(ui, span(145., 38.), palette, state, out);
     divider(196.);
-    let resp = hit(ui, Rect::from_min_size(at(18., 200.), vec2(124., 36.)), "toggle-replay", true);
+    let resp = hit(ui, Rect::from_min_size(at(18., 200.), vec2(124., 36.)), "toggle-replay", true)
+        .on_hover_text("VOID запомнит переключатель и возобновит повтор при следующем запуске.");
     let color = if st.replay || resp.hovered() { palette.accent } else { palette.fg };
     icon(ui.painter(), at(27., 220.), "replay", 18., color);
     label(ui, at(45., 220.), Align2::LEFT_CENTER, "Повтор", 14., true, color);
@@ -733,6 +741,9 @@ impl VoidUi {
                     if self.widget_blur()
                         && !self.reduced_effects
                         && widgets.iter().position(|v| *v == id.id).is_none_or(|i| {
+                            if self.overlay_drag.as_ref().is_some_and(|d| d.moving(i)) {
+                                return false;
+                            }
                             let min_opacity = if i == 0 { BAR_OPACITY } else { CARD_OPACITY };
                             self.overlay_layout.get(i).opacity >= min_opacity
                         })
@@ -743,6 +754,10 @@ impl VoidUi {
                 })
                 .collect::<Vec<_>>()
         });
+        // The drop preview needs its own transparent cutout, never a DWM pane.
+        if let Some(drag) = &self.overlay_drag {
+            regions.extend(drag.zones().map(|(_, rect)| physical(rect, 14.)));
+        }
         regions.sort_unstable();
         regions.dedup();
         panes.sort_unstable();
@@ -757,10 +772,16 @@ impl VoidUi {
 
 #[expect(
     clippy::too_many_lines,
-    reason = "fit, transform and drag handling share the same widget geometry"
+    reason = "draw each widget and its transformed drag handle together"
 )]
 fn widgets(app: &mut VoidUi, ctx: &Context, state: &UiState, out: &mut Vec<UiCommand>) {
     let screen = ctx.content_rect();
+    let Some(grid::Geometry { work, bar_pos, factors }) =
+        grid::geometry(&app.overlay_layout, screen)
+    else {
+        app.overlay_drag = None;
+        return;
+    };
     let toolbar_skin = app.overlay_layout.toolbar.clone();
     let now = ctx.input(|i| i.time);
     let elapsed = design::fraction(now - *app.overlay_started.get_or_insert(now));
@@ -775,42 +796,8 @@ fn widgets(app: &mut VoidUi, ctx: &Context, state: &UiState, out: &mut Vec<UiCom
         let fade = if opening { entrance(elapsed, 0) } else { 1. };
         painter.rect_filled(screen, 0, C::BLACK.gamma_multiply(toolbar_skin.dim * fade * 0.01));
     }
-    let margin = (screen.width() * 0.025).clamp(10., 52.);
-    let bar_scale = (toolbar_skin.scale * 0.01)
-        .min((screen.width() - 24.) / 544.)
-        .min(screen.height() / 220.)
-        .max(0.45);
     let bottom = toolbar_skin.position == "bottom";
-    let head = (screen.height() * 0.024).clamp(10., 28.);
-    let bar_height = bar_scale * 56.;
-    let mut work = screen.shrink2(vec2(margin, head));
-    if bottom {
-        work.max.y -= bar_height + 14.;
-    } else {
-        work.min.y += bar_height + 14.;
-    }
-    let bar_pos = pos2(
-        (-272_f32).mul_add(bar_scale, screen.center().x),
-        if bottom { screen.bottom() - head - bar_height } else { screen.top() + head },
-    );
-    let mut factors = [bar_scale; 5];
-    for (a, b) in [(1, 2), (3, 4)] {
-        let total = |i: usize| {
-            if app.overlay_layout.get(i).hidden {
-                0.
-            } else {
-                HEIGHTS.get(i).copied().unwrap_or_default() * app.overlay_layout.get(i).scale * 0.01
-            }
-        };
-        let fit = ((work.height() - 15.) / (total(a) + total(b)).max(1.)).min(1.);
-        for j in [a, b] {
-            let Some(factor) = factors.get_mut(j) else { continue };
-            *factor = (app.overlay_layout.get(j).scale * 0.01 * fit)
-                .min((work.width() - 10.) / 744.)
-                .max(0.35);
-        }
-    }
-    let mut placed = Vec::<Rect>::new();
+    let cards = grid::arrange(app, ctx, work, factors, now);
     for i in [1, 3, 2, 4, 0] {
         let w = app.overlay_layout.get(i).clone();
         if w.hidden && i != 0 {
@@ -823,32 +810,14 @@ fn widgets(app: &mut VoidUi, ctx: &Context, state: &UiState, out: &mut Vec<UiCom
         };
         let size = vec2(if i == 0 { 544. } else { 372. }, height);
         let bounds = size * scale;
-        let upper = if i > 1 && !app.overlay_layout.get(i - 1).hidden {
-            let Some((height, scale)) = HEIGHTS.get(i - 1).zip(factors.get(i - 1)) else {
-                continue;
-            };
-            height * scale
-        } else {
-            -14.
-        };
-        let mut pos = if i == 0 { bar_pos } else { position(&w, i, work, bounds, upper) };
-        // Old profiles sometimes pinned both members of a column at the same origin.
-        if i > 0 {
-            for prev in &placed {
-                let current = Rect::from_min_size(pos, bounds);
-                if current.intersect(*prev).area() > 0.75 * current.area().min(prev.area()) {
-                    if prev.bottom() + 14. + bounds.y <= work.bottom() + 1. {
-                        pos.y = prev.bottom() + 14.;
-                    } else if prev.top() - 14. - bounds.y >= work.top() - 1. {
-                        pos.y = prev.top() - 14. - bounds.y;
-                    }
-                }
-            }
-            placed.push(Rect::from_min_size(pos, bounds));
-        }
+        let pos = cards.get(i).map_or(bar_pos, |card| card.min);
+        let moving = app.overlay_drag.as_ref().is_some_and(|d| d.moving(i));
         let c = overlay_colors(&w, &state.settings);
         let order = if i == 0 { Order::Foreground } else { Order::Middle };
         let id = Id::unique(("void-widget", i));
+        if moving {
+            ctx.move_to_top(LayerId::new(order, id));
+        }
         // Animate only the render transform. Drag coordinates and the saved
         // layout always refer to the final resting position.
         let reveal = if opening { entrance(elapsed, i) } else { 1. };
@@ -869,7 +838,7 @@ fn widgets(app: &mut VoidUi, ctx: &Context, state: &UiState, out: &mut Vec<UiCom
             ctx,
             |ui| {
                 ui.set_min_size(size);
-                ui.multiply_opacity(reveal);
+                ui.multiply_opacity(if moving { reveal * 0.62 } else { reveal });
                 let r = Rect::from_min_size(ui.min_rect().min, size);
                 ui.set_clip_rect(r.expand(9.));
                 draw_panel(ui, r, &w, c, app.reduced_effects);
@@ -895,12 +864,11 @@ fn widgets(app: &mut VoidUi, ctx: &Context, state: &UiState, out: &mut Vec<UiCom
                         .interact(handle, id.with("move"), Sense::drag())
                         .on_hover_cursor(egui::CursorIcon::Grab);
                     icon(ui.painter(), bar.left_center() + vec2(243., 0.), "grip", 18., c.sub);
-                    if drag.dragged() {
-                        let p = pos + drag.drag_delta() * scale - work.min;
-                        let span = (work.size() - bounds).max(Vec2::splat(1.));
-                        let item = app.overlay_layout.edit(i);
-                        item.x = Some((p.x / span.x).clamp(0., 1.));
-                        item.y = Some((p.y / span.y).clamp(0., 1.));
+                    if drag.drag_started_by(egui::PointerButton::Primary)
+                        && let Some(start) = ctx.input(|input| input.pointer.press_origin())
+                    {
+                        app.overlay_drag = Some(Drag::new(i, start, pos, work, now));
+                        ctx.request_repaint();
                     }
                 }
                 for ((j, (g, tip)), right) in [
@@ -932,6 +900,10 @@ fn widgets(app: &mut VoidUi, ctx: &Context, state: &UiState, out: &mut Vec<UiCom
                 content(ui, r, c, i, app, state, out);
             },
         );
+    }
+    if let Some(drag) = &app.overlay_drag {
+        let c = overlay_colors(app.overlay_layout.get(drag.index()), &state.settings);
+        drag.paint(ctx, c, now, app.overlay_layout.animate && !app.reduced_effects);
     }
 }
 fn settings_page(app: &mut VoidUi, ctx: &Context, state: &UiState, out: &mut Vec<UiCommand>) {
@@ -1209,7 +1181,7 @@ fn edit_widget(app: &mut VoidUi, ctx: &Context, state: &UiState, out: &mut Vec<U
                     } else if state.sharing_active {
                         "Окна VOID видны при демонстрации всего экрана."
                     } else {
-                        "Окна VOID скрыты, пока проверяется фильтр записи монитора."
+                        "При полноэкранном захвате DXGI и до проверки фильтра окна VOID скрыты."
                     });
                     ui.horizontal(|ui| {
                         ui.label("Уведомления поверх окон");
@@ -1392,6 +1364,7 @@ pub fn render(app: &mut VoidUi, ctx: &Context, state: &UiState, out: &mut Vec<Ui
     }
     let old = app.overlay_layout.clone();
     if app.overlay_page {
+        app.overlay_drag = None;
         settings_page(app, ctx, state, out);
     } else {
         widgets(app, ctx, state, out);

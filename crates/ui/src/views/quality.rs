@@ -330,8 +330,11 @@ fn video_controls(ui: &mut Ui, c: Colors, cfg: &mut Settings, changed: &mut bool
         ui.separator();
         let app =
             state.sources.iter().find(|s| s.id == cfg.source && !s.monitor && !s.path.is_empty());
-        let enabled = cfg.auto || app.is_some();
-        let auto = if enabled {
+        let automatic = cfg.source == Settings::AUTO_GAME;
+        let enabled = !automatic && (cfg.auto || app.is_some());
+        let auto = if automatic {
+            "Для автозаписи видео выберите конкретное окно игры в разделе «Захват».".into()
+        } else if enabled {
             let exe = app.map_or(&cfg.auto_exe, |s| &s.exe);
             format!("Начинать запись при запуске {exe}, пока VOID открыт.")
         } else {

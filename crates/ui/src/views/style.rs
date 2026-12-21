@@ -184,7 +184,7 @@ fn share_hint(ui: &mut Ui, c: Colors, state: &UiState, requested: bool) {
     let monitor = state.live.as_ref().is_some_and(|s| s.source.starts_with("m:"));
     let (text, color) = match (requested, state.sharing_active, monitor) {
         (true, false, true) => (
-            "При записи экрана окна скрыты, пока Windows не подтвердит их исключение из клипов.",
+            "Окна VOID скрыты при полноэкранном захвате через DXGI и до завершения проверки фильтра.",
             c.accent,
         ),
         (true, false, false) => {
@@ -351,6 +351,12 @@ pub fn render(ui: &mut Ui, state: &UiState, commands: &mut Vec<UiCommand>) {
         }
     });
     widget_button(ui, c, state.overlay, &cfg.keys, commands);
+    divider(ui, c);
+    ui.label(
+        RichText::new(concat!("VOID // REPLAY · Версия ", env!("CARGO_PKG_VERSION")))
+            .size(13.)
+            .color(c.sub),
+    );
     if changed {
         let theme_changed = cfg.theme != state.settings.theme;
         let accent_changed = cfg.accent != state.settings.accent;

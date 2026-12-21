@@ -77,6 +77,9 @@ impl Default for Settings {
 }
 
 impl Settings {
+    /// Selection mode only. A capture session always receives a concrete window ID.
+    pub const AUTO_GAME: &'static str = "auto:game";
+
     #[must_use]
     pub fn with_default_dir(dir: String) -> Self {
         Self {

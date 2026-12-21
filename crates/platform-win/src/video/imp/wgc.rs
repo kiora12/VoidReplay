@@ -14,6 +14,17 @@ fn failed(action: &'static str) -> impl FnOnce(windows::core::Error) -> Platform
     move |err| PlatformError::Win32 { action, detail: err.to_string() }
 }
 
+// windows-rs represents a successful null WinRT object as Error::empty().
+// A real HRESULT failure must reach the monitor's recovery path instead of
+// waiting forever on an event from an invalidated pool.
+fn poll<T>(result: windows::core::Result<T>) -> Result<Option<T>, PlatformError> {
+    match result {
+        Ok(frame) => Ok(Some(frame)),
+        Err(error) if error.code() == windows::core::Error::empty().code() => Ok(None),
+        Err(error) => Err(failed("WGC TryGetNextFrame")(error)),
+    }
+}
+
 pub(super) struct Frame(Direct3D11CaptureFrame);
 impl Drop for Frame {
     fn drop(&mut self) {
@@ -145,7 +156,7 @@ impl Reader {
         monitor: bool,
         sink: &WorkerSink,
     ) -> Result<Option<Frame>, PlatformError> {
-        let Ok(raw) = self.pool.TryGetNextFrame() else {
+        let Some(raw) = poll(self.pool.TryGetNextFrame())? else {
             // SAFETY: the registered callback retains a reference to this event.
             if unsafe { WaitForSingleObject(self.wake.handle, 60) } == WAIT_FAILED {
                 return Err(PlatformError::msg("Сбой ожидания кадра WGC"));
@@ -167,5 +178,21 @@ impl Reader {
             return Ok(None);
         }
         Ok(Some(frame))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{PlatformError, poll};
+    use windows::{Win32::Foundation::RO_E_CLOSED, core::Error};
+
+    #[test]
+    fn empty_pool_waits_but_closed_pool_reports_a_capture_failure() {
+        assert!(matches!(poll(Ok(7)), Ok(Some(7))));
+        assert!(matches!(poll::<u8>(Err(Error::empty())), Ok(None)));
+        assert!(matches!(
+            poll::<u8>(Err(Error::from_hresult(RO_E_CLOSED))),
+            Err(PlatformError::Win32 { action: "WGC TryGetNextFrame", .. })
+        ));
     }
 }

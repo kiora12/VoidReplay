@@ -16,6 +16,48 @@ mod selection;
 
 use crate::{capture::WorkerSink, error::PlatformError};
 
+// Never treat a momentary affinity readback as revocation. A previous
+// permit may still be queued in the host or renderer when WGC stops.
+// Only the retiring reader owns a strong reference, so a late reply cannot
+// authorize the next capture, even if a process or window ID is reused.
+#[derive(Debug)]
+pub struct OverlayRevocation(std::sync::Weak<std::sync::atomic::AtomicBool>);
+
+static REVOKE: std::sync::Mutex<Option<OverlayRevocation>> = std::sync::Mutex::new(None);
+
+impl OverlayRevocation {
+    #[must_use]
+    pub fn pending(&self) -> bool {
+        self.0.strong_count() > 0
+    }
+
+    /// Called by the host after it has protected its toast and the renderer
+    /// has acknowledged the new protection epoch or exited.
+    pub fn confirm(self) {
+        if let Some(reply) = self.0.upgrade() {
+            reply.store(true, std::sync::atomic::Ordering::Release);
+        }
+    }
+}
+
+/// Poll once per host tick. Never wait for the capture thread or renderer.
+#[must_use]
+pub fn take_overlay_revocation() -> Option<OverlayRevocation> {
+    REVOKE.try_lock().ok()?.take().filter(OverlayRevocation::pending)
+}
+
+#[cfg(windows)]
+fn revoke_overlay() -> Result<std::sync::Arc<std::sync::atomic::AtomicBool>, PlatformError> {
+    let reply = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let mut slot = REVOKE.lock().map_err(|_| PlatformError::msg("Ошибка защиты окон VOID."))?;
+    if slot.as_ref().is_some_and(OverlayRevocation::pending) {
+        return Err(PlatformError::msg("Предыдущий запрос защиты окон ещё не обработан."));
+    }
+    *slot = Some(OverlayRevocation(std::sync::Arc::downgrade(&reply)));
+    drop(slot);
+    Ok(reply)
+}
+
 #[cfg(windows)]
 mod imp {
     use std::{
@@ -1274,7 +1316,7 @@ mod imp {
         let started = unsafe { GetTickCount64() };
         let mut next_health = started.saturating_add(1000);
         let mut next_mode = started;
-        let mut retry_dxgi = 0;
+        let mut mode = input::DesktopMode::default();
         let mut unavailable = None;
         let mut last_submit_ms = started;
         let mut rearmed = false;
@@ -1366,15 +1408,14 @@ mod imp {
                     display = Some(screen);
                     check_sdr(&dxgi, current_display)?;
                 }
-                let active = fullscreen(screen);
-                if !active {
-                    retry_dxgi = 0;
-                }
-                let desired = active
-                    && now_ms >= retry_dxgi
-                    && input::allow_duplication(active, settings.share_overlay, input::ui_open());
+                let desired = mode.prefer_dxgi(fullscreen(screen), now_ms);
                 let desktop = input.as_ref().is_some_and(Input::desktop);
-                if changed || desired != desktop {
+                let stalled =
+                    desired && desktop && !changed && mode.stalled(now_ms, crate::capture::idle_ms);
+                if stalled {
+                    log("DXGI · нет новых кадров при активном вводе, переподключаю монитор".into());
+                }
+                if changed || desired != desktop || stalled {
                     if let Some(old) = input.take() {
                         old.retire(sink)?;
                     }
@@ -1383,8 +1424,10 @@ mod imp {
                     }
                     match Input::monitor(screen, desired, &interop, &dxgi, &pipeline, sink) {
                         Ok(next) => {
-                            if desired && !next.desktop() {
-                                retry_dxgi = now_ms.saturating_add(5000);
+                            if next.desktop() {
+                                mode.arm(now_ms);
+                            } else if desired {
+                                mode.unavailable(now_ms);
                             }
                             if unavailable.is_some() || captured > 0 {
                                 restarts_total = restarts_total.saturating_add(1);
@@ -1413,7 +1456,7 @@ mod imp {
                 Err(error) if source.monitor => {
                     log(format!("Смена режима захвата · {error}"));
                     if desktop {
-                        retry_dxgi = now_ms.saturating_add(700);
+                        mode.lost(now_ms);
                     }
                     restart = true;
                     std::thread::sleep(std::time::Duration::from_millis(60));
@@ -1421,6 +1464,9 @@ mod imp {
                 }
                 Err(error) => return Err(error),
             };
+            if desktop {
+                mode.arm(now_ms);
+            }
             captured = captured.saturating_add(1);
             let result = frame.convert(&mut pipeline, &clock, sink);
             drop(frame);
@@ -1463,6 +1509,29 @@ mod imp {
     #[cfg(test)]
     mod overlay_tests {
         use super::{Arc, FilterRequest, Owner, UiProcess, WindowHandle};
+
+        #[test]
+        fn stale_protection_reply_cannot_authorize_a_new_reader() -> Result<(), crate::PlatformError>
+        {
+            use super::super::{revoke_overlay, take_overlay_revocation};
+            use std::sync::atomic::Ordering;
+
+            let first = revoke_overlay()?;
+            let stale =
+                take_overlay_revocation().ok_or_else(|| crate::PlatformError::msg("first"))?;
+            assert!(stale.pending());
+            drop(first);
+            assert!(!stale.pending());
+            let next = revoke_overlay()?;
+            stale.confirm();
+            assert!(!next.load(Ordering::Acquire));
+            let current =
+                take_overlay_revocation().ok_or_else(|| crate::PlatformError::msg("next"))?;
+            assert!(take_overlay_revocation().is_none());
+            current.confirm();
+            assert!(next.load(Ordering::Acquire));
+            Ok(())
+        }
 
         #[test]
         fn reopening_rejects_a_previous_confirmation_even_with_the_same_hwnd() {
@@ -1531,6 +1600,20 @@ pub fn available_encoders() -> Vec<Encoder> {
 #[cfg(windows)]
 pub fn recorder_runtime() -> Result<impl Drop, PlatformError> {
     imp::WinRtApartment::init()
+}
+
+/// Return a stable monitor device interface path for restoring an explicit
+/// selection. Never persist an HMONITOR or a display ordinal as an identity.
+#[cfg(windows)]
+#[must_use]
+pub fn monitor_identity(handle: WindowHandle) -> Option<String> {
+    monitor::identity(windows::Win32::Graphics::Gdi::HMONITOR(handle.0 as *mut _))
+}
+
+#[cfg(not(windows))]
+#[must_use]
+pub const fn monitor_identity(_handle: WindowHandle) -> Option<String> {
+    None
 }
 
 /// Register the direct UI child launched by the recorder, or revoke it with 0.

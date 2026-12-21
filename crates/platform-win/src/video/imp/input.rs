@@ -1,7 +1,7 @@
 //! Exactly one active capture API. Neither the encoder nor the replay buffer
 //! depends on a particular session, HMONITOR generation or source dimensions.
 use super::{
-    CaptureEvent, FILTER, FrameClock, GraphicsCaptureItem, HMONITOR, HWND, IDXGIFactory1,
+    CaptureEvent, FrameClock, GraphicsCaptureItem, HMONITOR, HWND, IDXGIFactory1,
     IGraphicsCaptureItemInterop, Pipeline, PlatformError, SizeInt32, WorkerSink,
     duplication::{DesktopFrame, Duplication},
     wgc,
@@ -26,12 +26,49 @@ pub(super) fn monitor_item(
         .map_err(|e| PlatformError::Win32 { action: "CreateForMonitor", detail: e.to_string() })
 }
 
-pub(super) fn ui_open() -> bool {
-    FILTER.try_lock().map_or(true, |state| state.child.as_ref().is_some_and(|c| c.alive()))
+/// Only used for a user-selected monitor. A passive UI over a fullscreen game
+/// must not force a return to WGC, which can keep delivering the last desktop
+/// image with fresh timestamps. The sharing barrier in `retire()` still applies.
+#[derive(Default)]
+pub(super) struct DesktopMode {
+    retry_at: u64,
+    last_image: u64,
+    next_probe: u64,
 }
 
-pub(super) const fn allow_duplication(fullscreen: bool, sharing: bool, ui: bool) -> bool {
-    fullscreen && !(sharing && ui)
+impl DesktopMode {
+    pub(super) fn prefer_dxgi(&mut self, fullscreen: bool, now: u64) -> bool {
+        if !fullscreen {
+            *self = Self::default();
+        }
+        fullscreen && now >= self.retry_at
+    }
+
+    pub(super) const fn unavailable(&mut self, now: u64) {
+        self.retry_at = now.saturating_add(5_000);
+    }
+
+    pub(super) const fn lost(&mut self, now: u64) {
+        self.retry_at = now.saturating_add(700);
+    }
+
+    pub(super) const fn arm(&mut self, now: u64) {
+        self.last_image = now;
+    }
+
+    /// A timeout or pointer-only notification is normal. Reopen duplication
+    /// only after sustained silence with recent input, and keep a cooldown
+    /// across restarts in case the game is genuinely paused on a still menu.
+    pub(super) fn stalled(&mut self, now: u64, idle_ms: impl FnOnce() -> Option<u32>) -> bool {
+        if now < self.next_probe
+            || now.saturating_sub(self.last_image) < 2_000
+            || idle_ms().is_none_or(|idle| idle >= 1_000)
+        {
+            return false;
+        }
+        self.next_probe = now.saturating_add(15_000);
+        true
+    }
 }
 
 // The recorder must not reuse a confirmation issued by a previous WGC session.
@@ -56,8 +93,12 @@ impl Input {
             drop(reader);
             if !shared.windows.is_empty() {
                 sink.emit_event(CaptureEvent::OverlayFilter(0));
-                let deadline = Instant::now() + Duration::from_secs(2);
-                while !protected(&shared) && !sink.is_stopped() {
+                let reply = super::super::revoke_overlay()?;
+                let deadline = Instant::now() + Duration::from_secs(4);
+                while !reply.load(std::sync::atomic::Ordering::Acquire) || !protected(&shared) {
+                    if sink.is_stopped() {
+                        return Ok(());
+                    }
                     if Instant::now() >= deadline {
                         return Err(PlatformError::msg(
                             "Не удалось защитить окна VOID после смены режима экрана.",
@@ -186,11 +227,33 @@ impl Frame<'_> {
 mod tests {
     use super::*;
     #[test]
-    fn only_a_fullscreen_monitor_without_a_shared_ui_can_duplicate() {
-        assert!(allow_duplication(true, true, false));
-        assert!(allow_duplication(true, false, true));
-        assert!(!allow_duplication(true, true, true));
-        assert!(!allow_duplication(false, false, false));
-        assert!(!allow_duplication(false, true, false));
+    fn fullscreen_monitor_prefers_dxgi_until_alt_tab_or_backend_failure() {
+        let mut mode = DesktopMode::default();
+        assert!(!mode.prefer_dxgi(false, 0));
+        assert!(mode.prefer_dxgi(true, 180));
+        mode.lost(200);
+        assert!(!mode.prefer_dxgi(true, 899));
+        assert!(mode.prefer_dxgi(true, 900));
+        mode.unavailable(950);
+        assert!(!mode.prefer_dxgi(true, 5_949));
+        assert!(mode.prefer_dxgi(true, 5_950));
+        mode.unavailable(6_000);
+        assert!(!mode.prefer_dxgi(false, 6_050));
+        assert!(mode.prefer_dxgi(true, 6_100));
+    }
+
+    #[test]
+    fn pointer_only_stall_requires_activity_and_cannot_loop_over_a_static_menu() {
+        let mut mode = DesktopMode::default();
+        mode.arm(100);
+        assert!(!mode.stalled(2_099, || Some(0)));
+        assert!(!mode.stalled(2_100, || None));
+        assert!(!mode.stalled(3_000, || Some(2_500)));
+        assert!(mode.stalled(3_100, || Some(50)));
+        mode.arm(3_200);
+        assert!(!mode.stalled(6_000, || Some(0)));
+        mode.arm(18_000);
+        assert!(!mode.stalled(18_100, || Some(0)));
+        assert!(mode.stalled(20_000, || Some(0)));
     }
 }

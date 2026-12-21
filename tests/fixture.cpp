@@ -235,22 +235,25 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR args, int) {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     WNDCLASSW cls{};
     cls.hInstance = instance;
-    cls.lpszClassName = L"VoidReplayFixture";
+    const bool game = GetEnvironmentVariableW(L"VOIDREPLAY_FIXTURE_GAME", nullptr, 0) != 0;
+    cls.lpszClassName = game ? L"SDL_app" : L"VoidReplayFixture";
     cls.hCursor = LoadCursor(nullptr, IDC_ARROW);
     cls.lpfnWndProc = windowProc;
     if (!RegisterClassW(&cls)) return 1;
     Pattern pattern;
     const bool resize = GetEnvironmentVariableW(L"VOIDREPLAY_FIXTURE_RESIZE", nullptr, 0) != 0;
-    const bool bench = resize || GetEnvironmentVariableW(L"VOIDREPLAY_BENCH_1080", nullptr, 0) != 0;
+    const bool bench = game || resize || GetEnvironmentVariableW(L"VOIDREPLAY_BENCH_1080", nullptr, 0) != 0;
     RECT bounds{0, 0, bench ? 1920 : Pattern::width, bench ? 1080 : Pattern::height};
     const DWORD style = bench ? WS_POPUP : WS_OVERLAPPEDWINDOW;
     AdjustWindowRect(&bounds, style, FALSE);
     auto window = CreateWindowExW(0, cls.lpszClassName, L"VOID Test Pattern", style,
-        bench ? 0 : CW_USEDEFAULT, bench ? 0 : CW_USEDEFAULT, bounds.right - bounds.left, bounds.bottom - bounds.top,
+        game ? GetSystemMetrics(SM_CXSCREEN) - 2 : (bench ? 0 : CW_USEDEFAULT),
+        game ? GetSystemMetrics(SM_CYSCREEN) - 2 : (bench ? 0 : CW_USEDEFAULT),
+        bounds.right - bounds.left, bounds.bottom - bounds.top,
         nullptr, nullptr, instance, nullptr);
     if (!window || !pattern.init(window)) return 1;
     SetWindowLongPtrW(window, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(&pattern));
-    ShowWindow(window, SW_SHOWNOACTIVATE);
+    if (!game) ShowWindow(window, SW_SHOWNOACTIVATE);
     if (bench) SetWindowPos(window, HWND_BOTTOM, 0, 0, 0, 0,
                            SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
     // Give WGC enough fresh frames for a 60 Hz recording despite variable

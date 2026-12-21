@@ -14,9 +14,10 @@ fn switch_monitor_backends() -> Result<(), Box<dyn std::error::Error>> {
         .ok_or("Select a connected monitor by its source ID")?;
     let settings = Settings {
         audio: "off".into(),
-        width: 1280,
-        height: 720,
-        fps: 30,
+        width: 1920,
+        height: 1080,
+        fps: 60,
+        share_overlay: true,
         source: chosen,
         ..Settings::default()
     };
@@ -47,7 +48,7 @@ fn switch_monitor_backends() -> Result<(), Box<dyn std::error::Error>> {
             }
             Ok(CaptureMsg::Track(_)) => tracks += 1,
             Ok(CaptureMsg::Event(CaptureEvent::Log(log))) => {
-                let dxgi = log.starts_with("DXGI ·");
+                let dxgi = log.starts_with("DXGI · полноэкранный захват");
                 if dxgi || log.starts_with("WGC · сеанс") || log.starts_with("WGC · Windows")
                 {
                     modes.push(dxgi);

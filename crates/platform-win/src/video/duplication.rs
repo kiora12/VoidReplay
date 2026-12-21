@@ -23,6 +23,7 @@ use crate::error::PlatformError;
 pub(super) struct Duplication {
     output: IDXGIOutputDuplication,
     frequency: i64,
+    last_present: i64,
     release_error: Option<Error>,
 }
 
@@ -57,6 +58,12 @@ fn present_us(ticks: i64, frequency: i64) -> Option<i64> {
     // LastPresentTime uses the same QPC epoch as the audio and WGC clocks.
     // Multiplying a long-running system's raw counter can overflow i64.
     i64::try_from(i128::from(ticks) * 1_000_000 / i128::from(frequency)).ok()
+}
+
+const fn fresh_present(info: &DXGI_OUTDUPL_FRAME_INFO, last: i64) -> bool {
+    // Pointer updates and repeated presentation timestamps cannot advance
+    // the video timeline. Neither should reset the no-image watchdog.
+    info.AccumulatedFrames > 0 && info.LastPresentTime > last
 }
 
 fn selected_output(
@@ -125,7 +132,7 @@ impl Duplication {
                 "Режим монитора несовместим с захватом BGRA через DXGI.",
             ));
         }
-        Ok(Self { output, frequency, release_error: None })
+        Ok(Self { output, frequency, last_present: 0, release_error: None })
     }
 
     pub(super) fn acquire(
@@ -150,10 +157,10 @@ impl Duplication {
             return Err(failed("AcquireNextFrame")(err));
         }
         let lease = FrameLease(self);
-        // Pointer-only updates have no new desktop image or present time.
-        if info.LastPresentTime == 0 || info.AccumulatedFrames == 0 {
+        if !fresh_present(&info, lease.0.last_present) {
             return Ok(None);
         }
+        lease.0.last_present = info.LastPresentTime;
         let pts_us = present_us(info.LastPresentTime, lease.0.frequency)
             .ok_or_else(|| PlatformError::msg("Некорректная метка времени кадра DXGI."))?;
         let texture = resource
@@ -182,7 +189,19 @@ impl Duplication {
 
 #[cfg(test)]
 mod tests {
-    use super::present_us;
+    use super::{DXGI_OUTDUPL_FRAME_INFO, fresh_present, present_us};
+
+    #[test]
+    fn only_a_new_desktop_presentation_counts_as_progress() {
+        let mut info = DXGI_OUTDUPL_FRAME_INFO { LastMouseUpdateTime: 105, ..Default::default() };
+        assert!(!fresh_present(&info, 0));
+        info.LastPresentTime = 100;
+        assert!(!fresh_present(&info, 0));
+        info.AccumulatedFrames = 1;
+        assert!(fresh_present(&info, 99));
+        assert!(!fresh_present(&info, 100));
+        assert!(!fresh_present(&info, 101));
+    }
 
     #[test]
     fn timestamps_match_the_qpc_epoch_without_rounding_up() {

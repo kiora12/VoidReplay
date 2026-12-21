@@ -124,6 +124,12 @@ impl VoidApp {
         }
         self.message = state.message;
         self.status = state.status;
+        if state.live.as_ref().is_some_and(|active| {
+            self.live.as_ref().is_none_or(|last| last.source != active.source)
+                && !self.sources.iter().any(|item| item.id == active.source)
+        }) {
+            self.windows.request(());
+        }
         self.live = state.live;
         self.exporting = state.exporting;
         if refresh {

@@ -18,6 +18,7 @@ use void_platform_win::{DesktopGuard, SingleInstanceGuard};
 use void_storage::StorageError;
 
 mod check;
+mod resume;
 
 #[cfg(test)]
 mod tests {
@@ -169,6 +170,8 @@ struct Host {
     editing: bool,
     quitting: bool,
     pending: Option<Pending>,
+    replay: resume::Replay,
+    revoking: Option<win::video::OverlayRevocation>,
     epoch: u64,
     filter: i32,
     sharing: bool,
@@ -204,8 +207,15 @@ impl Host {
         if settings.dir.is_empty() {
             settings.dir = default_output_dir();
         }
-        settings.source.clear();
+        if settings.source != Settings::AUTO_GAME {
+            settings.source.clear();
+        }
         settings.chat = 0;
+        let replay = resume::Replay::load(&mut settings);
+        if settings.source == Settings::AUTO_GAME {
+            settings.auto = false;
+            settings.auto_exe.clear();
+        }
         let auto_path = settings
             .other
             .remove("approvedAppPath")
@@ -226,6 +236,8 @@ impl Host {
             editing: false,
             quitting: false,
             pending: None,
+            replay,
+            revoking: None,
             epoch: 0,
             filter: 0,
             sharing: false,
@@ -244,10 +256,15 @@ impl Host {
         }
     }
     fn snapshot(&self) -> Box<Snapshot> {
+        let mut status = self.status.clone();
+        if self.replay.waiting && !status.active {
+            status.replay = true;
+            status.waiting = true;
+        }
         Box::new(Snapshot {
             settings: self.settings.clone(),
             live: self.live.clone(),
-            status: self.status.clone(),
+            status,
             exporting: self.exporting,
             rev: self.ui.as_ref().map_or(0, |v| v.rev),
             generation: self.ui.as_ref().map_or(0, |v| v.generation),
@@ -274,6 +291,7 @@ impl Host {
     fn persist(&mut self) -> Result<()> {
         if !self.diagnostic {
             let mut cfg = self.settings.clone();
+            self.replay.store(&mut cfg);
             cfg.other.insert("approvedAppPath".into(), serde_json::json!(&self.auto_path));
             if let Err(e) = save_settings(&cfg) {
                 self.save_at = Some(Instant::now() + Duration::from_secs(3));
@@ -315,13 +333,17 @@ impl Host {
         cfg.other.remove("approvedAppPath");
         let source_changed = cfg.source != self.settings.source;
         ensure!(
+            !source_changed || self.live.is_none(),
+            "Чтобы сменить источник, сначала выключите повтор и запись."
+        );
+        ensure!(
             !source_changed || self.pending.is_none(),
             "Дождитесь начала захвата перед сменой источника"
         );
         let keys_changed = cfg.keys != self.settings.keys;
         let mut path = self.auto_path.clone();
         let mut seen = self.auto_seen;
-        if source_changed {
+        if source_changed || cfg.source == Settings::AUTO_GAME {
             cfg.auto = false;
             if self.settings.source.starts_with("m:")
                 && cfg.source.starts_with("w:")
@@ -352,7 +374,9 @@ impl Host {
         let notice_changed = cfg.notifications != self.settings.notifications;
         let prev = std::mem::replace(&mut self.settings, cfg);
         let old_path = std::mem::replace(&mut self.auto_path, path);
-        if rebind && self.live.is_none() && source_changed {
+        let previous_replay =
+            if source_changed { Some(std::mem::take(&mut self.replay)) } else { None };
+        if source_changed {
             self.selected = win::sources()
                 .iter()
                 .find(|s| s.id == self.settings.source)
@@ -372,6 +396,9 @@ impl Host {
         if let Err(e) = result {
             self.settings = prev;
             self.auto_path = old_path;
+            if let Some(previous) = previous_replay {
+                self.replay = previous;
+            }
             self.refresh_target();
             return Err(e);
         }
@@ -396,9 +423,46 @@ impl Host {
         let _ = win::desktop::share_notice(false);
         self.dirty = true;
     }
+    fn finish_revocation(&mut self) {
+        if let Some(request) = self.revoking.take() {
+            if win::desktop::share_notice(false) {
+                request.confirm();
+            } else {
+                // Fail closed. The reader times out unless all windows are protected.
+                self.revoking = Some(request);
+                log("Не удалось подтвердить защиту уведомлений при смене захвата");
+            }
+        }
+    }
+
+    fn poll_revocation(&mut self) {
+        if self.revoking.as_ref().is_some_and(|request| !request.pending()) {
+            self.revoking = None;
+        }
+        if self.session.is_none() || self.revoking.is_some() {
+            return;
+        }
+        let Some(request) = win::video::take_overlay_revocation() else { return };
+        // Invalidate both the WGC generation and the UI epoch. A delayed
+        // positive snapshot from either queue must not re-enable sharing.
+        self.epoch = self.epoch.wrapping_add(1);
+        self.invalidate_filter();
+        self.revoking = Some(request);
+        if let Some(ui) = &self.ui {
+            // A closing renderer is acknowledged by released() after it exits.
+            if ui.closing.is_none()
+                && let Err(error) = ui.send(Event::Protect(self.epoch))
+            {
+                log(&format!("Не удалось запросить защиту окон VOID · {error}"));
+            }
+        } else {
+            self.finish_revocation();
+        }
+    }
     fn sync_filter(&mut self) {
         let monitor = self.live.as_ref().is_some_and(|s| s.source.starts_with("m:"));
-        let wanted = self.settings.share_overlay && self.pending.is_none();
+        let wanted =
+            self.settings.share_overlay && self.pending.is_none() && self.revoking.is_none();
         if monitor && wanted && self.filter == 0 {
             let mut group = win::desktop::capture_windows();
             if let Some(ui) = &self.ui {
@@ -479,6 +543,9 @@ impl Host {
         win::video::set_ui_process(0);
         win::desktop::set_ui_overlay(WindowHandle(0));
         self.invalidate_filter();
+        if exit.is_some() || !win::alive(ProcessId(pid)) {
+            self.finish_revocation();
+        }
         self.editing = false;
         let _ = self.keys(&self.settings, false);
         if self.save_at.is_some()
@@ -548,8 +615,30 @@ impl Host {
         Ok(())
     }
 
+    fn save_replay(&mut self) {
+        self.dirty = true;
+        if let Err(error) = self.persist() {
+            self.say(format!("Настройка повтора не сохранена · {error}"));
+        } else if self.replay.missing_key() {
+            self.say("Источник не удалось запомнить. При следующем запуске выберите его вручную.");
+        }
+    }
+
+    fn cancel_wait(&mut self) {
+        if self.replay.waiting {
+            self.replay = resume::Replay::default();
+            self.save_replay();
+        }
+    }
+
     fn capture(&mut self, cmd: CaptureCommand, at: i64) -> Result<()> {
         self.allow_capture(cmd)?;
+        if self.replay.waiting && matches!(cmd, CaptureCommand::Replay | CaptureCommand::Stop) {
+            self.pending = None;
+            self.cancel_wait();
+            self.say("Ожидание источника повтора отменено");
+            return Ok(());
+        }
         // A second hotkey while the renderer is still securing its windows
         // cancels the pending start. Late protection acks cannot resurrect it.
         if self.pending.as_ref().is_some_and(|p| cmd == p.cmd || cmd == CaptureCommand::Stop) {
@@ -559,12 +648,23 @@ impl Host {
         }
         if let Some(session) = &self.session {
             ensure!(session.send(cmd, at), "Не удалось отправить команду захвата");
+            if cmd == CaptureCommand::Replay {
+                self.replay.toggle();
+                self.save_replay();
+            } else if cmd == CaptureCommand::Stop {
+                self.replay = resume::Replay::default();
+                self.save_replay();
+            }
             return Ok(());
         }
         ensure!(
             matches!(cmd, CaptureCommand::Replay | CaptureCommand::Record),
             "Сначала включите запись или повтор"
         );
+        self.start_capture(cmd, at)
+    }
+
+    fn start_capture(&mut self, cmd: CaptureCommand, at: i64) -> Result<()> {
         ensure!(self.pending.is_none(), "Захват уже запускается");
         if self.settings.source.starts_with("m:") && self.ui.is_some() {
             // The producer must see the renderer's explicit exclusion acknowledgement
@@ -581,18 +681,58 @@ impl Host {
         self.begin(cmd, at)
     }
     fn start_pending(&mut self) -> Result<()> {
-        if let Some(pending) = self.pending.take() {
-            self.begin(pending.cmd, pending.at)?;
+        if let Some(pending) = self.pending.take()
+            && let Err(error) = self.begin(pending.cmd, pending.at)
+        {
+            self.cancel_wait();
+            return Err(error);
         }
         Ok(())
     }
     fn begin(&mut self, cmd: CaptureCommand, _at: i64) -> Result<()> {
         self.allow_capture(cmd)?;
-        let profile = self.settings.effective_capture();
+        ensure!(
+            !self.replay.waiting || cmd == CaptureCommand::Replay,
+            "Для записи видео дождитесь запуска повтора или отмените ожидание."
+        );
+        let mut profile = self.settings.effective_capture();
         let sources = win::sources();
+        let automatic = self.settings.source == Settings::AUTO_GAME;
+        if automatic {
+            let found = if self.replay.waiting {
+                self.replay.find(&sources)
+            } else {
+                win::game::detect(&sources)
+            };
+            let Some(game) = found else {
+                ensure!(
+                    cmd == CaptureCommand::Replay,
+                    "Не найдена игра для записи. Выберите окно вручную."
+                );
+                if !self.replay.waiting {
+                    self.replay.arm_game();
+                    self.save_replay();
+                    self.say("Повтор включится, когда появится окно игры");
+                }
+                return Ok(());
+            };
+            ensure!(!game.monitor, "Автоопределение доступно только для игр");
+            profile.source.clone_from(&game.id);
+            if profile.chat == game.pid {
+                profile.chat = 0;
+            }
+        } else if self.replay.waiting {
+            // Repeat the identity check after any asynchronous UI protection
+            // handshake. The OS may already have reused the transient handle.
+            ensure!(
+                cmd == CaptureCommand::Replay
+                    && self.replay.find(&sources).is_some_and(|s| s.id == self.settings.source),
+                "Источник повтора изменился. Выберите его заново."
+            );
+        }
         let target = sources
             .iter()
-            .find(|x| x.id == self.settings.source)
+            .find(|x| x.id == profile.source)
             .context("Выберите доступное окно игры")?
             .clone();
         profile.validate(&target, |pid| sources.iter().any(|x| x.pid == pid))?;
@@ -610,6 +750,7 @@ impl Host {
             recording: cmd == CaptureCommand::Record,
             ..Status::default()
         };
+        self.replay.begin(&target, cmd, automatic);
         self.session = Some(Session::start(
             profile,
             target,
@@ -617,6 +758,9 @@ impl Host {
             self.tx.clone().context("Канал экспорта закрыт")?,
             self.budget.clone(),
         ));
+        if cmd == CaptureCommand::Replay {
+            self.save_replay();
+        }
         self.dirty = true;
         Ok(())
     }
@@ -633,6 +777,8 @@ impl Host {
                 Update::Log(line) => log(&line),
                 Update::Done => {
                     self.session = None;
+                    self.revoking = None;
+                    self.replay.session_ended(self.live.as_ref());
                     self.live = None;
                     self.status = Status::default();
                     self.invalidate_filter();
@@ -656,7 +802,7 @@ impl Host {
             self.say(line);
             self.library = self.library.wrapping_add(1);
         }
-        let mode = i32::from(self.status.replay)
+        let mode = i32::from(self.status.replay || self.replay.waiting)
             + 2 * i32::from(self.status.recording)
             + 4 * i32::from(self.status.paused);
         win::set_tray_mode(mode);
@@ -667,15 +813,39 @@ impl Host {
         }
         if self.pending.as_ref().is_some_and(|p| p.since.elapsed() > Duration::from_secs(5)) {
             self.pending = None;
+            self.cancel_wait();
             self.say("Не удалось подтвердить защиту окон VOID. Захват не начат.");
         }
     }
+    fn restore_replay(&mut self, sources: &[Source], auto_video: bool) {
+        let Some(found) = self.replay.find(sources) else { return };
+        if self.settings.source != Settings::AUTO_GAME {
+            self.settings.source.clone_from(&found.id);
+        }
+        self.selected = found.window_handle();
+        self.dirty = true;
+        if let Err(error) = self.start_capture(CaptureCommand::Replay, win::now()) {
+            self.cancel_wait();
+            self.say(format!("Не удалось возобновить повтор · {error}"));
+        } else if auto_video
+            && !found.monitor
+            && found.path.eq_ignore_ascii_case(&self.auto_path)
+            && self.session.is_some()
+        {
+            // This separate opt-in applies only to the same approved game.
+            self.auto_seen = found.pid;
+            if let Err(error) = self.capture(CaptureCommand::Record, win::now()) {
+                self.say(error.to_string());
+            }
+        }
+    }
+
     fn auto_record(&mut self) {
-        if self.settings.potato
-            || !self.settings.auto
-            || self.auto_path.is_empty()
+        let auto_video = !self.settings.potato && self.settings.auto && !self.auto_path.is_empty();
+        if (!self.replay.waiting && !auto_video)
             || self.session.is_some()
             || self.pending.is_some()
+            || self.quitting
             || self.diagnostic
         {
             self.windows = None;
@@ -687,6 +857,10 @@ impl Host {
             input.request(());
         }
         if let Some(list) = input.result() {
+            if self.replay.waiting {
+                self.restore_replay(&list, auto_video);
+                return;
+            }
             let mut matching =
                 list.iter().filter(|s| !s.monitor && s.path.eq_ignore_ascii_case(&self.auto_path));
             if let Some(found) = matching.next() {
@@ -722,7 +896,13 @@ impl Host {
                 self.keys(&self.settings, false)?;
             }
             Request::Capture(cmd, ts) => self.capture(cmd, ts)?,
-            Request::Protected(epoch) if epoch == self.epoch => self.start_pending()?,
+            Request::Protected(epoch) if epoch == self.epoch => {
+                if self.revoking.is_some() {
+                    self.finish_revocation();
+                } else {
+                    self.start_pending()?;
+                }
+            }
             Request::Protected(_) => {}
             Request::Windows { generation, handles, overlay, show_id, opening } => {
                 ensure!(
@@ -842,6 +1022,7 @@ impl Host {
                 self.say(e.to_string());
             }
         }
+        self.poll_revocation();
         self.sync_filter();
         self.publish();
     }
@@ -912,6 +1093,14 @@ pub(super) fn run(args: &[String]) -> Result<()> {
     let result = (|| -> Result<()> {
         if diagnostic {
             return check::run(&mut host, args);
+        }
+        #[cfg(windows)]
+        if matches!(kind, None | Some("--tray" | "--overlay")) {
+            match win::autostart::upgrade_portable() {
+                Ok(true) => log("Автозапуск VOID перенесён на новую портативную версию"),
+                Ok(false) => {}
+                Err(err) => log(&format!("Не удалось обновить ярлык автозапуска · {err}")),
+            }
         }
         if !tray || !host.desktop.ensure_tray() {
             host.open(overlay)?;

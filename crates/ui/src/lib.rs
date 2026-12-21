@@ -139,6 +139,7 @@ pub struct VoidUi {
     reduced_effects: bool,
     pub(crate) confirm_exit: bool,
     pub(crate) overlay_layout: OverlayLayout,
+    overlay_drag: Option<views::overlay::Drag>,
     pub(crate) overlay_started: Option<f64>,
     pub(crate) overlay_page: bool,
     last_theme: (String, String),
@@ -175,6 +176,7 @@ impl VoidUi {
             reduced_effects: false,
             confirm_exit: false,
             overlay_layout: OverlayLayout::default(),
+            overlay_drag: None,
             overlay_started: None,
             overlay_page: false,
             last_theme: (String::new(), String::new()),
@@ -192,6 +194,7 @@ impl VoidUi {
         self.overlay_page = true;
     }
     pub fn reset_transient(&mut self) {
+        self.overlay_drag = None;
         self.overlay_started = None;
         self.overlay_page = false;
         self.customizer = None;
@@ -522,7 +525,8 @@ fn render_page(
     let adjusted = (selected.potato && state.live.is_some()).then(|| selected.effective_capture());
     let s = adjusted.as_ref().unwrap_or(selected);
     if state.live.as_ref().is_some_and(|prev| {
-        prev.source != s.source
+        (prev.source != s.source
+            && !(s.source == Settings::AUTO_GAME && prev.source.starts_with("w:")))
             || prev.width != s.width
             || prev.fps != s.fps
             || prev.mbps != s.mbps
@@ -575,6 +579,7 @@ fn render_dialogs(
                 ui.set_width(440.);
                 ui.heading("Как записывать монитор?");
                 ui.label("Будут видны все окна на этом мониторе. Общий звук Windows включает игры, разговоры и уведомления.");
+                ui.label("Если оставить повтор включённым, при запуске VOID снова начнёт захват этого монитора.");
                 if !state.settings.mic.is_empty() {
                     ui.label("С общим звуком останется включён выбранный микрофон.");
                 }

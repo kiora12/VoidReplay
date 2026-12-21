@@ -10,6 +10,7 @@ pub mod desktop;
 pub mod error;
 pub mod folder;
 pub mod foreground;
+pub mod game;
 pub mod playback;
 pub mod video;
 

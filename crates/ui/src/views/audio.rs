@@ -216,7 +216,7 @@ fn channel(ui: &mut Ui, c: Colors, cfg: &mut Settings, i: usize, enabled: bool, 
 pub fn render(ui: &mut Ui, state: &UiState, commands: &mut Vec<UiCommand>) {
     let mut cfg = state.settings.clone();
     let c = theme::colors(&cfg.theme, &cfg.accent);
-    let captured = state.sources.iter().find(|v| v.id == cfg.source);
+    let captured = super::home::selected_source(state);
     let monitor = cfg.source.starts_with("m:") || captured.is_some_and(|s| s.monitor);
     let game_pid = captured.map_or(0, |s| s.pid);
     let mut changed = presets(ui, c, &mut cfg);
