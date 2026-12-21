@@ -1483,6 +1483,9 @@ mod imp {
                 Err(error) => return Err(error),
             };
             mode.arm(now_ms);
+            if desktop {
+                mode.presented();
+            }
             captured = captured.saturating_add(1);
             let result = frame.convert(&mut pipeline, &clock, sink);
             drop(frame);
@@ -1531,7 +1534,7 @@ mod imp {
             if let Some(slow) = cadence.observe(pts_us, fps)
                 && crate::capture::idle_ms().is_some_and(|ms| ms < 1000)
             {
-                let switch = mode.starved();
+                let switch = slow.sustained && mode.starved();
                 if switch || now_ms >= next_warning {
                     let backend = if desktop { "DXGI" } else { "WGC" };
                     let change = if switch { " · переключаю захват" } else { "" };

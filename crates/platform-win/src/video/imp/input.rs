@@ -33,6 +33,7 @@ pub(super) fn monitor_item(
 #[derive(Default)]
 pub(super) struct DesktopMode {
     retry_at: u64,
+    refusals: u8,
     last_image: u64,
     next_probe: u64,
     presentation: Presentation,
@@ -60,9 +61,23 @@ impl DesktopMode {
     }
 
     pub(super) const fn unavailable(&mut self, now: u64) {
-        self.retry_at = now.saturating_add(5_000);
+        // A mode change can briefly deny DuplicateOutput. Keep WGC alive
+        // between attempts. Cap retries on a permanently incompatible output.
+        let delay = match self.refusals {
+            0 => 450,
+            1 => 900,
+            2 => 1_800,
+            _ => 5_000,
+        };
+        self.refusals = self.refusals.saturating_add(1);
+        self.retry_at = now.saturating_add(delay);
         self.probed |= self.fallback;
         self.fallback = false;
+    }
+
+    pub(super) const fn presented(&mut self) {
+        self.refusals = 0;
+        self.retry_at = 0;
     }
 
     pub(super) const fn lost(&mut self, now: u64) {
@@ -99,12 +114,14 @@ pub(super) struct Cadence {
     submitted: i64,
     gaps: u32,
     worst: i64,
+    slow_windows: u8,
 }
 
 pub(super) struct SlowWindow {
     pub(super) fps: i64,
     pub(super) gaps: u32,
     pub(super) worst_ms: i64,
+    pub(super) sustained: bool,
 }
 
 impl Cadence {
@@ -127,12 +144,17 @@ impl Cadence {
             return None;
         }
         let fps = self.submitted * 1_000_000 / elapsed;
-        let slow = (self.gaps >= 3 && fps * 5 < hz * 4).then_some(SlowWindow {
+        // Loading a map or opening a menu can cost a single sample. Require
+        // consecutive bad samples before abandoning a working capture API.
+        let bad = self.gaps >= 3 && fps * 5 < hz * 4;
+        let slow_windows = if bad { self.slow_windows.saturating_add(1) } else { 0 };
+        let slow = bad.then_some(SlowWindow {
             fps,
             gaps: self.gaps,
             worst_ms: self.worst / 1000,
+            sustained: slow_windows >= 3,
         });
-        *self = Self { since: Some(pts), last: pts, ..Self::default() };
+        *self = Self { since: Some(pts), last: pts, slow_windows, ..Self::default() };
         slow
     }
 }
@@ -310,6 +332,28 @@ mod tests {
         assert!(report.is_some_and(|bad| bad.fps < 40 && bad.worst_ms == 250 && bad.gaps >= 3));
     }
     #[test]
+    fn a_map_load_does_not_change_capture_for_the_rest_of_the_match() {
+        let mut cadence = Cadence::default();
+        let mut time = 0;
+        assert!(cadence.observe(time, 60).is_none());
+        let mut sample = |step: i64| {
+            let mut observed = None;
+            for _ in 0..2_000_000 / step {
+                time += step;
+                observed = cadence.observe(time, 60);
+            }
+            observed.map(|bad| bad.sustained)
+        };
+        assert_eq!(sample(80_000), Some(false));
+        assert_eq!(sample(20_000), None);
+        assert_eq!(sample(80_000), Some(false));
+        assert_eq!(sample(80_000), Some(false));
+        assert_eq!(sample(80_000), Some(true));
+        assert_eq!(sample(20_000), None);
+        assert_eq!(sample(80_000), Some(false));
+    }
+
+    #[test]
     fn exclusive_monitor_prefers_dxgi_until_alt_tab_or_backend_failure() {
         use Presentation::{Desktop, Exclusive};
         let mut mode = DesktopMode::default();
@@ -319,11 +363,28 @@ mod tests {
         assert!(!mode.prefer_dxgi(Exclusive, 899));
         assert!(mode.prefer_dxgi(Exclusive, 900));
         mode.unavailable(950);
-        assert!(!mode.prefer_dxgi(Exclusive, 5_949));
-        assert!(mode.prefer_dxgi(Exclusive, 5_950));
+        assert!(!mode.prefer_dxgi(Exclusive, 1_399));
+        assert!(mode.prefer_dxgi(Exclusive, 1_400));
         mode.unavailable(6_000);
         assert!(!mode.prefer_dxgi(Desktop, 6_050));
         assert!(mode.prefer_dxgi(Exclusive, 6_100));
+    }
+
+    #[test]
+    fn repeated_denials_back_off_until_a_real_dxgi_frame_arrives() {
+        use Presentation::Exclusive;
+        let mut mode = DesktopMode::default();
+        let mut time = 0;
+        assert!(mode.prefer_dxgi(Exclusive, time));
+        for delay in [450, 900, 1_800, 5_000, 5_000] {
+            mode.unavailable(time);
+            time += delay;
+            assert!(!mode.prefer_dxgi(Exclusive, time - 1));
+            assert!(mode.prefer_dxgi(Exclusive, time));
+        }
+        mode.presented();
+        mode.unavailable(time);
+        assert!(mode.prefer_dxgi(Exclusive, time + 450));
     }
 
     #[test]

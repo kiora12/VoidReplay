@@ -17,6 +17,32 @@ use void_core::{Budget, CaptureEvent, Packet, Settings, Source, Track};
 
 use crate::{audio, video};
 
+/// Join the Windows multimedia scheduler only for the lifetime of a
+/// dedicated capture worker. MMCSS may be disabled on this computer.
+#[cfg(windows)]
+struct MediaTask(windows::Win32::Foundation::HANDLE);
+
+#[cfg(windows)]
+impl MediaTask {
+    fn register(name: windows::core::PCWSTR) -> Option<Self> {
+        use windows::Win32::System::Threading::AvSetMmThreadCharacteristicsW;
+        let mut index = 0;
+        // SAFETY: Both callers pass static, terminated task names. The index
+        // is a writable local and zero requests a new multimedia task.
+        unsafe { AvSetMmThreadCharacteristicsW(name, &raw mut index) }.ok().map(Self)
+    }
+}
+
+#[cfg(windows)]
+impl Drop for MediaTask {
+    fn drop(&mut self) {
+        use windows::Win32::System::Threading::AvRevertMmThreadCharacteristics;
+        // SAFETY: The guard is local to the registering thread. Its one
+        // successful registration must be reverted exactly once on this thread.
+        let _ = unsafe { AvRevertMmThreadCharacteristics(self.0) };
+    }
+}
+
 /// Query only the elapsed idle interval of this session. The last-input
 /// timestamp wraps every 49.7 days, just like `GetTickCount`.
 #[cfg(windows)]
@@ -143,6 +169,8 @@ pub fn spawn_video_controlled(
 ) -> JoinHandle<()> {
     thread::spawn(move || {
         let sink = WorkerSink { tx: tx.clone(), stop, budget, standby };
+        #[cfg(windows)]
+        let _task = MediaTask::register(windows::core::w!("Capture"));
         if let Err(err) = video::run_video(&sink, &source, &settings) {
             sink.emit_event(CaptureEvent::Fatal(err.to_string()));
         }
@@ -182,6 +210,8 @@ pub fn spawn_audio_session(
 ) -> JoinHandle<()> {
     thread::spawn(move || {
         let sink = WorkerSink { tx: tx.clone(), stop, budget, standby };
+        #[cfg(windows)]
+        let _task = MediaTask::register(windows::core::w!("Audio"));
         if let Err(err) = audio::run_audio(&sink, &source, &settings, &mic_muted)
             && !sink.is_stopped()
         {

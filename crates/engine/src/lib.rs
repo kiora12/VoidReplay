@@ -234,6 +234,28 @@ impl CaptureClock {
     }
 }
 
+struct ClipOrigin {
+    game: String,
+    history_only: bool,
+}
+
+impl ClipOrigin {
+    // At keypress the source can already be stalled, or the replay clock
+    // can be paused exactly at the last video packet. Preserve that history
+    // without suggesting that the missing interval was recorded.
+    const fn history_only(waiting: bool, key: i64, last_frame: i64) -> bool {
+        waiting || key.saturating_sub(last_frame) > 2 * US
+    }
+
+    const fn confirmation(&self) -> &'static str {
+        if self.history_only {
+            "Клип сохранён · до паузы"
+        } else {
+            "Клип сохранён"
+        }
+    }
+}
+
 struct Controller {
     clock: CaptureClock,
     cfg: Settings,
@@ -248,7 +270,7 @@ struct Controller {
     ids: VecDeque<i64>,
     requests: VecDeque<Request>,
     // Same order as the immutable ranges retained by void_core::trim_history.
-    clip_games: VecDeque<String>,
+    clip_origins: VecDeque<ClipOrigin>,
     clip_cooldown: ClipCooldown,
     last: [i64; TrackId::COUNT],
     writer: Option<Sender<WriteCommand>>,
@@ -479,7 +501,8 @@ impl Controller {
         let video_end = self.last_for(TrackId::Video);
         // A hotkey can arrive in the gap between the last frame and the
         // standby timer. Save the captured history right up to that frame.
-        let t = if t.saturating_sub(video_end) > 2 * US { video_end } else { t };
+        let history_only = ClipOrigin::history_only(self.status.waiting, t, video_end);
+        let t = if history_only { t.min(video_end) } else { t };
         let wait_ms = self.clip_cooldown.remaining_ms(t, video_end);
         if wait_ms != 0 {
             if !self.clip_cooldown.logged {
@@ -513,7 +536,7 @@ impl Controller {
         // A request is immutable once accepted. Drain only samples that were
         // captured by the trigger time, including the delayed WASAPI packets.
         // Resolve at the hotkey, before audio drain/export or a focus change.
-        self.clip_games.push_back(self.target.label());
+        self.clip_origins.push_back(ClipOrigin { game: self.target.label(), history_only });
         self.requests.push_back(request);
         self.clip_cooldown = ClipCooldown::start(t, self.cfg.before);
         self.note("Сохраняю клип…");
@@ -536,15 +559,19 @@ impl Controller {
             let end = request.end_us.min(video_last);
             let mut list = request.packets(&self.ring, end);
             let marks = [end.saturating_sub(request.start_us)];
-            let game = self.clip_games.pop_front().unwrap_or_else(|| self.target.label());
-            let job = self.job(game);
+            let origin = self
+                .clip_origins
+                .pop_front()
+                .unwrap_or_else(|| ClipOrigin { game: self.target.label(), history_only: true });
+            let confirmation = origin.confirmation();
+            let job = self.job(origin.game);
             let out = self.out.clone();
             let guard = JobGuard::acquire(&self.jobs);
             if let Err(error) = thread::Builder::new().name("VOID clip".into()).spawn(move || {
                 list.sort_by_key(|p| (p.pts_us, p.track));
                 let result = job
                     .clip(list, request.start_us, &marks)
-                    .map(|text| text.replacen("Видео сохранено", "Клип сохранён", 1));
+                    .map(|text| text.replacen("Видео сохранено", confirmation, 1));
                 drop(guard);
                 let _ = out.send(result);
             }) {
@@ -631,7 +658,7 @@ impl Controller {
             ring: VecDeque::new(),
             ids: VecDeque::new(),
             requests: VecDeque::new(),
-            clip_games: VecDeque::new(),
+            clip_origins: VecDeque::new(),
             clip_cooldown: ClipCooldown::default(),
             last: [0; TrackId::COUNT],
             writer: None,
@@ -908,6 +935,20 @@ mod tests {
             duration_us: US,
             data: Budget::default().allocate(b"fixture").unwrap(),
         }
+    }
+
+    #[test]
+    fn identifies_history_saved_during_an_outage_even_if_the_clock_is_frozen() {
+        let label = |waiting, key| {
+            ClipOrigin {
+                game: String::new(),
+                history_only: ClipOrigin::history_only(waiting, key, 5 * US),
+            }
+            .confirmation()
+        };
+        assert_eq!(label(false, 5 * US + 50_000), "Клип сохранён");
+        assert_eq!(label(false, 9 * US), "Клип сохранён · до паузы");
+        assert_eq!(label(true, 5 * US), "Клип сохранён · до паузы");
     }
 
     #[test]
