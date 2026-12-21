@@ -79,10 +79,19 @@ impl Replay {
         }
     }
 
-    pub(super) fn find<'a>(&self, list: &'a [Source]) -> Option<&'a Source> {
+    #[cfg(test)]
+    fn find<'a>(&self, list: &'a [Source]) -> Option<&'a Source> {
+        self.find_profiled(list, &[])
+    }
+
+    pub(super) fn find_profiled<'a>(
+        &self,
+        list: &'a [Source],
+        profiles: &[void_core::games::GameProfile],
+    ) -> Option<&'a Source> {
         let target = self.saved.as_ref()?;
         let candidate = if matches!(target, Target::AutoGame) {
-            win::game::detect(list)
+            win::game::detect_with_profiles(list, profiles)
         } else {
             let mut matches = list.iter().filter(|s| target.matches(s));
             let first = matches.next()?;

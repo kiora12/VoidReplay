@@ -22,7 +22,7 @@ use void_core::{
 };
 use void_platform_win::{
     CaptureMsg,
-    capture::{idle_ms, spawn_audio_controlled, spawn_video_controlled},
+    capture::{idle_ms, spawn_audio_session, spawn_video_controlled},
     now,
 };
 use void_storage::{Job, Results, WriteCommand};
@@ -83,10 +83,16 @@ pub struct Status {
     pub seconds: f64,
     pub elapsed: f64,
     pub peaks: [i32; 3],
+    #[serde(default)]
+    pub mic_lost: bool,
     pub drops: i32,
     #[serde(default)]
     pub resize_drops: i32,
     pub memory: usize,
+    #[serde(default)]
+    pub video_frames: u64,
+    #[serde(default)]
+    pub audio_packets: u64,
 }
 
 #[derive(Debug)]
@@ -99,6 +105,7 @@ pub enum Update {
 
 #[derive(Debug)]
 pub struct Session {
+    mic_muted: Arc<AtomicBool>,
     tx: Option<Sender<(CaptureCommand, i64)>>,
     pub rx: Receiver<Update>,
     handle: Option<JoinHandle<()>>,
@@ -118,11 +125,17 @@ impl Session {
         let (update_tx, update_rx) = bounded(UPDATE_CAPACITY);
         let controller = Controller::new(settings, &source, update_tx.clone(), out, budget, now());
         let diagnostic_idle = Arc::clone(&controller.clock.diagnostic_idle);
+        let mic_muted = Arc::new(AtomicBool::new(false));
+        let mute_control = Arc::clone(&mic_muted);
         let handle = thread::spawn(move || {
-            controller.run(source, &cmd_rx, initial);
+            controller.run(source, &cmd_rx, initial, &mute_control);
             let _ = update_tx.try_send(Update::Done);
         });
-        Self { tx: Some(tx), rx: update_rx, handle: Some(handle), diagnostic_idle }
+        Self { tx: Some(tx), rx: update_rx, handle: Some(handle), diagnostic_idle, mic_muted }
+    }
+
+    pub fn set_mic_muted(&self, muted: bool) {
+        self.mic_muted.store(muted, Ordering::Release);
     }
 
     #[must_use]
@@ -362,6 +375,11 @@ impl Controller {
     }
 
     fn push(&mut self, packet: Packet) {
+        if packet.track == TrackId::Video {
+            self.status.video_frames = self.status.video_frames.saturating_add(1);
+        } else if packet.track.is_audio() {
+            self.status.audio_packets = self.status.audio_packets.saturating_add(1);
+        }
         if let Some(slot) = self.last.get_mut(packet.track.as_index()) {
             *slot = packet.pts_us.saturating_add(packet.duration_us);
         }
@@ -751,6 +769,7 @@ impl Controller {
         source: Source,
         cmd_rx: &Receiver<(CaptureCommand, i64)>,
         init: CaptureCommand,
+        mic_muted: &Arc<AtomicBool>,
     ) {
         let stop = Arc::new(AtomicBool::new(false));
         let (tx, rx) = bounded(1024);
@@ -765,13 +784,14 @@ impl Controller {
             Arc::clone(&self.clock.video_idle),
         )];
         if self.cfg.audio != "off" {
-            threads.push(spawn_audio_controlled(
+            threads.push(spawn_audio_session(
                 source,
                 self.cfg.clone(),
                 tx.clone(),
                 Arc::clone(&stop),
                 self.budget.clone(),
                 Arc::clone(&self.clock.audio_idle),
+                Arc::clone(mic_muted),
             ));
         }
         drop(tx);
@@ -818,6 +838,11 @@ impl Controller {
                             if let Some(slot) = self.status.peaks.get_mut(channel) {
                                 *slot = percent;
                             }
+                        }
+                        CaptureEvent::MicrophoneLost => {
+                            self.status.peaks[1] = 0;
+                            self.status.mic_lost = true;
+                            self.note("Микрофон недоступен. Захват продолжается без голоса.");
                         }
                         CaptureEvent::Log(text) => {
                             self.publish(Update::Log(text));
@@ -1052,8 +1077,13 @@ mod tests {
             assert!(send.try_send(Update::Done).is_err());
             ended.send(()).unwrap();
         });
-        let mut session =
-            Session { tx: Some(tx), rx, handle: Some(worker), diagnostic_idle: Arc::default() };
+        let mut session = Session {
+            tx: Some(tx),
+            rx,
+            handle: Some(worker),
+            diagnostic_idle: Arc::default(),
+            mic_muted: Arc::default(),
+        };
         session.stop();
         assert!(joined.try_recv().is_ok());
         assert!(!session.send(CaptureCommand::Record, 0));

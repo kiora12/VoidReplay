@@ -61,6 +61,11 @@ pub(crate) struct WorkerSink {
 }
 
 impl WorkerSink {
+    #[cfg(windows)]
+    pub(crate) fn for_mic_test(tx: Sender<CaptureMsg>, stop: Arc<AtomicBool>) -> Self {
+        Self { tx, stop, standby: Arc::default(), budget: Budget::default() }
+    }
+
     #[cfg(all(windows, test))]
     pub(crate) fn for_test(tx: Sender<CaptureMsg>, stop: Arc<AtomicBool>) -> Self {
         Self { tx, stop, standby: Arc::default(), budget: Budget::default() }
@@ -163,9 +168,21 @@ pub fn spawn_audio_controlled(
     budget: Budget,
     standby: Arc<AtomicBool>,
 ) -> JoinHandle<()> {
+    spawn_audio_session(source, settings, tx, stop, budget, standby, Arc::default())
+}
+
+pub fn spawn_audio_session(
+    source: Source,
+    settings: Settings,
+    tx: Sender<CaptureMsg>,
+    stop: Arc<AtomicBool>,
+    budget: Budget,
+    standby: Arc<AtomicBool>,
+    mic_muted: Arc<AtomicBool>,
+) -> JoinHandle<()> {
     thread::spawn(move || {
         let sink = WorkerSink { tx: tx.clone(), stop, budget, standby };
-        if let Err(err) = audio::run_audio(&sink, &source, &settings)
+        if let Err(err) = audio::run_audio(&sink, &source, &settings, &mic_muted)
             && !sink.is_stopped()
         {
             sink.emit_event(CaptureEvent::Fatal(err.to_string()));

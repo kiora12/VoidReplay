@@ -121,7 +121,9 @@ impl Input {
         pipeline: &Pipeline,
         sink: &WorkerSink,
     ) -> Result<Self, PlatformError> {
-        wgc::Reader::start(item, &pipeline.wgc_device, sink).map(Box::new).map(Self::Windows)
+        wgc::Reader::start(item, &pipeline.wgc_device, pipeline.converter.fps, sink)
+            .map(Box::new)
+            .map(Self::Windows)
     }
 
     pub(super) fn monitor(

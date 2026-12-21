@@ -7,8 +7,15 @@ use void_core::{MicDevice, Settings, Source};
 
 use crate::{capture::WorkerSink, error::PlatformError};
 
+#[cfg(any(windows, test))]
+mod voice;
+
 #[cfg(windows)]
 mod imp {
+    mod preview;
+    use super::voice::Voice;
+    pub use preview::MicCheck;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::{
         collections::HashMap,
         ffi::c_void,
@@ -433,6 +440,8 @@ mod imp {
         adjust_at: i64,
         gain: f32,
         peak: f32,
+        voice: Option<Box<Voice>>,
+        overload_until: i64,
         running: bool,
         index: usize,
     }
@@ -578,6 +587,8 @@ mod imp {
                 adjust_at: 0,
                 gain,
                 peak: 0.0,
+                voice: None,
+                overload_until: 0,
                 running: false,
                 index,
             })
@@ -599,7 +610,24 @@ mod imp {
             self.window = PcmAlignmentWindow::new();
             self.next_tick = -1;
             self.peak = 0.0;
+            self.overload_until = 0;
+            if let Some(voice) = &mut self.voice {
+                voice.reset();
+            }
             Ok(())
+        }
+
+        fn meter(&mut self, now: i64) -> i32 {
+            let peak = std::mem::take(&mut self.peak);
+            if self.index == 1 && peak >= 0.999 {
+                self.overload_until = now.saturating_add(2 * HZ_I64);
+            }
+            if now < self.overload_until {
+                return 100;
+            }
+            #[allow(clippy::cast_possible_truncation)]
+            let percent = (100. * peak.min(1.)).round() as i32;
+            if self.index == 1 { percent.min(99) } else { percent }
         }
 
         fn start(&mut self) -> Result<(), PlatformError> {
@@ -612,6 +640,7 @@ mod imp {
             Ok(())
         }
 
+        #[allow(clippy::too_many_lines)]
         fn drain(&mut self, sink: &WorkerSink) -> Result<(), PlatformError> {
             let silent_flag = u32::try_from(AUDCLNT_BUFFERFLAGS_SILENT.0).unwrap_or(0);
             let ts_err_flag = u32::try_from(AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR.0).unwrap_or(0);
@@ -691,6 +720,9 @@ mod imp {
                 let gap = (flags & gap_flag) != 0;
                 if delta.abs() > HZ_I64 / 25 || (gap && delta.abs() > HZ_I64 / 500) {
                     self.resampler.reset()?;
+                    if let Some(voice) = &mut self.voice {
+                        voice.reset();
+                    }
                     self.next_tick = stamp;
                     self.adjust_at = now_tick.saturating_add(HZ_I64);
                     sink.emit_event(CaptureEvent::Log(
@@ -711,7 +743,11 @@ mod imp {
                     let left = if frame[0].is_finite() { frame[0] } else { 0.0 };
                     let right = if frame[1].is_finite() { frame[1] } else { 0.0 };
                     self.peak = self.peak.max(left.abs()).max(right.abs());
-                    self.window.put(self.next_tick, [left, right]);
+                    if let Some(voice) = &mut self.voice {
+                        voice.push(self.next_tick, [left, right], &mut self.window);
+                    } else {
+                        self.window.put(self.next_tick, [left, right]);
+                    }
                     self.next_tick = self.next_tick.saturating_add(1);
                 }
             }
@@ -765,14 +801,15 @@ mod imp {
             }
         }
         for src_idx in 0..3_usize {
-            let Some(src) = sources.get(src_idx).and_then(Option::as_ref) else {
-                continue;
-            };
+            let src = sources.get(src_idx).and_then(Option::as_ref);
             let Some(enc) = encoders.get_mut(src_idx + 1).and_then(Option::as_mut) else {
                 continue;
             };
             for (idx, dst) in current.iter_mut().take(count).enumerate() {
-                *dst = src.window.get(at.saturating_add(i64::try_from(idx).unwrap_or(0)));
+                // Preserve duration and track count if an input disappears.
+                *dst = src.map_or([0.; 2], |s| {
+                    s.window.get(at.saturating_add(i64::try_from(idx).unwrap_or(0)))
+                });
             }
             if let Some(slice) = current.get(..count) {
                 enc.write_samples(at, slice, &mut |pkt| {
@@ -783,49 +820,114 @@ mod imp {
         Ok(())
     }
 
+    #[test]
+    fn missing_mic_keeps_a_silent_aac_track_aligned_with_the_mix() -> Result<(), PlatformError> {
+        let (tx, rx) = crossbeam_channel::bounded(64);
+        let sink = WorkerSink::for_test(tx, Arc::default());
+        let mut limiter = StereoLookaheadLimiter::new();
+        let mut encoders = [
+            Some(AacEncoder::new(TrackId::Mix, 128)?),
+            None,
+            Some(AacEncoder::new(TrackId::Mic, 128)?),
+            None,
+        ];
+        let inputs = [None, None, None];
+        for index in 0..8 {
+            mix_block(&sink, &inputs, &mut encoders, &mut limiter, index * 1024, 1024)?;
+        }
+        for enc in encoders.iter_mut().flatten() {
+            enc.flush(&mut |pkt| {
+                sink.emit_packet(pkt.track, pkt.pts_us, pkt.duration_us, true, pkt.data);
+            })?;
+        }
+        let mut mic = Vec::new();
+        let mut mix = Vec::new();
+        while let Ok(crate::CaptureMsg::Packet(pkt)) = rx.try_recv() {
+            let track = if pkt.track == TrackId::Mic { &mut mic } else { &mut mix };
+            track.push((pkt.pts_us, pkt.duration_us));
+        }
+        assert!(mic.len() >= 8);
+        assert_eq!(mic, mix);
+        Ok(())
+    }
+
+    fn mic_lost(sink: &WorkerSink, error: &PlatformError) {
+        sink.emit_event(CaptureEvent::Log(format!("Микрофон отключён · {error}")));
+        sink.emit_event(CaptureEvent::MicrophoneLost);
+    }
+
+    fn service_input(
+        src: &mut AudioSource,
+        sink: &WorkerSink,
+        suspended: bool,
+        stopping: bool,
+    ) -> Result<(), PlatformError> {
+        if suspended {
+            if src.running {
+                src.suspend()?;
+            }
+            return Ok(());
+        }
+        if !src.running {
+            if stopping {
+                return Ok(());
+            }
+            src.start()?;
+        }
+        src.drain(sink)?;
+        if stopping && let Some(voice) = &mut src.voice {
+            voice.finish(&mut src.window);
+        }
+        Ok(())
+    }
+
     fn run_audio_loop(
         sink: &WorkerSink,
         sources: &mut [Option<AudioSource>; 3],
-        events: &[HANDLE],
         encoders: &mut [Option<AacEncoder>; 4],
+        mic_muted: &AtomicBool,
     ) -> Result<(), PlatformError> {
         let mut cursor = clock_samples();
         let mut meter_at = cursor;
         let mut limiter = StereoLookaheadLimiter::new();
-        for src in sources.iter_mut().flatten() {
-            src.start()?;
-        }
+        let mut events = Vec::with_capacity(3);
 
         let block_i64 = i64::try_from(AUDIO_BLOCK_FRAMES).unwrap_or(1024);
         loop {
-            if sink.in_standby() {
-                for src in sources.iter_mut().flatten() {
-                    src.suspend()?;
+            let standby = sink.in_standby();
+            let stopping = sink.is_stopped();
+            events.clear();
+            for slot in &mut *sources {
+                let Some(src) = slot else { continue };
+                let mic = src.index == 1;
+                let suspend = standby || (mic && mic_muted.load(Ordering::Acquire));
+                if let Err(e) = service_input(src, sink, suspend, stopping) {
+                    if !mic {
+                        return Err(e);
+                    }
+                    mic_lost(sink, &e);
+                    *slot = None;
+                } else if src.running {
+                    events.push(src.ready.0);
                 }
+            }
+            if standby {
                 while sink.in_standby() && !sink.is_stopped() {
                     std::thread::sleep(std::time::Duration::from_millis(80));
                 }
                 if sink.is_stopped() {
                     return Ok(());
                 }
-                for src in sources.iter_mut().flatten() {
-                    src.start()?;
-                }
                 cursor = clock_samples();
                 meter_at = cursor;
                 limiter = StereoLookaheadLimiter::new();
-            }
-            let stopping = sink.is_stopped();
-            for src in sources.iter_mut().flatten() {
-                src.drain(sink)?;
+                continue;
             }
             let now_tick = clock_samples();
             if now_tick >= meter_at {
                 for src in sources.iter_mut().flatten() {
-                    #[allow(clippy::cast_possible_truncation)]
-                    let pct = (100.0 * src.peak.min(1.0)).round() as i32;
+                    let pct = src.meter(now_tick);
                     sink.emit_event(CaptureEvent::AudioPeak { channel: src.index, percent: pct });
-                    src.peak = 0.0;
                 }
                 meter_at = now_tick.saturating_add(HZ_I64 / 10);
             }
@@ -855,7 +957,7 @@ mod imp {
                 return Ok(());
             }
             // SAFETY: waits on live event handles owned by `sources` for up to 15ms.
-            if unsafe { WaitForMultipleObjects(events, false, 15) } == WAIT_FAILED {
+            if unsafe { WaitForMultipleObjects(&events, false, 15) } == WAIT_FAILED {
                 return Err(PlatformError::msg("Сбой ожидания пакетов WASAPI"));
             }
         }
@@ -865,6 +967,7 @@ mod imp {
         sink: &WorkerSink,
         source: &Source,
         settings: &Settings,
+        mic_muted: &AtomicBool,
     ) -> Result<(), PlatformError> {
         let _com = ComApartment::init()?;
         let pid = if settings.audio == "system" { 0 } else { source.pid };
@@ -874,23 +977,23 @@ mod imp {
         }
 
         let mut sources: [Option<AudioSource>; 3] = [None, None, None];
-        let mut events = Vec::with_capacity(3);
         let main_label = if pid != 0 { "Звук игры" } else { "Звук Windows" };
         let main_src = AudioSource::init(sink, 0, pid, "", settings.volumes[0])
             .map_err(|e| PlatformError::msg(format!("{main_label}. {e}")))?;
-        events.push(main_src.ready.0);
         sources[0] = Some(main_src);
 
-        if !settings.mic.is_empty() {
-            let mic_src = AudioSource::init(sink, 1, 0, &settings.mic, settings.volumes[1])
-                .map_err(|e| PlatformError::msg(format!("Микрофон. {e}")))?;
-            events.push(mic_src.ready.0);
-            sources[1] = Some(mic_src);
+        if settings.mic_enabled() {
+            match AudioSource::init(sink, 1, 0, &settings.mic, settings.volumes[1]) {
+                Ok(mut mic) => {
+                    mic.voice = Voice::new(settings.mic_processing());
+                    sources[1] = Some(mic);
+                }
+                Err(e) => mic_lost(sink, &e),
+            }
         }
         if settings.chat != 0 {
             let chat_src = AudioSource::init(sink, 2, settings.chat, "", settings.volumes[2])
                 .map_err(|e| PlatformError::msg(format!("Голосовой чат. {e}")))?;
-            events.push(chat_src.ready.0);
             sources[2] = Some(chat_src);
         }
 
@@ -912,7 +1015,7 @@ mod imp {
         init_track(&mut encoders[0], TrackId::Mix, settings.bitrates[0])?;
         if settings.separate {
             init_track(&mut encoders[1], TrackId::Game, settings.bitrates[0])?;
-            if sources[1].is_some() {
+            if settings.mic_enabled() {
                 init_track(&mut encoders[2], TrackId::Mic, settings.bitrates[1])?;
             }
             if sources[2].is_some() {
@@ -922,7 +1025,7 @@ mod imp {
         if sink.is_stopped() {
             return Ok(());
         }
-        run_audio_loop(sink, &mut sources, &events, &mut encoders)
+        run_audio_loop(sink, &mut sources, &mut encoders, mic_muted)
     }
 
     #[must_use]
@@ -988,10 +1091,35 @@ mod imp {
 
     use crate::{capture::WorkerSink, error::PlatformError};
 
+    #[derive(Debug)]
+    pub struct MicCheck;
+
+    impl MicCheck {
+        pub const fn start(_cfg: &Settings) -> Result<Self, PlatformError> {
+            Err(PlatformError::UnsupportedPlatform)
+        }
+
+        #[must_use]
+        pub const fn matches(&self, _cfg: &Settings) -> bool {
+            false
+        }
+
+        #[must_use]
+        pub const fn cancel(&self) -> bool {
+            true
+        }
+
+        #[must_use]
+        pub const fn status(&self) -> void_core::microphone::MicTestStatus {
+            void_core::microphone::MicTestStatus::Failed(String::new())
+        }
+    }
+
     pub(super) const fn run_audio(
         _sink: &WorkerSink,
         _source: &Source,
         _settings: &Settings,
+        _mic_muted: &std::sync::atomic::AtomicBool,
     ) -> Result<(), PlatformError> {
         Err(PlatformError::UnsupportedPlatform)
     }
@@ -1002,13 +1130,16 @@ mod imp {
     }
 }
 
+pub use imp::MicCheck;
+
 #[allow(clippy::missing_const_for_fn)]
 pub(crate) fn run_audio(
     sink: &WorkerSink,
     source: &Source,
     settings: &Settings,
+    mic_muted: &std::sync::atomic::AtomicBool,
 ) -> Result<(), PlatformError> {
-    imp::run_audio(sink, source, settings)
+    imp::run_audio(sink, source, settings, mic_muted)
 }
 
 #[must_use]

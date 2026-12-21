@@ -3,6 +3,19 @@ use egui::{Color32, Painter, Pos2, Shape, Stroke, vec2};
 #[expect(clippy::too_many_lines, reason = "static vector stroke data for the icon set")]
 pub(crate) fn icon(p: &Painter, c: Pos2, name: &str, size: f32, color: Color32) {
     let lines: &[&[(i16, i16)]] = match name {
+        "favorite" => &[&[
+            (240, 40),
+            (302, 169),
+            (443, 188),
+            (341, 287),
+            (366, 427),
+            (240, 360),
+            (114, 427),
+            (139, 287),
+            (37, 188),
+            (178, 169),
+            (240, 40),
+        ]],
         "bell" => &[
             &[
                 (100, 200),
@@ -650,6 +663,12 @@ pub(crate) fn icon(p: &Painter, c: Pos2, name: &str, size: f32, color: Color32) 
         ],
         "down" => &[&[(120, 180), (240, 300), (360, 180)]],
         "right" => &[&[(180, 120), (300, 240), (180, 360)]],
+        "step-back" => {
+            &[&[(100, 100), (100, 380)], &[(372, 96), (168, 240), (372, 384), (372, 96)]]
+        }
+        "step-next" => {
+            &[&[(380, 100), (380, 380)], &[(108, 96), (312, 240), (108, 384), (108, 96)]]
+        }
         "up" => &[&[(120, 300), (240, 180), (360, 300)]],
         "refresh" => &[
             &[

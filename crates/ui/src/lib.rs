@@ -53,6 +53,7 @@ pub enum PlayerCommand {
     Open { path: PathBuf, at_secs: f64 },
     Pause(bool),
     Seek(f64),
+    Step(i32),
     Volume(f64),
     Mute(bool),
     Track(u32),
@@ -88,11 +89,14 @@ pub struct UiState {
     pub live: Option<Settings>,
     pub sources: Vec<Source>,
     pub mics: Vec<MicDevice>,
+    pub mic_test: Option<void_core::microphone::MicTestStatus>,
     /// Candidate encoders. Successful initialization is reported separately in status.
     pub encoders: Vec<Encoder>,
     pub clips: Arc<Vec<ClipInfo>>,
     pub thumbnails: Arc<HashMap<PathBuf, egui::TextureId>>,
+    pub hover_preview: Option<(PathBuf, u8, Option<egui::TextureId>)>,
     pub total_clips: usize,
+    pub storage: void_core::library::LibraryView,
     pub partials_count: usize,
     pub status: Status,
     pub message: String,
@@ -109,21 +113,27 @@ pub struct UiState {
 #[non_exhaustive]
 #[derive(Debug, Clone)]
 pub enum UiCommand {
+    SaveReport(String),
     Refresh,
+    Library(void_core::library::LibraryAction),
     UpdateSettings(Box<Settings>),
     SetEditingHotkeys(bool),
     PickFolder,
     Thumbnail(PathBuf),
+    Scrub(PathBuf, u8),
     AllowBorderless,
     SetAutostart(bool),
     Capture(CaptureCommand),
     OpenFolder,
     PlayExternal(PathBuf),
     ShowInFolder(PathBuf),
+    CopyFile(PathBuf),
     TrimClip { path: PathBuf, start: f64, end: f64 },
+    ShareClip { path: PathBuf, start: f64, end: f64, limit_mb: u32, audio: Option<u32> },
     Player(PlayerCommand),
     RecoverPartials,
     SetOverlay(bool),
+    TestMicrophone(bool),
     TestNotice,
     HideToTray,
     Quit,
@@ -136,6 +146,7 @@ pub struct VoidUi {
     pub(crate) hotkey_dialog: Option<HotkeyEditor>,
     pub(crate) player_dialog: Option<ClipPlayer>,
     gallery_index: views::gallery::GalleryIndex,
+    storage_panel: views::gallery::StoragePanel,
     reduced_effects: bool,
     pub(crate) confirm_exit: bool,
     pub(crate) overlay_layout: OverlayLayout,
@@ -165,6 +176,11 @@ impl Default for VoidUi {
 
 impl VoidUi {
     #[must_use]
+    pub fn mic_panel_open(&self, overlay: bool) -> bool {
+        self.tab == Tab::Audio && (!overlay || self.overlay_page)
+    }
+
+    #[must_use]
     pub fn new() -> Self {
         Self {
             tab: Tab::Home,
@@ -173,6 +189,7 @@ impl VoidUi {
             hotkey_dialog: None,
             player_dialog: None,
             gallery_index: views::gallery::GalleryIndex::default(),
+            storage_panel: views::gallery::StoragePanel::default(),
             reduced_effects: false,
             confirm_exit: false,
             overlay_layout: OverlayLayout::default(),
@@ -202,6 +219,7 @@ impl VoidUi {
         self.hotkey_dialog = None;
         self.player_dialog = None;
         self.gallery_index = views::gallery::GalleryIndex::default();
+        self.storage_panel = views::gallery::StoragePanel::default();
         self.confirm_exit = false;
     }
     #[must_use]
@@ -226,6 +244,9 @@ impl VoidUi {
         }
 
         self.reduced_effects = state.settings.potato;
+        if self.tab != Tab::Gallery || (state.overlay && !self.overlay_page) {
+            self.storage_panel.close(&mut commands);
+        }
         if self.player_fullscreen() {
             views::gallery::fullscreen(self, root_ui, state, &mut commands);
             return commands;
@@ -376,7 +397,15 @@ fn render_sidebar(
                     true,
                     fg,
                 );
-                if tab == Tab::Gallery && state.total_clips > 0 {
+                if tab == Tab::Gallery && state.free_bytes.is_some_and(|b| b < 2_147_483_648) {
+                    ui.painter().circle_filled(
+                        button.right_center() - vec2(17., 0.),
+                        4.,
+                        theme::RED,
+                    );
+                    resp.clone()
+                        .on_hover_text("Мало места на диске. Откройте «Хранилище» в галерее.");
+                } else if tab == Tab::Gallery && state.total_clips > 0 {
                     label(
                         ui,
                         button.right_center() - vec2(13., 0.),
@@ -522,7 +551,13 @@ fn render_page(
     cmds: &mut Vec<UiCommand>,
 ) {
     let selected = &state.settings;
-    let adjusted = (selected.potato && state.live.is_some()).then(|| selected.effective_capture());
+    let adjusted = state.live.as_ref().map(|live| {
+        let mut next = selected.effective_capture();
+        if let Some(target) = state.sources.iter().find(|src| src.id == live.source) {
+            next.apply_game_video(target);
+        }
+        next
+    });
     let s = adjusted.as_ref().unwrap_or(selected);
     if state.live.as_ref().is_some_and(|prev| {
         (prev.source != s.source
@@ -534,7 +569,7 @@ fn render_page(
             || prev.encoder != s.encoder
             || prev.format != s.format
             || prev.before != s.before
-            || prev.mic != s.mic
+            || s.mic_restart_needed(prev)
             || prev.audio != s.audio
             || prev.chat != s.chat
             || prev.bitrates != s.bitrates
@@ -547,9 +582,10 @@ fn render_page(
             "Изменения захвата вступят в силу после остановки записи и повтора.",
         );
     }
-    egui::ScrollArea::vertical().id_salt(app.tab.title()).auto_shrink([false, false]).show(
-        ui,
-        |ui| {
+    egui::ScrollArea::vertical()
+        .id_salt((app.tab.title(), app.storage_panel.open()))
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = if small { 9. } else { 13. };
             match app.tab {
                 Tab::Home => views::home::render(app, ui, state, c.accent, cmds),
@@ -563,8 +599,7 @@ fn render_page(
                 ui.colored_label(c.accent, &state.message);
             }
             ui.add_space(16.);
-        },
-    );
+        });
 }
 fn render_dialogs(
     ui_state: &mut VoidUi,
@@ -712,6 +747,7 @@ mod tests {
             ],
             encoders: Encoder::ALL.to_vec(),
             mics: vec![MicDevice { id: "mic-1".into(), name: "Maono".into() }],
+            mic_test: None,
             clips: vec![ClipInfo {
                 id: "VOID_1".into(),
                 name: "VOID_1.mp4".into(),
@@ -724,8 +760,10 @@ mod tests {
             }]
             .into(),
             thumbnails: Arc::default(),
+            hover_preview: None,
             partials_count: 1,
             total_clips: 1,
+            storage: void_core::library::LibraryView::default(),
             status: Status {
                 active: true,
                 replay: true,

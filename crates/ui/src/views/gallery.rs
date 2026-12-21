@@ -9,6 +9,9 @@ use egui::{
     Align2, Color32, Context, Frame, Id, Modal, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2,
 };
 use void_core::ClipInfo;
+use void_core::library::{LibraryAction, Preferences};
+mod storage;
+pub(crate) use storage::StoragePanel;
 
 use crate::{
     Playback, PlayerCommand, Tab, UiCommand, UiState, VoidUi,
@@ -29,12 +32,19 @@ pub(crate) struct ClipPlayer {
     trim_open: bool,
     trim_start: f64,
     trim_end: f64,
+    share: Option<ShareOptions>,
     dragging: bool,
     pending_seek: Option<Instant>,
     restart_sent: bool,
     fullscreen: bool,
     click_deadline: Option<f64>,
     last_input: Option<f64>,
+}
+
+#[derive(Debug, Clone)]
+struct ShareOptions {
+    limit_mb: u32,
+    audio: Option<u32>,
 }
 
 impl ClipPlayer {
@@ -46,6 +56,7 @@ impl ClipPlayer {
             trim_open: false,
             trim_start: 0.,
             trim_end,
+            share: None,
             dragging: false,
             pending_seek: None,
             restart_sent: false,
@@ -305,9 +316,7 @@ fn controls(
         commands.push(UiCommand::PickFolder);
     }
     ui.add_space(6.);
-    let (path, response) = ui.allocate_exact_size(vec2(ui.available_width(), 20.), Sense::hover());
-    clipped(ui, path, &state.settings.dir, 12.5, false, c.sub);
-    response.on_hover_text(&state.settings.dir);
+    ui_state.storage_panel.controls(ui, state, c, commands);
     if state.status.active {
         ui.label(egui::RichText::new(note).size(12.5).color(c.sub));
     }
@@ -372,6 +381,82 @@ fn empty(
     }
 }
 
+#[derive(Debug)]
+struct Hover {
+    path: std::path::PathBuf,
+    since: f64,
+    next: f64,
+    area: Rect,
+}
+
+fn scrub(
+    ui: &Ui,
+    state: &UiState,
+    clip: &ClipInfo,
+    hover: &mut Option<Hover>,
+    thumb: Rect,
+    response: &egui::Response,
+    out: &mut Vec<UiCommand>,
+) -> Option<(egui::TextureId, u8)> {
+    if state.settings.potato
+        || clip.duration <= 0.
+        || !clip.duration.is_finite()
+        || !response.hovered()
+        || response.clicked()
+    {
+        return None;
+    }
+    let pointer = response.hover_pos().filter(|pos| thumb.contains(*pos))?;
+    let now = ui.input(|i| i.time);
+    if hover.as_ref().is_none_or(|h| h.path != clip.path || h.area != thumb) {
+        *hover = Some(Hover { path: clip.path.clone(), since: now, next: now, area: thumb });
+    }
+    let h = hover.as_mut()?;
+    if now - h.since < 0.25 {
+        ui.ctx().request_repaint_after(Duration::from_millis(255));
+        return None;
+    }
+    let fraction = (pointer.x - thumb.left()) / thumb.width();
+    let slot = (0_u8..16).find(|s| fraction < f32::from(*s + 1) / 16.).unwrap_or(15);
+    let cached = state.hover_preview.as_ref().filter(|(p, _, _)| p == &clip.path);
+    if cached.is_none_or(|(_, s, _)| *s != slot) {
+        if now >= h.next {
+            out.push(UiCommand::Scrub(clip.path.clone(), slot));
+            h.next = now + 0.25;
+        }
+        ui.ctx().request_repaint_after(Duration::from_millis(260));
+    }
+    cached.and_then(|(_, s, texture)| texture.map(|id| (id, *s)))
+}
+
+fn clip_menu(
+    response: &egui::Response,
+    ui_state: &mut VoidUi,
+    state: &UiState,
+    clip: &ClipInfo,
+    commands: &mut Vec<UiCommand>,
+) -> (bool, &'static str) {
+    let favorite = state.storage.preferences.favorite(&clip.path);
+    let title =
+        if favorite { "Убрать из избранного" } else { "В избранное" };
+    response.context_menu(|ui| {
+        if ui.button("Смотреть").clicked() {
+            open_clip(ui_state, clip, commands);
+            ui.close();
+        }
+        if ui.add_enabled(!state.storage.working, egui::Button::new(title)).clicked() {
+            commands
+                .push(UiCommand::Library(LibraryAction::SetFavorite(clip.path.clone(), !favorite)));
+            ui.close();
+        }
+        if ui.button("Показать в папке").clicked() {
+            commands.push(UiCommand::ShowInFolder(clip.path.clone()));
+            ui.close();
+        }
+    });
+    (favorite, title)
+}
+
 fn clip_row(
     ui: &mut Ui,
     ui_state: &mut VoidUi,
@@ -392,7 +477,9 @@ fn clip_row(
     if !ui.is_rect_visible(r) {
         return;
     }
-    let response = hit(ui, r, ("clip", &clip.path), true).on_hover_text(&clip.name);
+    let response =
+        hit(ui, Rect::from_min_max(r.min, r.max - vec2(44., 0.)), ("clip", &clip.path), true);
+    let (favorite, favorite_label) = clip_menu(&response, ui_state, state, clip, commands);
     shell(ui, r, c);
     if response.hovered() || response.has_focus() {
         ui.painter().rect(
@@ -404,7 +491,27 @@ fn clip_row(
         );
     }
     let thumb = Rect::from_center_size(r.left_center() + vec2(64., 0.), vec2(96., 54.));
-    thumbnail(ui, thumb, texture, c, response.hovered() || response.has_focus());
+    let preview = if texture.is_some() && ui_state.player_dialog.is_none() {
+        scrub(ui, state, clip, &mut ui_state.gallery_index.hover, thumb, &response, commands)
+    } else {
+        None
+    };
+    if let Some((id, slot)) = preview {
+        thumbnail(ui, thumb, Some(id), c, false);
+        let fraction = (f32::from(slot) + 0.5) / 16.;
+        let marker = thumb.shrink(5.);
+        ui.painter().line_segment(
+            [marker.left_bottom(), marker.left_bottom() + vec2(marker.width() * fraction, 0.)],
+            Stroke::new(2., c.accent),
+        );
+        response.clone().on_hover_ui(|ui| {
+            ui.image((id, vec2(224., 126.)));
+            ui.label(format_duration_mmss(f64::from(fraction) * clip.duration));
+        });
+    } else {
+        thumbnail(ui, thumb, texture, c, response.hovered() || response.has_focus());
+        response.clone().on_hover_text(&clip.name);
+    }
     let title = clip_title(clip);
     let mut details = format_bytes(clip.size);
     if !time.is_empty() {
@@ -433,7 +540,16 @@ fn clip_row(
     );
     let duration = duration_or_format(clip);
     label(ui, r.right_center() - vec2(48., 0.), Align2::RIGHT_CENTER, &duration, 14., true, c.sub);
-    icon(ui.painter(), r.right_center() - vec2(25., 0.), "right", 17., c.sub);
+    let star = Rect::from_center_size(r.right_center() - vec2(23., 0.), vec2(34., 34.));
+    if Action::new("", "favorite")
+        .kind(if favorite { Kind::Tinted } else { Kind::Ghost })
+        .draw(ui, star, c, ("favorite", &clip.path))
+        .on_hover_text(favorite_label)
+        .clicked()
+        && !state.storage.working
+    {
+        commands.push(UiCommand::Library(LibraryAction::SetFavorite(clip.path.clone(), !favorite)));
+    }
     if response.clicked() {
         open_clip(ui_state, clip, commands);
     }
@@ -442,6 +558,8 @@ fn clip_row(
 #[derive(Debug, Default)]
 pub(crate) struct GalleryIndex {
     source: Weak<Vec<ClipInfo>>,
+    hover: Option<Hover>,
+    favorites: Option<Weak<Preferences>>,
     query: String,
     rows: Vec<GalleryRow>,
     height: f32,
@@ -456,10 +574,21 @@ struct GalleryRow {
 }
 
 impl GalleryIndex {
-    fn refresh(&mut self, clips: &Arc<Vec<ClipInfo>>, search: &str) {
-        if self.query == search && self.source.ptr_eq(&Arc::downgrade(clips)) {
+    fn refresh(
+        &mut self,
+        clips: &Arc<Vec<ClipInfo>>,
+        search: &str,
+        favorites: Option<&Arc<Preferences>>,
+    ) {
+        let same_filter = match (&self.favorites, favorites) {
+            (Some(old), Some(active)) => old.ptr_eq(&Arc::downgrade(active)),
+            (None, None) => true,
+            _ => false,
+        };
+        if self.query == search && self.source.ptr_eq(&Arc::downgrade(clips)) && same_filter {
             return;
         }
+        self.favorites = favorites.map(Arc::downgrade);
         self.source = Arc::downgrade(clips);
         search.clone_into(&mut self.query);
         self.rows.clear();
@@ -467,6 +596,9 @@ impl GalleryIndex {
         let query = search.trim().to_lowercase();
         let mut previous_day = None;
         for (index, clip) in clips.iter().enumerate() {
+            if favorites.is_some_and(|prefs| !prefs.favorite(&clip.path)) {
+                continue;
+            }
             if !query.is_empty() {
                 let (day, time) = readable_date(&clip.date);
                 if ![clip.name.as_str(), &clip.game, &clip.date, &day, &time, &clip_title(clip)]
@@ -488,10 +620,20 @@ impl GalleryIndex {
 
 pub fn render(ui_state: &mut VoidUi, ui: &mut Ui, state: &UiState, commands: &mut Vec<UiCommand>) {
     let c = colors(&state.settings.theme, &state.settings.accent);
+    if ui_state.gallery_index.hover.as_ref().is_some_and(|h| {
+        !ui.rect_contains_pointer(h.area) || state.settings.potato || ui_state.storage_panel.open()
+    }) {
+        ui_state.gallery_index.hover = None;
+    }
+    if ui_state.storage_panel.open() {
+        ui_state.storage_panel.render(ui, state, c, commands);
+        return;
+    }
     ui.spacing_mut().item_spacing.y = 0.;
     controls(ui, ui_state, state, c, commands);
     // The parent owns scrolling. Jump straight to visible rows, plus two for preloading.
-    ui_state.gallery_index.refresh(&state.clips, &ui_state.search);
+    let favorites = ui_state.storage_panel.favorites.then_some(&state.storage.preferences);
+    ui_state.gallery_index.refresh(&state.clips, &ui_state.search, favorites);
     let viewport = ui.clip_rect().expand(180.).translate(-ui.next_widget_position().to_vec2());
     let rows = &ui_state.gallery_index.rows;
     let first = rows.partition_point(|row| row.bottom < viewport.top());
@@ -523,7 +665,12 @@ pub fn render(ui_state: &mut VoidUi, ui: &mut Ui, state: &UiState, commands: &mu
     }
     if ui_state.gallery_index.rows.is_empty() {
         let filtering = !ui_state.search.trim().is_empty();
-        empty(ui, ui_state, c, filtering, state.overlay, commands);
+        if favorites.is_some() && !filtering {
+            ui.add_space(28.);
+            ui.weak("В избранном пока пусто. Нажмите на звезду рядом с записью.");
+        } else {
+            empty(ui, ui_state, c, filtering, state.overlay, commands);
+        }
     }
     ui.add_space(12.);
 }
@@ -777,6 +924,42 @@ fn audio_controls(ui: &mut Ui, area: Rect, p: &Playback, c: Colors, commands: &m
     response.on_hover_text(format!("Громкость {:.0}%", 100. * volume));
 }
 
+fn step_shortcuts(ctx: &Context, p: &Playback, commands: &mut Vec<UiCommand>) {
+    if !p.paused
+        || p.ended
+        || p.duration <= 0.
+        || ctx.text_edit_focused()
+        || egui::Popup::is_any_open(ctx)
+    {
+        return;
+    }
+    let mut delta = 0_i32;
+    ctx.input_mut(|input| {
+        input.events.retain(|evt| {
+            let egui::Event::Key {
+                key,
+                physical_key,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+                ..
+            } = evt
+            else {
+                return true;
+            };
+            // Prefer physical comma/period (Б/Ю on a Russian keyboard).
+            match physical_key.unwrap_or(*key) {
+                egui::Key::Comma => delta = delta.saturating_sub(1),
+                egui::Key::Period => delta = delta.saturating_add(1),
+                _ => return true,
+            }
+            false
+        });
+    });
+    if delta != 0 {
+        commands.push(UiCommand::Player(PlayerCommand::Step(delta.clamp(-64, 64))));
+    }
+}
+
 fn transport(
     ui: &mut Ui,
     player: &mut ClipPlayer,
@@ -795,6 +978,9 @@ fn transport(
         Stroke::new(1., Color32::from_white_alpha(28)),
     );
     let mut play = false;
+    if !player.dragging {
+        step_shortcuts(ui.ctx(), p, commands);
+    }
     ui.scope_builder(egui::UiBuilder::new().max_rect(panel.shrink2(vec2(12., 5.))), |ui| {
         timeline(ui, player, c, commands);
         let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 43.), Sense::hover());
@@ -809,14 +995,45 @@ fn transport(
             .draw(ui, toggle, c, "player-toggle")
             .on_hover_text(format!("{hint} · Пробел"))
             .clicked();
-        let start = toggle.right_center() + vec2(12., 0.);
-        let time = format!(
-            "{} / {}",
-            format_duration_mmss(player.position),
-            format_duration_mmss(player.clip.duration)
-        );
-        let time_rect = label(ui, start, Align2::LEFT_CENTER, &time, 13., true, c.fg);
-        let audio = Rect::from_min_max(pos2(time_rect.right() + 8., row.top()), row.max);
+        let paused = p.paused && !p.ended;
+        let compact = paused && p.tracks > 1 && row.width() < 455.;
+        let mut start = toggle.right_center() + vec2(if compact { 5. } else { 12. }, 0.);
+        let end = row.right() - if p.tracks > 1 { 229. } else { 142. };
+        if paused && end - start.x >= 90. {
+            let size = if compact { 28. } else { 32. };
+            for (delta, icon, hint) in [
+                (-1, "step-back", "Предыдущий кадр · , (Б)"),
+                (1, "step-next", "Следующий кадр · . (Ю)"),
+            ] {
+                let area = Rect::from_center_size(start + vec2(size * 0.5, 0.), vec2(size, 34.));
+                if Action::new("", icon)
+                    .kind(Kind::Tinted)
+                    .draw(ui, area, c, icon)
+                    .on_hover_text(hint)
+                    .clicked()
+                {
+                    player.click_deadline = None;
+                    commands.push(UiCommand::Player(PlayerCommand::Step(delta)));
+                }
+                start.x += size + if compact { 3. } else { 5. };
+            }
+        }
+        let time = if paused {
+            let ms =
+                Duration::try_from_secs_f64(player.position).unwrap_or_default().subsec_millis();
+            format!("{}.{ms:03}", format_duration_mmss(player.position))
+        } else {
+            format!(
+                "{} / {}",
+                format_duration_mmss(player.position),
+                format_duration_mmss(player.clip.duration)
+            )
+        };
+        if end - start.x >= 42. {
+            let time_rect = Rect::from_min_max(pos2(start.x, row.top()), pos2(end, row.bottom()));
+            clipped(ui, time_rect, &time, if compact { 11.5 } else { 13. }, true, c.fg);
+        }
+        let audio = Rect::from_min_max(pos2((start.x + 113.).min(end), row.top()), row.max);
         audio_controls(ui, audio, p, c, commands);
     });
     ui.advance_cursor_after_rect(panel);
@@ -845,12 +1062,72 @@ fn trim_row(ui: &mut Ui, title: &str, point: &mut f64, limit: f64, position: f64
     }
 }
 
-fn trim(ui: &mut Ui, player: &mut ClipPlayer, c: Colors, commands: &mut Vec<UiCommand>) -> bool {
+fn share_options(ui: &mut Ui, player: &mut ClipPlayer, p: &Playback, c: Colors) {
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().button_padding = vec2(12., 6.);
+        if ui.selectable_label(player.share.is_none(), "Быстрая копия").clicked() {
+            player.share = None;
+        }
+        if ui.selectable_label(player.share.is_some(), "Для Discord").clicked()
+            && player.share.is_none()
+        {
+            player.share = Some(ShareOptions {
+                limit_mb: 10,
+                audio: (!p.muted && p.volume > 0. && p.track < p.tracks).then_some(p.track),
+            });
+        }
+    });
+    ui.add_space(8.);
+    let Some(share) = player.share.as_mut() else { return };
+    let caption = |idx: Option<u32>| {
+        idx.map_or_else(|| "Без звука".to_owned(), |i| format!("Дорожка {}", i.saturating_add(1)))
+    };
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().interact_size.y = 30.;
+        ui.label("Лимит");
+        ui.add(egui::DragValue::new(&mut share.limit_mb).range(1..=500).suffix(" МБ"));
+        ui.add_space(6.);
+        ui.label("Звук");
+        egui::ComboBox::from_id_salt("share-track")
+            .width(134.)
+            .selected_text(caption(share.audio))
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut share.audio, None, "Без звука");
+                for idx in 0..p.tracks {
+                    ui.selectable_value(&mut share.audio, Some(idx), caption(Some(idx)));
+                }
+            });
+    });
+    ui.add_space(8.);
+    ui.label(
+        egui::RichText::new("VOID сохранит MP4 рядом с оригиналом. Отправить его можно вручную.")
+            .size(13.)
+            .color(c.sub),
+    );
+}
+
+fn trim(
+    ui: &mut Ui,
+    player: &mut ClipPlayer,
+    p: &Playback,
+    c: Colors,
+    commands: &mut Vec<UiCommand>,
+) -> bool {
     if player.clip.duration <= 0. {
         return false;
     }
     ui.add_space(5.);
-    let (r, _) = ui.allocate_exact_size(vec2(194., 34.), Sense::hover());
+    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 34.), Sense::hover());
+    let r = Rect::from_min_size(row.min, vec2(194., 34.));
+    let copy = Rect::from_center_size(row.right_center() - vec2(82., 0.), vec2(164., 32.));
+    if Action::new("Копировать файл", "")
+        .kind(Kind::Tinted)
+        .draw(ui, copy, c, "clip-copy-file")
+        .on_hover_text("Скопировать исходное видео со всеми дорожками для вставки через Ctrl+V")
+        .clicked()
+    {
+        commands.push(UiCommand::CopyFile(player.clip.path.clone()));
+    }
     let expand = hit(ui, r, "show-trim", true);
     icon(
         ui.painter(),
@@ -879,18 +1156,40 @@ fn trim(ui: &mut Ui, player: &mut ClipPlayer, c: Colors, commands: &mut Vec<UiCo
     ui.add_space(6.);
     trim_row(ui, "Конец", &mut player.trim_end, duration, player.position, c);
     ui.add_space(8.);
+    share_options(ui, player, p, c);
     let valid = player.valid_range();
-    let hint = if valid {
-        "Без перекодирования. Начало может сместиться к предыдущему ключевому кадру."
-    } else {
-        "Конец фрагмента должен быть позже начала."
-    };
-    ui.label(egui::RichText::new(hint).size(13.).color(if valid { c.sub } else { RED }));
+    if !valid {
+        ui.label(
+            egui::RichText::new("Конец фрагмента должен быть позже начала.").size(13.).color(RED),
+        );
+    } else if player.share.is_none() {
+        ui.label(
+            egui::RichText::new(
+                "Без перекодирования. Начало может сместиться к предыдущему ключевому кадру.",
+            )
+            .size(13.)
+            .color(c.sub),
+        );
+    }
     ui.add_space(10.);
     let (r, _) = ui.allocate_exact_size(vec2(164., 38.), Sense::hover());
     let kind = if valid { Kind::Primary } else { Kind::Disabled };
-    if Action::new("Сохранить копию", "").kind(kind).draw(ui, r, c, "trim-copy").clicked() && valid
-    {
+    let title = if player.share.is_some() {
+        "Сохранить MP4"
+    } else {
+        "Сохранить копию"
+    };
+    if Action::new(title, "").kind(kind).draw(ui, r, c, "trim-copy").clicked() && valid {
+        if let Some(share) = &player.share {
+            commands.push(UiCommand::ShareClip {
+                path: player.clip.path.clone(),
+                start: player.trim_start,
+                end: player.trim_end,
+                limit_mb: share.limit_mb,
+                audio: share.audio,
+            });
+            return true;
+        }
         commands.push(UiCommand::TrimClip {
             path: player.clip.path.clone(),
             start: player.trim_start,
@@ -1057,7 +1356,12 @@ fn restart_on_end(
     {
         player.restart_sent = true;
         if commands.iter().skip(first_command).all(|cmd| {
-            !matches!(cmd, UiCommand::Player(PlayerCommand::Pause(_) | PlayerCommand::Seek(_)))
+            !matches!(
+                cmd,
+                UiCommand::Player(
+                    PlayerCommand::Pause(_) | PlayerCommand::Seek(_) | PlayerCommand::Step(_)
+                )
+            )
         }) {
             commands.push(UiCommand::Player(PlayerCommand::Pause(false)));
         }
@@ -1255,7 +1559,7 @@ pub fn render_player(
                             player_notice(ui, text);
                         }
                         let was_open = player.trim_open;
-                        close |= trim(ui, &mut player, c, commands);
+                        close |= trim(ui, &mut player, p, c, commands);
                         if player.trim_open && !was_open && !p.paused && !p.ended {
                             commands.push(UiCommand::Player(PlayerCommand::Pause(true)));
                         }
@@ -1302,6 +1606,33 @@ mod tests {
             date: "2026-04-04T10:10:23+03:00".into(),
             size: 1000,
         }
+    }
+
+    #[test]
+    fn hover_seek_is_delayed_throttled_and_off_in_potato_mode() {
+        let ctx = Context::default();
+        let mut app = VoidUi::new();
+        let mut state = UiState { clips: vec![sample()].into(), ..Default::default() };
+        Arc::make_mut(&mut state.thumbnails).insert(sample().path, egui::TextureId::User(350));
+        let mut frame = |time, state: &UiState| {
+            let mut out = Vec::new();
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0., 0.), vec2(560., 500.))),
+                events: vec![egui::Event::PointerMoved(pos2(70., 165.))],
+                time: Some(time),
+                ..Default::default()
+            };
+            ctx.run_ui(input, |ui| render(&mut app, ui, state, &mut out))
+                .drop_without_applying_deltas();
+            out
+        };
+        assert!(frame(0., &state).is_empty());
+        assert!(frame(0.1, &state).is_empty());
+        assert!(matches!(frame(0.50, &state).as_slice(), [UiCommand::Scrub(_, _)]));
+        assert!(frame(0.51, &state).is_empty());
+        state.settings.potato = true;
+        assert!(frame(1., &state).is_empty());
+        assert!(frame(2., &state).is_empty());
     }
 
     #[test]
@@ -1355,6 +1686,44 @@ mod tests {
             error: None,
             warning: None,
         }
+    }
+
+    #[test]
+    fn physical_frame_shortcuts_step_only_on_pause_and_outside_editors() {
+        let ctx = Context::default();
+        let mut p = snapshot();
+        let mut commands = Vec::new();
+        let mut frame = |p: &Playback, key, modifiers, editor| {
+            let mut input = egui::RawInput::default();
+            input.events.push(egui::Event::Key {
+                key: egui::Key::B,
+                physical_key: Some(key),
+                pressed: true,
+                repeat: false,
+                modifiers,
+            });
+            ctx.run_ui(input, |ui| {
+                if editor {
+                    ui.text_edit_singleline(&mut String::new()).request_focus();
+                }
+                step_shortcuts(&ctx, p, &mut commands);
+            })
+            .drop_without_applying_deltas();
+            std::mem::take(&mut commands)
+        };
+        assert!(frame(&p, egui::Key::Comma, egui::Modifiers::NONE, false).is_empty());
+        p.paused = true;
+        assert!(matches!(
+            frame(&p, egui::Key::Period, egui::Modifiers::NONE, false).as_slice(),
+            [UiCommand::Player(PlayerCommand::Step(1))]
+        ));
+        assert!(matches!(
+            frame(&p, egui::Key::Comma, egui::Modifiers::NONE, false).as_slice(),
+            [UiCommand::Player(PlayerCommand::Step(-1))]
+        ));
+        assert!(frame(&p, egui::Key::Comma, egui::Modifiers::CTRL, false).is_empty());
+        let _ = frame(&p, egui::Key::B, egui::Modifiers::NONE, true);
+        assert!(frame(&p, egui::Key::Period, egui::Modifiers::NONE, true).is_empty());
     }
 
     #[test]
@@ -1780,8 +2149,9 @@ mod tests {
         use egui::{Event, Modifiers, PointerButton, RawInput};
         let ctx = Context::default();
         let mut player = ClipPlayer::open(&sample());
-        let status = snapshot();
+        let paused = std::cell::Cell::new(false);
         let mut click = |x, y| {
+            let status = Playback { paused: paused.get(), ..snapshot() };
             let mut commands = Vec::new();
             let pos = pos2(x, y);
             let button = |pressed| Event::PointerButton {
@@ -1836,6 +2206,60 @@ mod tests {
             matches!(seek.as_slice(),[UiCommand::Player(PlayerCommand::Seek(t))]if (*t-4.).abs()<0.02),
             "{seek:?}"
         );
+        paused.set(true);
+        assert!(matches!(click(78., 61.).as_slice(), [UiCommand::Player(PlayerCommand::Step(-1))]));
+        assert!(matches!(click(115., 61.).as_slice(), [UiCommand::Player(PlayerCommand::Step(1))]));
+    }
+
+    #[test]
+    fn player_buttons_choose_original_copy_trim_or_size_limited_export() {
+        use egui::{Event, Modifiers, PointerButton, RawInput};
+        let ctx = Context::default();
+        let mut player = ClipPlayer::open(&sample());
+        let p = Playback { paused: true, track: 1, ..snapshot() };
+        let mut draw = |events, title: &str| {
+            let mut commands = Vec::new();
+            let output = ctx.run_ui(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(430., 600.))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    ui.spacing_mut().item_spacing.y = 0.;
+                    trim(ui, &mut player, &p, colors("glass", "violet"), &mut commands);
+                },
+            );
+            let hit = output.shapes.iter().find_map(|s| {
+                let egui::Shape::Text(t) = &s.shape else { return None };
+                (t.galley.text() == title).then(|| t.pos + t.galley.size() * 0.5)
+            });
+            output.drop_without_applying_deltas();
+            (hit, commands)
+        };
+        let mut click = |title: &str| {
+            let (at, _) = draw(Vec::new(), title);
+            let pos = at.unwrap_or_else(|| panic!("Missing {title}"));
+            let button = |pressed| Event::PointerButton {
+                pos,
+                pressed,
+                button: PointerButton::Primary,
+                modifiers: Modifiers::NONE,
+            };
+            draw(vec![Event::PointerMoved(pos)], "");
+            draw(vec![button(true)], "");
+            draw(vec![button(false)], "").1
+        };
+        assert!(
+            matches!(click("Копировать файл").as_slice(),[UiCommand::CopyFile(path)] if *path==sample().path)
+        );
+        assert!(click("Сохранить фрагмент").is_empty());
+        assert!(matches!(click("Сохранить копию").as_slice(), [UiCommand::TrimClip { .. }]));
+        assert!(click("Для Discord").is_empty());
+        assert!(matches!(
+            click("Сохранить MP4").as_slice(),
+            [UiCommand::ShareClip { limit_mb: 10, audio: Some(1), .. }]
+        ));
     }
 
     #[test]

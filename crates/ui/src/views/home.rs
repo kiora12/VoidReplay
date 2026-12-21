@@ -504,7 +504,7 @@ pub fn render(
     {
         app.tab = Tab::Quality;
     }
-    let eco = settings.fps == 60;
+    let eco = settings.fps >= 60;
     if Action::new(
         if settings.potato {
             "Вернуть профиль"
@@ -539,7 +539,7 @@ pub fn render(
         _ => "Без звука",
     }
     .to_owned();
-    if cfg.audio != "off" && !cfg.mic.is_empty() {
+    if !st.mic_lost && settings.live_mic_enabled(cfg) {
         audio.push_str(" + микрофон");
     }
     if cfg.audio == "game" && cfg.chat != 0 {
@@ -556,9 +556,13 @@ pub fn render(
     }
     if st.drops > 0 {
         let busy = st.drops.saturating_sub(st.resize_drops);
-        let color = if busy > 0 { RED } else { c.sub };
-        ui.colored_label(color, format!("Пропуски за сеанс {} · смена размера {} · кодировщик {}", st.drops, st.resize_drops, busy))
-            .on_hover_text("Смена размера окна или экрана учитывается отдельно. «Кодировщик» означает, что все поверхности кодировщика были заняты. Счётчики накопительные за текущий сеанс.");
+        let text = if busy > 0 {
+            "Кодировщик пропускал кадры. Если видео дёргается, попробуйте «Лёгкий 60»."
+        } else {
+            "Кадры пропущены при смене разрешения. Это возможно при Alt+Tab."
+        };
+        ui.colored_label(c.sub,text)
+            .on_hover_text(format!("За сеанс пропущено {} кадров. Смена размера — {}, нагрузка на кодировщик — {}. Это не счётчик FPS игры.",st.drops,st.resize_drops,busy));
     }
     if state.free_bytes.is_some_and(|b| b < 2_147_483_648) {
         ui.colored_label(RED, "На диске осталось менее 2 ГБ.");

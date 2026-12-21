@@ -147,6 +147,7 @@ pub enum CaptureEvent {
     VideoResize,
     OverlayFilter(i32),
     AudioPeak { channel: usize, percent: i32 },
+    MicrophoneLost,
 }
 
 #[derive(Debug, Clone, Serialize)]

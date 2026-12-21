@@ -104,7 +104,7 @@ mod imp {
     use crate::error::PlatformError;
 
     const HOST_CLASS: PCWSTR = w!("VoidReplayHostV1");
-    const HOST_TITLE: PCWSTR = w!("VoidReplay.Instance.0.1.20");
+    const HOST_TITLE: PCWSTR = w!("VoidReplay.Instance.0.1.21");
     const TRAY_CALLBACK_MSG: u32 = WM_APP + 10;
     const ACTIVATE_EXISTING_MSG: u32 = WM_APP + 11;
     const WAKE_MSG: u32 = WM_APP + 12;
@@ -267,6 +267,7 @@ mod imp {
         notice_until: Option<Instant>,
         toast: Option<HWND>,
         toast_shared: bool,
+        dot: Option<Indicator>,
         notice: String,
         actions: VecDeque<(i32, i64)>,
         wanted: [u32; 5],
@@ -516,8 +517,9 @@ mod imp {
             }
             if st.toast == Some(hwnd) && msg == WM_PAINT {
                 let notice = st.notice.clone();
+                let dot = st.dot;
                 drop(guard);
-                paint_toast(hwnd, &notice);
+                dot.map_or_else(|| paint_toast(hwnd, &notice), |value| value.paint(hwnd));
                 return Some(LRESULT(0));
             }
             None
@@ -743,6 +745,34 @@ mod imp {
 
         #[test]
         #[ignore = "requires interactive desktop and display affinity support"]
+        fn status_dot_reuses_protected_toast_and_releases_it() -> Result<(), PlatformError> {
+            let _desktop = DesktopGuard::init(WindowHandle(0), true, || {})?;
+            let hwnd = DESKTOP
+                .with(|cell| cell.borrow().as_ref().and_then(|st| st.toast))
+                .ok_or_else(|| PlatformError::msg("Missing diagnostic toast"))?;
+            let before = capture_windows();
+            for corner in 0..4 {
+                set_indicator(9, corner, 50, WindowHandle(0), false);
+                assert!(visible(hwnd));
+                assert_eq!(capture_windows(), before);
+                let mut affinity = 0;
+                // SAFETY: query this test's own notification window.
+                assert!(unsafe { GetWindowDisplayAffinity(hwnd, &raw mut affinity) }.is_ok());
+                assert_eq!(affinity, WDA_EXCLUDEFROMCAPTURE.0);
+            }
+            assert!(show_notice("Проверка VOID"));
+            set_indicator(1, 1, 80, WindowHandle(0), false);
+            assert!(DESKTOP.with(|cell| cell.borrow().as_ref().is_some_and(|st| st.dot.is_none())));
+            hide_notice();
+            set_indicator(2, 1, 80, WindowHandle(0), false);
+            assert!(visible(hwnd));
+            set_indicator(0, 1, 80, WindowHandle(0), false);
+            assert!(!visible(hwnd));
+            Ok(())
+        }
+
+        #[test]
+        #[ignore = "requires interactive desktop and display affinity support"]
         fn toast_is_topmost_excluded_and_releases_gdi() -> Result<(), PlatformError> {
             let _desktop = DesktopGuard::init(WindowHandle(0), true, || {})?;
             assert!(test_notice());
@@ -850,6 +880,7 @@ mod imp {
                     notice_until: None,
                     toast: None,
                     toast_shared: false,
+                    dot: None,
                     notice: String::new(),
                     actions: VecDeque::new(),
                     wanted: [0, 0, 0, 0, 1],
@@ -2631,6 +2662,7 @@ mod imp {
             let mut guard = cell.try_borrow_mut().ok()?;
             let st = guard.as_mut()?;
             st.notice_until = None;
+            st.dot = None;
             st.next_monitor = None;
             st.toast
         }) else {
@@ -2708,6 +2740,172 @@ mod imp {
         move |n| (n * dpi + 48) / 96
     }
 
+    // The dot borrows the existing click-through, capture-protected toast.
+    // Notices take priority. No timer or graphics context is needed for a steady dot.
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    struct Indicator {
+        mode: u8,
+        corner: u8,
+        alpha: u8,
+        work: RECT,
+    }
+
+    impl Indicator {
+        fn paint(self, hwnd: HWND) {
+            let mut ps = PAINTSTRUCT::default();
+            // SAFETY: this is WM_PAINT for our thread's layered notification window.
+            let dc = unsafe { BeginPaint(hwnd, &raw mut ps) };
+            if dc.is_invalid() {
+                return;
+            }
+            let scale = dpi_scale(hwnd);
+            let mut rect = RECT::default();
+            // SAFETY: writes to this local rectangle.
+            let _ = unsafe { GetClientRect(hwnd, &raw mut rect) };
+            // SAFETY: borrow GDI's standard solid brush.
+            let stock = unsafe { GetStockObject(DC_BRUSH) };
+            // SAFETY: temporarily select the stock brush in this paint DC.
+            let brush = unsafe { SelectObject(dc, stock) };
+            // SAFETY: borrow the standard borderless pen.
+            let null = unsafe { GetStockObject(NULL_PEN) };
+            // SAFETY: remember the original pen for restoration.
+            let pen = unsafe { SelectObject(dc, null) };
+            let color = match self.mode & 7 {
+                1 => rgb(53, 222, 171),
+                2 => rgb(255, 73, 106),
+                3 => rgb(255, 191, 79),
+                _ => rgb(162, 155, 187),
+            };
+            for (inset, fill) in [(0, rgb(17, 17, 26)), (scale(3), color)] {
+                tint(dc, fill);
+                // SAFETY: all coordinates are relative to the dot client rectangle.
+                let _ =
+                    unsafe { Ellipse(dc, inset, inset, rect.right - inset, rect.bottom - inset) };
+            }
+            if self.mode & 8 != 0 {
+                let mid = rect.bottom / 2;
+                tint(dc, rgb(17, 17, 26));
+                // SAFETY: draw a dark dash to signal a disabled microphone.
+                let _ = unsafe {
+                    RoundRect(
+                        dc,
+                        scale(6),
+                        mid - scale(1),
+                        rect.right - scale(6),
+                        mid + scale(1),
+                        2,
+                        2,
+                    )
+                };
+            }
+            // SAFETY: restore the DC's original pen.
+            unsafe { SelectObject(dc, pen) };
+            // SAFETY: restore the DC's original brush.
+            unsafe { SelectObject(dc, brush) };
+            // SAFETY: pair with the successful BeginPaint call.
+            let _ = unsafe { EndPaint(hwnd, &raw const ps) };
+        }
+
+        fn show(self, hwnd: HWND) -> bool {
+            let scale = dpi_scale(hwnd);
+            let size = scale(20);
+            let pad = scale(16);
+            let x = if self.corner & 1 == 0 {
+                self.work.left + pad
+            } else {
+                self.work.right - size - pad
+            };
+            let y = if self.corner & 2 == 0 {
+                self.work.top + pad
+            } else {
+                self.work.bottom - size - pad
+            };
+            // SAFETY: owned layered window. Its capture policy remains unchanged.
+            if unsafe { SetLayeredWindowAttributes(hwnd, COLORREF(0), self.alpha, LWA_ALPHA) }
+                .is_err()
+            {
+                return false;
+            }
+            // SAFETY: dimensions are bounded by the current display scale.
+            let r = unsafe { CreateRoundRectRgn(0, 0, size + 1, size + 1, size, size) };
+            if r.is_invalid() {
+                return false;
+            }
+            // SAFETY: USER32 owns the region only after a successful call.
+            if unsafe { SetWindowRgn(hwnd, Some(r), false) } == 0 {
+                // SAFETY: failed transfer leaves this region owned by us.
+                let _ = unsafe { DeleteObject(r.into()) };
+                return false;
+            }
+            // SAFETY: no state borrow crosses a potentially synchronous paint or move.
+            let positioned = unsafe {
+                SetWindowPos(
+                    hwnd,
+                    Some(HWND_TOPMOST),
+                    x,
+                    y,
+                    size,
+                    size,
+                    SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_SHOWWINDOW,
+                )
+            }
+            .is_ok();
+            // SAFETY: invalidate the owned window after updating its region.
+            positioned
+                && unsafe { RedrawWindow(Some(hwnd), None, None, RDW_INVALIDATE | RDW_UPDATENOW) }
+                    .as_bool()
+        }
+    }
+
+    pub fn set_indicator(
+        mode: u8,
+        corner: u8,
+        opacity: u8,
+        target: WindowHandle,
+        is_monitor: bool,
+    ) {
+        let Some((hwnd, previous, selected)) = DESKTOP.with(|cell| {
+            let guard = cell.try_borrow().ok()?;
+            let st = guard.as_ref()?;
+            if st.notice_until.is_some() || (mode == 0 && st.dot.is_none()) {
+                return None;
+            }
+            let mon = if target.0 == 0 {
+                active_monitor(st)
+            } else if is_monitor {
+                HMONITOR(target.0 as *mut c_void)
+            } else {
+                monitor_of(HWND(target.0 as *mut c_void))
+            };
+            Some((st.toast?, st.dot, mon))
+        }) else {
+            return;
+        };
+        let Some(info) = monitor_info(selected).filter(|_| mode != 0) else {
+            if previous.is_some() {
+                hide_notice();
+            }
+            return;
+        };
+        let dot = Indicator {
+            mode,
+            corner,
+            alpha: u8::try_from(u16::from(opacity.clamp(20, 100)) * 255 / 100).unwrap_or(255),
+            work: info.rcWork,
+        };
+        if previous == Some(dot) {
+            return;
+        }
+        DESKTOP.with(|cell| {
+            if let Some(st) = cell.borrow_mut().as_mut() {
+                st.dot = Some(dot);
+            }
+        });
+        if !dot.show(hwnd) {
+            hide_notice();
+        }
+    }
+
     fn monitor_info(monitor: HMONITOR) -> Option<MONITORINFO> {
         let mut info = MONITORINFO {
             cbSize: u32::try_from(size_of::<MONITORINFO>()).unwrap_or(0),
@@ -2718,6 +2916,10 @@ mod imp {
     }
 
     fn position_notice(toast: HWND, monitor: HMONITOR, work: RECT) -> bool {
+        // SAFETY: restore the standard opacity when replacing a status dot.
+        if unsafe { SetLayeredWindowAttributes(toast, COLORREF(0), 249, LWA_ALPHA) }.is_err() {
+            return false;
+        }
         if monitor_of(toast) != monitor {
             hide_notice();
             // SAFETY: the target monitor's DPI is available after this hidden move.
@@ -2797,6 +2999,7 @@ mod imp {
             let mut guard = cell.try_borrow_mut().ok()?;
             let st = guard.as_mut()?;
             let monitor = st.next_monitor.take().unwrap_or_else(|| monitor_of(st.selected));
+            st.dot = None;
             st.notice = text.chars().take(511).collect();
             Some((st.toast?, monitor, active_monitor(st)))
         }) else {
@@ -3215,6 +3418,7 @@ mod imp {
     }
     pub const fn notice_target(_handle: WindowHandle, _is_monitor: bool) {}
     pub const fn hide_notice() {}
+    pub const fn set_indicator(_: u8, _: u8, _: u8, _: WindowHandle, _: bool) {}
 
     pub(super) const fn set_tray_mode(_mode: i32) {}
 
@@ -3248,8 +3452,8 @@ pub use imp::{
     DesktopGuard, SingleInstanceGuard, allow_foreground, block_panel_show, capture_windows,
     clear_overlay_background, find_overlay, find_overlay_hidden, hide_notice, notice_target,
     overlay_affinity, panel_hidden, passive_overlay, position_overlay, protect_new_glass,
-    pump_background, refresh_overlay_display, restore_focus, set_overlay_regions, set_root,
-    set_ui_overlay, share_glass, share_notice, test_glass, test_notice, test_open,
+    pump_background, refresh_overlay_display, restore_focus, set_indicator, set_overlay_regions,
+    set_root, set_ui_overlay, share_glass, share_notice, test_glass, test_notice, test_open,
     test_overlay_background, test_overlay_edge, test_overlay_regions, test_passive_overlay,
 };
 

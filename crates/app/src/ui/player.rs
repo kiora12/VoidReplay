@@ -1,6 +1,7 @@
 //! Control path and single-slot frame handoff for both egui viewports.
 //! The WinRT player and D3D11 context never leave their owning worker.
 mod compat;
+mod step;
 use crossbeam_channel::{Receiver, Sender, bounded};
 use eframe::{egui_wgpu::RenderState, wgpu};
 use std::{
@@ -24,7 +25,7 @@ struct Mailbox {
     fullscreen: bool,
 }
 impl Mailbox {
-    fn push(&mut self, cmd: Cmd) {
+    fn push(&mut self, mut cmd: Cmd) {
         if matches!(cmd, Cmd::Open { .. } | Cmd::Close) {
             self.serial = self.serial.wrapping_add(1);
             self.commands.clear();
@@ -33,6 +34,15 @@ impl Mailbox {
             self.warning = None;
             self.decoded = 0;
             self.fullscreen = false;
+        }
+        // Frame steps are relative, unlike seeks. Coalesce bursts while a probe is running.
+        if let Cmd::Step(delta) = &mut cmd {
+            if let Some(Cmd::Step(prev)) = self.commands.iter().find(|c| matches!(c, Cmd::Step(_)))
+            {
+                *delta = delta.saturating_add(*prev).clamp(-64, 64);
+            }
+        } else if matches!(cmd, Cmd::Seek(_) | Cmd::Pause(false)) {
+            self.commands.retain(|c| !matches!(c, Cmd::Step(_)));
         }
         // Keep only the last slider/seek value. A close or a new file always wins.
         self.commands.retain(|prev| std::mem::discriminant(prev) != std::mem::discriminant(&cmd));
@@ -83,11 +93,20 @@ fn apply(
     Ok(())
 }
 
+const fn poll_interval(forced: bool, idle: bool) -> Duration {
+    Duration::from_millis(match (forced, idle) {
+        (true, _) => 0,
+        (false, true) => 40,
+        (false, false) => 14,
+    })
+}
+
 fn run(shared: &Mutex<Mailbox>, rx: &Receiver<()>, ctx: &egui::Context) {
     // Declared first so the last player is released before WinRT shuts down.
     #[cfg(windows)]
     let mut runtime = None;
     let mut retry = compat::Retry::default();
+    let mut steps = step::Timeline::default();
     let mut player = None;
     let mut last = Instant::now();
     let mut idle = false;
@@ -116,6 +135,12 @@ fn run(shared: &Mutex<Mailbox>, rx: &Receiver<()>, ctx: &egui::Context) {
                 if runtime.is_none() && matches!(cmd, Cmd::Open { .. }) {
                     runtime = Some(Player::worker_runtime()?);
                 }
+                if let Err(e) = steps.apply(player.as_mut(), &cmd) {
+                    warning = Some(e.to_string());
+                }
+                if matches!(cmd, Cmd::Step(_)) {
+                    continue;
+                }
                 // An invalid control must not shut down a healthy decoder.
                 let opening = matches!(cmd, Cmd::Open { .. });
                 if let Err(e) = apply(&mut player, cmd) {
@@ -127,14 +152,7 @@ fn run(shared: &Mutex<Mailbox>, rx: &Receiver<()>, ctx: &egui::Context) {
             }
             let Some(p) = &mut player else { return Ok(None) };
             p.set_fullscreen(fullscreen)?;
-            let wait = if forced {
-                0
-            } else if idle {
-                40
-            } else {
-                14
-            };
-            let frame = p.poll(Duration::from_millis(wait))?;
+            let frame = p.poll(poll_interval(forced, idle))?;
             if !forced && frame.is_none() && last.elapsed() < Duration::from_millis(150) {
                 return Ok(None);
             }
@@ -454,6 +472,11 @@ mod tests {
             matches!(m.commands.as_slice(),[Cmd::Seek(t),Cmd::Volume(_)] if (*t-499.).abs()<f64::EPSILON)
         );
         let serial = m.serial;
+        m.push(Cmd::Step(1));
+        m.push(Cmd::Step(1));
+        assert!(matches!(m.commands.last(), Some(Cmd::Step(2))));
+        m.push(Cmd::Seek(1.));
+        assert!(!m.commands.iter().any(|cmd| matches!(cmd, Cmd::Step(_))));
         m.push(Cmd::Close);
         assert!(!m.publish(serial, Err("старый файл".into()), None));
         assert!(m.state.is_none());

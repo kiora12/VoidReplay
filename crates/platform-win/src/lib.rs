@@ -6,6 +6,7 @@
 pub mod audio;
 pub mod autostart;
 pub mod capture;
+pub mod clipboard;
 pub mod desktop;
 pub mod error;
 pub mod folder;

@@ -1,9 +1,18 @@
 //! Conservative game selection from a fresh `desktop::sources()` snapshot.
 //! Window titles, fullscreen state and foreground status are never evidence.
 use void_core::Source;
+use void_core::games::{Detection, GameProfile};
+
+#[cfg(test)]
+fn recognized(path: &str, executable: &str, class: &str) -> bool {
+    recognized_with_policy(path, executable, class, Detection::Default)
+}
 
 #[cfg(any(windows, test))]
-fn recognized(path: &str, executable: &str, class: &str) -> bool {
+fn recognized_with_policy(path: &str, executable: &str, class: &str, policy: Detection) -> bool {
+    if policy == Detection::Exclude {
+        return false;
+    }
     let path = path.replace('/', "\\").to_ascii_lowercase();
     let Some((folder, exe)) = path.rsplit_once('\\') else { return false };
     let Some(stem) = exe.strip_suffix(".exe") else { return false };
@@ -64,7 +73,9 @@ fn recognized(path: &str, executable: &str, class: &str) -> bool {
         return false;
     }
 
-    if matches!(exe, "deadlock.exe" | "cs2.exe" | "osu!.exe" | "osu.exe") {
+    if policy == Detection::Include
+        || matches!(exe, "deadlock.exe" | "cs2.exe" | "osu!.exe" | "osu.exe")
+    {
         return true;
     }
     let store = folder.contains("\\steamapps\\common\\") || folder.contains("\\epic games\\");
@@ -88,6 +99,11 @@ fn recognized(path: &str, executable: &str, class: &str) -> bool {
 #[cfg(windows)]
 #[must_use]
 pub fn is_game(source: &Source) -> bool {
+    is_eligible(source, Detection::Default)
+}
+
+#[cfg(windows)]
+fn is_eligible(source: &Source, policy: Detection) -> bool {
     use windows::Win32::{
         Foundation::{HWND, RECT},
         Graphics::{
@@ -118,7 +134,8 @@ pub fn is_game(source: &Source) -> bool {
     let Some(class) = usize::try_from(len).ok().and_then(|n| name.get(..n)) else {
         return false;
     };
-    if !recognized(&source.path, &source.exe, &String::from_utf16_lossy(class)) {
+    if !recognized_with_policy(&source.path, &source.exe, &String::from_utf16_lossy(class), policy)
+    {
         return false;
     }
     let mut pid = 0;
@@ -141,6 +158,11 @@ pub const fn is_game(_source: &Source) -> bool {
     false
 }
 
+#[cfg(not(windows))]
+const fn is_eligible(_: &Source, _: Detection) -> bool {
+    false
+}
+
 fn choose(
     sources: &[Source],
     active: usize,
@@ -159,18 +181,54 @@ fn choose(
 /// eligible game is unambiguous. Never choose by enumeration order.
 #[must_use]
 pub fn detect(sources: &[Source]) -> Option<&Source> {
+    detect_with_profiles(sources, &[])
+}
+
+#[must_use]
+pub fn detect_with_profiles<'a>(
+    sources: &'a [Source],
+    profiles: &[GameProfile],
+) -> Option<&'a Source> {
     #[cfg(windows)]
     // SAFETY: read the borrowed foreground handle without affecting focus.
     let active =
         unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() }.0 as usize;
     #[cfg(not(windows))]
     let active = 0;
-    choose(sources, active, is_game)
+    choose(sources, active, |s| is_eligible(s, GameProfile::policy(profiles, &s.path)))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn custom_game_rules_keep_desktop_apps_out() {
+        assert!(recognized_with_policy(
+            r"D:\Sim\pilot.exe",
+            "pilot.exe",
+            "MyGame",
+            Detection::Include
+        ));
+        assert!(!recognized_with_policy(
+            r"D:\Steam\cs2.exe",
+            "cs2.exe",
+            "SDL_app",
+            Detection::Exclude
+        ));
+        assert!(!recognized_with_policy(
+            r"D:\Other\browser.exe",
+            "browser.exe",
+            "MyGame",
+            Detection::Include
+        ));
+        assert!(!recognized_with_policy(
+            r"D:\Other\app.exe",
+            "app.exe",
+            "Chrome_WidgetWin_1",
+            Detection::Include
+        ));
+    }
 
     #[test]
     fn game_class_and_library_are_independent_signals() {

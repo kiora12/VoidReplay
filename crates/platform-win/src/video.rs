@@ -1320,6 +1320,7 @@ mod imp {
         let mut unavailable = None;
         let mut last_submit_ms = started;
         let mut rearmed = false;
+        let mut next_rearm = started;
         let mut clock = FrameClock::new(i64::from(fps));
         let mut captured = 0_u64;
         let mut submitted = 0_u64;
@@ -1361,12 +1362,14 @@ mod imp {
                 }
                 if !closed
                     && !rearmed
+                    && now_ms >= next_rearm
                     && !sink.in_standby()
-                    && now_ms.saturating_sub(last_submit_ms) >= 8000
-                    && crate::capture::idle_ms().is_some_and(|ms| ms < 3000)
+                    && now_ms.saturating_sub(last_submit_ms) >= 3000
+                    && crate::capture::idle_ms().is_some_and(|ms| ms < 1000)
                     && let Some(Input::Windows(reader)) = &mut input
                 {
                     rearmed = true;
+                    next_rearm = now_ms.saturating_add(15_000);
                     reader.recreate(&pipeline.wgc_device, reader.size, sink)?;
                 }
                 next_health = now_ms.saturating_add(1000);

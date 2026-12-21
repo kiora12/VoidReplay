@@ -25,6 +25,8 @@
 
 Версии и контрольные суммы зависимостей проекта зафиксированы в `Cargo.lock`. В их числе egui, eframe, wgpu, windows, rfd, serde, serde_json, crossbeam-channel, chrono, dirs, anyhow и bindgen. Скрипт переносит в `licenses/crates` доступные в локальном реестре Cargo тексты лицензий и уведомления пакетов из файла блокировки. В `licenses/cargo-licenses.txt` перечислены их версии и обозначения лицензий из манифестов. Список может включать зависимости сборки и других платформ. При сборке из альтернативного реестра или при отсутствии локального кеша проверьте комплект уведомлений отдельно.
 
+Обработка голоса по выбору пользователя применяет [nnnoiseless](https://github.com/jneem/nnnoiseless) 0.5.2 на основе RNNoise. В поставку включены условия BSD-3-Clause и сведения об авторах в файлах `licenses/crates/nnnoiseless-0.5.2/COPYING` и `AUTHORS`.
+
 ## Microsoft и видеодрайверы
 
 В комплект входят библиотеки среды выполнения C++ x64 из каталога Redist установленного инструментария Microsoft. Перед распространением проверьте [условия распространения компонентов Microsoft Visual C++](https://learn.microsoft.com/en-us/cpp/windows/redistributing-visual-cpp-files?view=msvc-170). Для аппаратного кодирования используются NVENC, AMF или Quick Sync через установленные драйверы NVIDIA, AMD или Intel. Драйверы в поставку не входят. Программный режим использует libopenh264 из сборки FFmpeg, преобразование пикселей выполняет libswscale.

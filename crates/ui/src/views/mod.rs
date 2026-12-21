@@ -6,6 +6,8 @@
 pub mod audio;
 mod encoder;
 pub mod gallery;
+mod games;
+mod health;
 pub mod home;
 pub mod hotkeys;
 pub mod overlay;

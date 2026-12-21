@@ -12,8 +12,11 @@ pub mod error;
 mod folders;
 #[allow(clippy::redundant_pub_crate)]
 mod formats;
+pub mod library;
 mod migrate;
 pub mod process;
+mod share;
+pub use share::Share;
 
 use std::{
     fs,

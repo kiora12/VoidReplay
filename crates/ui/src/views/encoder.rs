@@ -256,6 +256,28 @@ mod tests {
         assert_eq!(state.settings.encoder, Encoder::Amf);
     }
 
+    fn open_advanced(labels: &[(String, Pos2)], mut frame: impl FnMut(Vec<Event>)) {
+        let pos = labels
+            .iter()
+            .find(|(text, _)| text.starts_with("Дополнительно"))
+            .expect("advanced controls must be reachable")
+            .1;
+        for pressed in [true, false] {
+            frame(vec![
+                Event::PointerMoved(pos),
+                Event::PointerButton {
+                    pos,
+                    pressed,
+                    button: PointerButton::Primary,
+                    modifiers: Modifiers::NONE,
+                },
+            ]);
+        }
+        for _ in 0..20 {
+            frame(vec![]);
+        }
+    }
+
     fn exercise_picker(name: &str, overlay: bool) {
         let ctx = Context::default();
         theme::windows_fonts(&ctx);
@@ -308,6 +330,10 @@ mod tests {
         for _ in 0..4 {
             assert!(frame(vec![]).0.is_empty());
         }
+        let (_, labels) = frame(vec![]);
+        open_advanced(&labels, |input| {
+            let _ = frame(input);
+        });
         let (_, labels) = frame(vec![]);
         let locate = |target: &str| {
             labels.iter().find_map(|(text, pos)| (text == target).then_some(*pos)).unwrap_or_else(

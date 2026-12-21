@@ -7,9 +7,10 @@ use crate::{
     icons::icon,
     theme::{self, Colors},
 };
-use egui::{Color32, Frame, RichText, Sense, Ui, vec2};
+use egui::{Color32, RichText, Sense, Ui, vec2};
 use std::collections::HashSet;
 use void_core::Settings;
+use void_core::microphone::{MicProcessing, MicTestStatus};
 
 const PRESETS: [[i32; 3]; 3] = [[128, 64, 96], [192, 96, 128], [320, 128, 192]];
 const RATES: [i32; 8] = [64, 96, 128, 160, 192, 224, 256, 320];
@@ -213,6 +214,170 @@ fn channel(ui: &mut Ui, c: Colors, cfg: &mut Settings, i: usize, enabled: bool, 
     changed
 }
 
+fn mute_row(ui: &mut Ui, c: Colors, state: &UiState, cfg: &mut Settings, input: i32) -> bool {
+    let mut fx = cfg.mic_processing();
+    let mut changed = false;
+    row(
+        ui,
+        43.,
+        |ui| {
+            ui.label("Заглушить на всех дорожках");
+        },
+        |ui| {
+            changed = toggle(ui, &mut fx.muted, c.accent);
+        },
+    );
+    if changed {
+        cfg.set_mic_processing(fx);
+    }
+    if !cfg.mic_enabled() {
+        hint(
+            ui,
+            c,
+            if state.status.active {
+                "Вход выключен. Уже записанный голос останется в буфере."
+            } else {
+                "При запуске записи VOID не откроет микрофон."
+            },
+        );
+    } else if state.status.mic_lost {
+        ui.colored_label(
+            theme::RED,
+            "Вход недоступен. Проверьте устройство и перезапустите захват.",
+        );
+    } else if state.live.as_ref().is_some_and(|live| !cfg.live_mic_enabled(live)) {
+        hint(ui, c, "Чтобы включить выбранный микрофон, перезапустите захват.");
+    } else if input >= 100 {
+        ui.colored_label(theme::RED, "Вход перегружен. Уменьшите усиление микрофона в Windows.");
+    }
+    changed
+}
+
+fn option(ui: &mut Ui, c: Colors, name: &str, detail: &str, enabled: &mut bool) {
+    row(
+        ui,
+        43.,
+        |ui| {
+            ui.label(RichText::new(name).monospace());
+            hint(ui, c, detail);
+        },
+        |ui| {
+            toggle(ui, enabled, c.accent);
+        },
+    );
+}
+
+fn test_controls(
+    ui: &mut Ui,
+    c: Colors,
+    state: &UiState,
+    cfg: &Settings,
+    commands: &mut Vec<UiCommand>,
+) {
+    let busy = state.mic_test.as_ref().is_some_and(MicTestStatus::busy);
+    if !cfg.mic_enabled() {
+        hint(ui, c, "Для проверки выберите и включите микрофон в микшере.");
+        return;
+    }
+    if state.status.active || state.status.replay {
+        hint(ui, c, "Для прослушивания выключите повтор и запись видео.");
+        return;
+    }
+    hint(
+        ui,
+        c,
+        "Скажите пару слов. Через 3 секунды вы услышите обработанный голос. Запись останется только в памяти до конца проверки.",
+    );
+    match &state.mic_test {
+        Some(MicTestStatus::Listening { input }) => {
+            ui.colored_label(c.accent, "Слушаю микрофон…");
+            meter(ui, c, *input);
+        }
+        Some(MicTestStatus::Playback { .. }) => {
+            ui.colored_label(c.accent, "Воспроизведение…");
+        }
+        Some(MicTestStatus::Done { input, output }) => {
+            ui.label(format!("Пик на входе {input}%  ·  После обработки {output}%"));
+            if *input >= 100 {
+                ui.colored_label(theme::RED, "Пик достиг 100%. Уменьшите усиление в Windows.");
+            } else if *input == 0 {
+                hint(ui, c, "Сигнал слишком тихий. Проверьте устройство и громкость входа.");
+            } else if *output == 0 {
+                hint(ui, c, "Фильтры заглушили сигнал. Попробуйте снизить порог гейта.");
+            }
+        }
+        Some(MicTestStatus::Failed(message)) => {
+            ui.colored_label(theme::RED, message);
+        }
+        None => {}
+    }
+    let text = if busy {
+        "Остановить проверку"
+    } else {
+        "Проверить и прослушать"
+    };
+    if choice(ui, c, text, busy, ui.available_width(), 37.) {
+        commands.push(UiCommand::TestMicrophone(!busy));
+    }
+}
+
+fn processing(
+    ui: &mut Ui,
+    c: Colors,
+    state: &UiState,
+    cfg: &mut Settings,
+    commands: &mut Vec<UiCommand>,
+) -> bool {
+    let before = cfg.mic_processing();
+    let mut fx = before;
+    ui.add_space(8.);
+    card(ui, c, |ui| {
+        title(ui, "Обработка микрофона");
+        hint(ui, c, "Фильтры применяются к миксу и дорожке голоса при запуске захвата.");
+        ui.spacing_mut().item_spacing.y = 7.;
+        option(
+            ui,
+            c,
+            "Шумоподавление RNNoise",
+            "Снижает фоновый шум. Голос становится моно.",
+            &mut fx.denoise,
+        );
+        option(ui, c, "Шумовой гейт", "Приглушает тихий фон между фразами.", &mut fx.gate);
+        if fx.gate {
+            ui.horizontal(|ui| {
+                range(ui, c, &mut fx.gate_db, -70..=-20, " дБ", 67.);
+            });
+        }
+        option(
+            ui,
+            c,
+            "Компрессор",
+            "Смягчает громкие фразы выше порога, 3 к 1.",
+            &mut fx.compressor,
+        );
+        if fx.compressor {
+            ui.horizontal(|ui| {
+                range(ui, c, &mut fx.compressor_db, -36..=-6, " дБ", 67.);
+            });
+        }
+        option(ui, c, "Лимитер", "Ограничивает пики после обработки.", &mut fx.limiter);
+        if fx.limiter {
+            ui.horizontal(|ui| {
+                range(ui, c, &mut fx.ceiling_db, -12..=-1, " дБ", 67.);
+            });
+        }
+        if fx.active() && ui.small_button("Сбросить фильтры").clicked() {
+            fx = MicProcessing { muted: fx.muted, ..MicProcessing::default() };
+        }
+        ui.separator();
+        if fx != before {
+            cfg.set_mic_processing(fx);
+        }
+        test_controls(ui, c, state, cfg, commands);
+    });
+    fx != before
+}
+
 pub fn render(ui: &mut Ui, state: &UiState, commands: &mut Vec<UiCommand>) {
     let mut cfg = state.settings.clone();
     let c = theme::colors(&cfg.theme, &cfg.accent);
@@ -223,15 +388,11 @@ pub fn render(ui: &mut Ui, state: &UiState, commands: &mut Vec<UiCommand>) {
     ui.add_space(8.);
     title(ui, "Микшер");
     if cfg.separate && cfg.audio != "off" {
-        let amber = if c.fg == theme::INK {
-            Color32::from_rgb(132, 68, 8)
-        } else {
-            Color32::from_rgb(255, 194, 136)
-        };
-        Frame::new().corner_radius(11).inner_margin(12).fill(amber.gamma_multiply(0.08)).show(ui,|ui|{
-            ui.set_width(ui.available_width());
-            ui.label(RichText::new("Громкость меняется только в общем миксе. Отдельные дорожки записываются даже при 0%. Чтобы не записывать микрофон, выберите «Выключен» до начала захвата.").color(amber).size(13.));
-        });
+        hint(
+            ui,
+            c,
+            "Громкость игры и чата влияет только на микс. При 0% микрофон отключён на всех дорожках.",
+        );
     }
     card(ui, c, |ui| {
         ui.spacing_mut().item_spacing.y = 8.;
@@ -271,14 +432,13 @@ pub fn render(ui: &mut Ui, state: &UiState, commands: &mut Vec<UiCommand>) {
                 };
                 let peak = state.status.peaks.get(i).copied().unwrap_or(0);
                 changed |= channel(ui, c, &mut cfg, i, enabled, peak);
+                if i == 1 && enabled {
+                    changed |= mute_row(ui, c, state, &mut cfg, peak);
+                }
             });
         }
     });
-    hint(
-        ui,
-        c,
-        "Ползунки меняют громкость общего микса. 100% сохраняет исходный уровень. Индикаторы работают во время захвата.",
-    );
+    hint(ui, c, "100% сохраняет исходный уровень. Индикаторы показывают уровень на входе.");
     match cfg.audio.as_str() {
         "system" => hint(ui, c, "Общий звук Windows уже включает голосовой чат."),
         "game" => hint(
@@ -288,6 +448,7 @@ pub fn render(ui: &mut Ui, state: &UiState, commands: &mut Vec<UiCommand>) {
         ),
         _ => {}
     }
+    changed |= processing(ui, c, state, &mut cfg, commands);
     if changed {
         commands.push(UiCommand::UpdateSettings(Box::new(cfg)));
     }
@@ -296,6 +457,56 @@ pub fn render(ui: &mut Ui, state: &UiState, commands: &mut Vec<UiCommand>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn preview_requires_a_click_and_an_idle_unmuted_microphone() {
+        use egui::{Context, Event, Modifiers, PointerButton, RawInput, Rect, Shape};
+        let ctx = Context::default();
+        theme::windows_fonts(&ctx);
+        let mut state = UiState::default();
+        state.settings.mic = "test".into();
+        let frame = |state: &UiState, events| {
+            let mut commands = Vec::new();
+            let output = ctx.run_ui(RawInput { events, ..Default::default() }, |ui| {
+                ui.set_width(360.);
+                test_controls(
+                    ui,
+                    theme::colors("glass", "violet"),
+                    state,
+                    &state.settings,
+                    &mut commands,
+                );
+            });
+            let pos = output.shapes.iter().find_map(|s| match &s.shape {
+                Shape::Text(t)
+                    if t.galley.text() == "Проверить и прослушать" && !t.galley.elided =>
+                {
+                    Some(Rect::from_min_size(t.pos, t.galley.size()).center())
+                }
+                _ => None,
+            });
+            output.drop_without_applying_deltas();
+            (commands, pos)
+        };
+        let (commands, pos) = frame(&state, vec![]);
+        assert!(commands.is_empty());
+        let pos = pos.unwrap();
+        let click = |pressed| Event::PointerButton {
+            pos,
+            pressed,
+            button: PointerButton::Primary,
+            modifiers: Modifiers::NONE,
+        };
+        frame(&state, vec![Event::PointerMoved(pos)]);
+        frame(&state, vec![click(true)]);
+        let (commands, _) = frame(&state, vec![click(false)]);
+        assert!(matches!(commands.as_slice(), [UiCommand::TestMicrophone(true)]));
+        state.status.replay = true;
+        assert!(frame(&state, vec![]).1.is_none());
+        state.status.replay = false;
+        state.settings.volumes[1] = 0;
+        assert!(frame(&state, vec![]).1.is_none());
+    }
+
     #[test]
     fn routes_cannot_duplicate_chat_or_silently_restart_the_mic() {
         let mut cfg = Settings { mic: "maono".into(), chat: 123, ..Settings::default() };

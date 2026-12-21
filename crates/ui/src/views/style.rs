@@ -272,6 +272,45 @@ fn widget_button(
     }
 }
 
+fn indicator(ui: &mut Ui, c: Colors, cfg: &mut void_core::Settings) -> bool {
+    let mut changed = false;
+    heading(ui, "Мини-индикатор", c);
+    card(ui, c, |ui| {
+        let enabled = row(ui, 32.);
+        changed |=
+            switch(ui, c, enabled, "Показывать состояние захвата в игре", &mut cfg.indicator);
+        if cfg.indicator {
+            ui.horizontal_wrapped(|ui| {
+                for (corner, name) in
+                    ["Слева вверху", "Справа вверху", "Слева внизу", "Справа внизу"]
+                        .into_iter()
+                        .enumerate()
+                {
+                    changed |= ui
+                        .selectable_value(
+                            &mut cfg.indicator_corner,
+                            u8::try_from(corner).unwrap_or(1),
+                            name,
+                        )
+                        .changed();
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.label("Непрозрачность");
+                changed |= ui
+                    .add(egui::Slider::new(&mut cfg.indicator_opacity, 20..=100).suffix("%"))
+                    .changed();
+            });
+            super::quality::hint(
+                ui,
+                c,
+                "Зелёный — повтор, красный — запись, жёлтый — ожидание, серый — пауза. Черта в центре означает, что микрофон выключен.",
+            );
+        }
+    });
+    changed
+}
+
 pub fn render(ui: &mut Ui, state: &UiState, commands: &mut Vec<UiCommand>) {
     let mut cfg = state.settings.clone();
     let c = theme::colors(&cfg.theme, &cfg.accent);
@@ -351,6 +390,7 @@ pub fn render(ui: &mut Ui, state: &UiState, commands: &mut Vec<UiCommand>) {
         }
     });
     widget_button(ui, c, state.overlay, &cfg.keys, commands);
+    changed |= indicator(ui, c, &mut cfg);
     divider(ui, c);
     ui.label(
         RichText::new(concat!("VOID // REPLAY · Версия ", env!("CARGO_PKG_VERSION")))

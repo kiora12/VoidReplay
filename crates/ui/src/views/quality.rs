@@ -165,93 +165,44 @@ fn per_hour(cfg: &Settings) -> String {
     format!("{},{} ГБ/ч", tenths / 10, tenths % 10)
 }
 
-fn modes(ui: &mut Ui, c: Colors, cfg: &mut Settings, state: &UiState) -> bool {
+fn modes(ui: &mut Ui, c: Colors, cfg: &mut Settings) -> bool {
     let mut changed = false;
     ui.horizontal(|ui| {
-        let width = (-2_f32).mul_add(ui.spacing().item_spacing.x, ui.available_width()) / 3.;
-        for (name, fps, fast) in
-            [("Экономный", 30, false), ("Обычный", 60, false), ("Лёгкий 60", 60, true)]
-        {
-            let selected = !cfg.potato
-                && cfg.height == 1080
-                && cfg.fps == fps
-                && cfg.fast_nvenc == fast
-                && (!fast || cfg.mbps == 25);
-            let label = if width >= 184. {
-                format!("{name}\n1080p{fps} · {}", cfg.encoder.preset(fast))
+        let width = 3.0_f32.mul_add(-ui.spacing().item_spacing.x, ui.available_width()) / 4.;
+        for (name, mbps, fast) in [
+            ("Potato", 8, true),
+            ("Баланс", 20, false),
+            ("Качество", 35, false),
+            ("Лёгкий 60", 25, true),
+        ] {
+            let potato = mbps == 8;
+            let selected = if potato {
+                cfg.potato
             } else {
-                format!("{name}\n1080p{fps}")
+                !cfg.potato
+                    && cfg.height == 1080
+                    && cfg.fps == 60
+                    && cfg.fast_nvenc == fast
+                    && cfg.mbps == mbps
             };
-            if choice(ui, c, &label, selected, width, 54.) {
-                choose_video(cfg, fps, fast);
+            let size = if potato { "720p30" } else { "1080p60" };
+            if choice(ui, c, &format!("{name}\n{size}"), selected, width, 54.) {
+                if potato {
+                    cfg.potato = !cfg.potato;
+                } else {
+                    choose_video(cfg, 60, fast);
+                    cfg.mbps = mbps;
+                }
                 changed = true;
             }
         }
     });
-    hint(
-        ui,
-        c,
-        "«Лёгкий 60» ускоряет кодирование. При 25 вместо 20 Мбит/с видео занимает примерно на 25% больше места. В сложных сценах качество может отличаться.",
-    );
-    ui.add_space(3.);
-    changed |= encoder::picker(ui, c, state, cfg);
-    ui.add_space(3.);
-    card(ui, c, |ui| {
-        row(
-            ui,
-            43.,
-            |ui| {
-                ui.label(RichText::new("Potato Mode · только клипы").strong().color(c.fg));
-                hint(
-                    ui,
-                    c,
-                    &format!(
-                        "720p30 · 8 Мбит/с · {}. Без автозаписи, анимаций и размытия. Звук и длина клипа сохраняются.",
-                        encoder::preset(cfg.encoder, true)
-                    ),
-                );
-            },
-            |ui| {
-                changed |= toggle(ui, &mut cfg.potato, c.accent);
-            },
-        );
-    });
-    if cfg.potato {
-        hint(
-            ui,
-            c,
-            "Включите повтор в разделе «Захват». Выключите Potato Mode, чтобы вернуть свои параметры видео.",
-        );
-        return changed;
-    }
-    let mut preset = cfg.clone();
-    profile(&mut preset);
-    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 120.), egui::Sense::hover());
-    crate::design::glass(ui, r, theme::mix(c.card, c.accent, 0.065), c.card, c.radius);
-    ui.painter().rect_stroke(r, c.radius, Stroke::new(1., c.line), egui::StrokeKind::Inside);
-    let button = egui::Rect::from_center_size(r.right_center() - vec2(109., 0.), vec2(178., 38.));
-    let usage = format!("Около {} с выбранными дорожками", per_hour(&preset));
-    let video = format!("{} · 20 Мбит/с", encoder::preset(cfg.encoder, false));
-    for (offset, text, size, heading, fg) in [
-        (27., "Стандартный профиль · 1080p60", 16., true, c.fg),
-        (50., video.as_str(), 13., false, c.sub),
-        (72., "Клип 30 с · AAC 320 / 128 / 192 кбит/с", 13., false, c.sub),
-        (94., usage.as_str(), 13., false, c.accent),
-    ] {
-        let rect = egui::Rect::from_min_size(
-            r.min + vec2(20., offset - 11.),
-            vec2((button.left() - r.left() - 34.).max(0.), 22.),
-        );
-        crate::design::clipped(ui, rect, text, size, heading, fg);
-    }
-    if crate::design::Action::new("Применить профиль", "")
-        .kind(crate::design::Kind::Primary)
-        .draw(ui, button, c, "apply-video-profile")
-        .clicked()
-    {
-        *cfg = preset;
-        changed = true;
-    }
+    let text = if cfg.potato {
+        "Только клипы · 8 Мбит/с. Анимации, размытие и автозапись выключены. Нажмите Potato ещё раз для возврата."
+    } else {
+        "Баланс · 20 Мбит/с. Качество · 35 Мбит/с. Лёгкий 60 · ускоренное кодирование при 25 Мбит/с."
+    };
+    hint(ui, c, text);
     changed
 }
 
@@ -287,7 +238,7 @@ fn video_controls(ui: &mut Ui, c: Colors, cfg: &mut Settings, changed: &mut bool
             },
             |ui| {
                 field(ui, c, "fps", &format!("{} кадр/с", cfg.fps), |ui| {
-                    for fps in [60, 30] {
+                    for fps in [120, 60, 30] {
                         *changed |= ui
                             .selectable_value(&mut cfg.fps, fps, format!("{fps} кадр/с"))
                             .changed();
@@ -385,14 +336,34 @@ fn format_choice(ui: &mut Ui, c: Colors, cfg: &mut Settings) -> bool {
     changed
 }
 
+fn advanced(ui: &mut Ui, state: &UiState, c: Colors, cfg: &mut Settings, changed: &mut bool) {
+    ui.add_space(5.);
+    egui::CollapsingHeader::new("Дополнительно · кодировщик и параметры видео")
+        .id_salt("advanced-video")
+        .show_unindented(ui, |ui| {
+            *changed |= encoder::picker(ui, c, state, cfg);
+            if !cfg.potato {
+                video_controls(ui, c, cfg, changed, state);
+                if ui
+                    .button("Стандартные параметры · 1080p60, 20 Мбит/с, 30 с")
+                    .on_hover_text("Также вернёт исходные битрейты звука. Профили игр останутся.")
+                    .clicked()
+                {
+                    profile(cfg);
+                    *changed = true;
+                }
+            }
+        });
+}
+
 pub fn render(ui: &mut Ui, state: &UiState, commands: &mut Vec<UiCommand>) {
     let mut cfg = state.settings.clone();
     let c = theme::colors(&cfg.theme, &cfg.accent);
-    let mut changed = modes(ui, c, &mut cfg, state);
+    let mut changed = modes(ui, c, &mut cfg);
+    advanced(ui, state, c, &mut cfg, &mut changed);
+    ui.add_space(6.);
+    changed |= super::games::render(ui, state, c, &mut cfg, commands);
     changed |= format_choice(ui, c, &mut cfg);
-    if !cfg.potato {
-        video_controls(ui, c, &mut cfg, &mut changed, state);
-    }
     ui.add_space(8.);
     title(ui, "Мгновенный повтор");
     card(ui, c, |ui| {
@@ -472,6 +443,7 @@ pub fn render(ui: &mut Ui, state: &UiState, commands: &mut Vec<UiCommand>) {
             "VOID создаёт отдельную папку для каждой игры. Ранее записанные файлы остаются на своих местах."
         },
     );
+    super::health::render(ui, state, c, commands);
     if changed {
         commands.push(UiCommand::UpdateSettings(Box::new(cfg)));
     }
@@ -498,7 +470,7 @@ mod tests {
                     id: "test".into(),
                     name: "Microphone Maono ".repeat(12),
                 });
-                let pos = if audio { pos2(width / 2., 90.) } else { pos2(width * 5. / 6., 26.) };
+                let pos = if audio { pos2(width / 2., 90.) } else { pos2(width * 7. / 8., 26.) };
                 let click = |pressed| Event::PointerButton {
                     pos,
                     pressed,

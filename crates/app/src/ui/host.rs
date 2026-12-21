@@ -53,6 +53,7 @@ pub(super) enum Request {
     Protected(u64),
     Message(String),
     Trim(PathBuf, f64, f64),
+    Share(PathBuf, f64, f64, u32, Option<u32>),
     Recover,
     Checked(bool, bool),
     Closing,
@@ -403,6 +404,9 @@ impl Host {
             return Err(e);
         }
         self.auto_seen = seen;
+        if let (Some(session), Some(live)) = (&self.session, &self.live) {
+            session.set_mic_muted(!self.settings.live_mic_enabled(live));
+        }
         if notice_changed {
             if self.settings.notifications {
                 self.say("Уведомления включены");
@@ -700,9 +704,9 @@ impl Host {
         let automatic = self.settings.source == Settings::AUTO_GAME;
         if automatic {
             let found = if self.replay.waiting {
-                self.replay.find(&sources)
+                self.replay.find_profiled(&sources, &self.settings.game_profiles)
             } else {
-                win::game::detect(&sources)
+                win::game::detect_with_profiles(&sources, &self.settings.game_profiles)
             };
             let Some(game) = found else {
                 ensure!(
@@ -726,7 +730,10 @@ impl Host {
             // handshake. The OS may already have reused the transient handle.
             ensure!(
                 cmd == CaptureCommand::Replay
-                    && self.replay.find(&sources).is_some_and(|s| s.id == self.settings.source),
+                    && self
+                        .replay
+                        .find_profiled(&sources, &self.settings.game_profiles)
+                        .is_some_and(|s| s.id == self.settings.source),
                 "Источник повтора изменился. Выберите его заново."
             );
         }
@@ -735,6 +742,7 @@ impl Host {
             .find(|x| x.id == profile.source)
             .context("Выберите доступное окно игры")?
             .clone();
+        profile.apply_game_video(&target);
         profile.validate(&target, |pid| sources.iter().any(|x| x.pid == pid))?;
         fs::create_dir_all(&self.settings.dir).context("Не удалось открыть папку записей")?;
         if target.monitor {
@@ -806,6 +814,29 @@ impl Host {
             + 2 * i32::from(self.status.recording)
             + 4 * i32::from(self.status.paused);
         win::set_tray_mode(mode);
+        let current = self.live.as_ref().unwrap_or(&self.settings);
+        let dot = if !self.settings.indicator || self.diagnostic || mode == 0 {
+            0
+        } else {
+            let state = if self.status.paused {
+                4
+            } else if self.replay.waiting || self.status.waiting || self.status.encoder.is_none() {
+                3
+            } else if self.status.recording {
+                2
+            } else {
+                1
+            };
+            state
+                | (u8::from(self.status.mic_lost || !self.settings.live_mic_enabled(current)) << 3)
+        };
+        win::desktop::set_indicator(
+            dot,
+            self.settings.indicator_corner,
+            self.settings.indicator_opacity,
+            if self.live.is_some() { self.selected } else { WindowHandle(0) },
+            current.source.starts_with("m:"),
+        );
         if self.save_at.is_some_and(|at| Instant::now() >= at)
             && let Err(e) = self.persist()
         {
@@ -818,7 +849,9 @@ impl Host {
         }
     }
     fn restore_replay(&mut self, sources: &[Source], auto_video: bool) {
-        let Some(found) = self.replay.find(sources) else { return };
+        let Some(found) = self.replay.find_profiled(sources, &self.settings.game_profiles) else {
+            return;
+        };
         if self.settings.source != Settings::AUTO_GAME {
             self.settings.source.clone_from(&found.id);
         }
@@ -921,6 +954,15 @@ impl Host {
                 self.invalidate_filter();
             }
             Request::Message(text) => self.say(text),
+            Request::Share(path, start, end, limit_mb, audio) => {
+                let tx = self.tx.clone().context("Канал экспорта закрыт")?;
+                files::Share { start, end, limit_mb, audio }.spawn(
+                    PathBuf::from(&self.settings.dir),
+                    path,
+                    tx,
+                )?;
+                self.say("Готовлю копию для Discord");
+            }
             Request::Trim(path, start, end) => {
                 let root = PathBuf::from(&self.settings.dir);
                 files::check_clip_path(&root, &path)?;

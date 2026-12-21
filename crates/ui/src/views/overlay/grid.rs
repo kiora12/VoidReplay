@@ -327,6 +327,33 @@ impl Drag {
     }
 }
 
+#[derive(Clone, Copy)]
+struct Motion {
+    at: f64,
+    start: Cards,
+    target: Cards,
+    work: Rect,
+    moved: usize,
+}
+
+impl Motion {
+    fn sample(self, now: f64, ctx: &Context) -> Cards {
+        let t = design::fraction((now - self.at) / 0.16).clamp(0., 1.);
+        let progress = 1. - (1. - t).powi(3);
+        let mut result = self.target;
+        for (i, dest) in self.target.iter() {
+            if self.moved != i
+                && let Some(src) = self.start.get(i)
+                && src != dest
+            {
+                result.set(i, Rect::from_min_size(src.min.lerp(dest.min, progress), dest.size()));
+            }
+        }
+        ctx.request_repaint_after(std::time::Duration::from_millis(12));
+        result
+    }
+}
+
 pub(super) fn arrange(
     app: &mut VoidUi,
     ctx: &Context,
@@ -335,8 +362,28 @@ pub(super) fn arrange(
     now: f64,
 ) -> Cards {
     let layout = &mut app.overlay_layout;
+    if layout.compact {
+        app.overlay_drag = None;
+        return Cards::default();
+    }
     let mut cards = Cards::restore(layout, work, factors);
-    let Some(mut drag) = app.overlay_drag.take() else { return cards };
+    let id = Id::unique("widget-settle");
+    let animate = layout.animate && !app.reduced_effects;
+    let Some(mut drag) = app.overlay_drag.take() else {
+        if animate
+            && !ctx.input(|i| i.pointer.any_down())
+            && let Some(motion) = ctx.data(|d| d.get_temp::<Motion>(id))
+            && motion.work == work
+            && (0.0..0.16).contains(&(now - motion.at))
+            && motion.target.iter().all(|(i, r)| {
+                cards.get(i).is_some_and(|v| v.min.distance(r.min) < 0.1 && v.size() == r.size())
+            })
+        {
+            return motion.sample(now, ctx);
+        }
+        ctx.data_mut(|d| d.remove::<Motion>(id));
+        return cards;
+    };
     let i = drag.index;
     let Some(source) = cards.get(i) else { return cards };
     let (pointer, held, released) = ctx.input(|input| {
@@ -363,6 +410,11 @@ pub(super) fn arrange(
     if released {
         plan.save(layout, work);
         ctx.request_repaint();
+        if animate && cards.iter().any(|(j, r)| j != i && plan.get(j) != Some(r)) {
+            let motion = Motion { at: now, start: cards, target: plan, work, moved: i };
+            ctx.data_mut(|d| d.insert_temp(id, motion));
+            return motion.sample(now, ctx);
+        }
         return plan;
     }
     if drag.swap != swap || !drag.moving(i) {

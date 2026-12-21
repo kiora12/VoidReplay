@@ -66,6 +66,11 @@ pub struct Settings {
     pub order: Vec<String>,
     pub auto: bool,
     pub auto_exe: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub game_profiles: Vec<crate::games::GameProfile>,
+    pub indicator: bool,
+    pub indicator_corner: u8,
+    pub indicator_opacity: u8,
     #[serde(flatten)]
     pub other: serde_json::Map<String, serde_json::Value>,
 }
@@ -112,6 +117,10 @@ impl Settings {
             order: ["replay", "clip", "record", "pause", "mark"].map(String::from).to_vec(),
             auto: false,
             auto_exe: String::new(),
+            game_profiles: Vec::new(),
+            indicator: false,
+            indicator_corner: 1,
+            indicator_opacity: 80,
             other: serde_json::Map::new(),
         }
     }
@@ -129,6 +138,22 @@ impl Settings {
             obj.remove("encoder");
         }
         let mut changed = obj.remove("long").is_some() || invalid;
+        if let Some(raw) = obj.get_mut("gameProfiles") {
+            use crate::games::GameProfile;
+            let mut profiles = Vec::new();
+            if let Some(items) = raw.as_array() {
+                for item in items.iter().take(GameProfile::LIMIT) {
+                    if let Ok(p) = serde_json::from_value::<GameProfile>(item.clone())
+                        && !p.path.is_empty()
+                        && p.path.len() <= 8192
+                        && !profiles.iter().any(|other: &GameProfile| other.matches(&p.path))
+                    {
+                        profiles.push(p);
+                    }
+                }
+            }
+            *raw = serde_json::to_value(profiles)?;
+        }
         changed |= obj.remove("after").is_some();
         changed |= !obj.contains_key("notifications");
         if let Some(hide) = obj.remove("hideFromCapture") {
@@ -178,7 +203,7 @@ impl Settings {
         chat_process_exists: impl Fn(u32) -> bool,
     ) -> Result<(), SettingsError> {
         if !matches!((self.width, self.height), (1920, 1080) | (1280, 720))
-            || !matches!(self.fps, 30 | 60)
+            || !matches!(self.fps, 30 | 60 | 120)
             || !(5..=80).contains(&self.mbps)
         {
             return Err(SettingsError::UnsupportedVideoProfile);
@@ -217,7 +242,7 @@ impl Settings {
         if self.audio == "off" {
             1
         } else if self.separate {
-            3 + usize::from(!self.mic.is_empty()) + usize::from(self.chat != 0)
+            3 + usize::from(self.mic_enabled()) + usize::from(self.chat != 0)
         } else {
             2
         }

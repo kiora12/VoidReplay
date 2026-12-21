@@ -38,6 +38,7 @@ missing_panics_doc = "allow"
 module_name_repetitions = "allow"
 
 [dependencies]
+nnnoiseless = { version = "=0.5.2", default-features = false }
 raw-window-handle = { workspace = true }
 rfd = { workspace = true }
 crossbeam-channel = { workspace = true }
@@ -73,8 +74,10 @@ windows = { workspace = true, features = [
     "Win32_Storage_FileSystem",
     "Win32_System_Com",
     "Win32_System_Com_StructuredStorage",
+    "Win32_System_DataExchange",
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
     "Win32_System_Performance",
     "Win32_System_SystemInformation",
     "Win32_System_Threading",

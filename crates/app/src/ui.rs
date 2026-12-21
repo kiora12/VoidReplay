@@ -25,9 +25,11 @@ use crate::{TEST_DATA, data_dir, default_output_dir, log};
 mod diagnostic;
 mod host;
 mod remote;
+mod report;
 mod transport;
 use host::Request;
 use remote::Client;
+mod management;
 mod player;
 mod player_check;
 mod thumbnails;
@@ -216,6 +218,7 @@ struct VoidApp {
     live: Option<Settings>,
     sources: Vec<Source>,
     mics: Vec<MicDevice>,
+    mic_check: Option<win::audio::MicCheck>,
     clips: Arc<Vec<ClipInfo>>,
     thumbs: Arc<Mutex<thumbnails::Thumbnails>>,
     filter_windows: Vec<WindowHandle>,
@@ -247,6 +250,7 @@ struct VoidApp {
     windows: Scan<(), Vec<Source>>,
     inputs: Scan<(), Vec<MicDevice>>,
     library: Scan<String, Catalog>,
+    shelf: management::Shelf,
     disk: Scan<String, (String, Option<u64>)>,
     player: Arc<Mutex<player::Hub>>,
     render_state: Option<Arc<eframe::egui_wgpu::RenderState>>,
@@ -279,6 +283,7 @@ impl VoidApp {
             live: None,
             sources: Vec::new(),
             mics: Vec::new(),
+            mic_check: None,
             clips: Arc::default(),
             thumbs: Arc::default(),
             filter_windows: Vec::new(),
@@ -313,6 +318,7 @@ impl VoidApp {
                 let (clips, partials) = files::gallery(Path::new(&dir));
                 Catalog { dir, clips, partials }
             }),
+            shelf: management::Shelf::load(),
             disk: Scan::new(|dir: String| {
                 let free = win::free_space(Path::new(&dir));
                 (dir, free)
@@ -402,6 +408,7 @@ impl VoidApp {
     }
 
     fn start_capture(&mut self, cmd: CaptureCommand, timestamp_us: i64) -> Result<()> {
+        self.cancel_mic_check();
         if let Some(client) = &self.remote {
             return client.send(Request::Capture(cmd, timestamp_us));
         }
@@ -445,6 +452,9 @@ impl VoidApp {
     }
 
     fn change_settings(&mut self, cfg: Settings) -> Result<()> {
+        if self.mic_check.as_ref().is_some_and(|check| !check.matches(&cfg)) {
+            self.cancel_mic_check();
+        }
         if self.remote.is_some() {
             return self.update_remote(cfg, false);
         }
@@ -614,6 +624,7 @@ impl VoidApp {
     }
 
     fn set_visible(&mut self, ctx: &egui::Context, visible: bool, overlay: bool) {
+        self.cancel_mic_check();
         if visible && overlay {
             if self.overlay {
                 if !win::desktop::passive_overlay(self.overlay_window) {
@@ -639,6 +650,7 @@ impl VoidApp {
             hub.close();
         }
         self.ui.set_player_fullscreen(ctx, false, false);
+        self.shelf.close();
         self.ui.reset_transient();
         if self.overlay {
             self.close_overlay(ctx, !visible);
@@ -775,22 +787,75 @@ impl VoidApp {
         Ok(())
     }
 
-    fn handle_command(&mut self, ctx: &egui::Context, cmd: UiCommand, ts: i64) -> Result<()> {
-        if let Some(client) = &self.remote {
-            match &cmd {
-                UiCommand::TestNotice => {
-                    return client.send(Request::Message("Уведомления включены".into()));
-                }
-                UiCommand::TrimClip { path, start, end } => {
-                    return client.send(Request::Trim(path.clone(), *start, *end));
-                }
-                UiCommand::RecoverPartials => return client.send(Request::Recover),
-                UiCommand::SetEditingHotkeys(editing) => client.send(Request::Editing(*editing))?,
-                UiCommand::Quit => client.send(Request::Quit)?,
-                _ => {}
+    // True when the host handles the whole command. Editing and quitting affect both processes.
+    fn handled_by_host(&self, cmd: &UiCommand) -> Result<bool> {
+        let Some(client) = &self.remote else { return Ok(false) };
+        let request = match cmd {
+            UiCommand::TestNotice => Request::Message("Уведомления включены".into()),
+            UiCommand::ShareClip { path, start, end, limit_mb, audio } => {
+                Request::Share(path.clone(), *start, *end, *limit_mb, *audio)
             }
+            UiCommand::TrimClip { path, start, end } => Request::Trim(path.clone(), *start, *end),
+            UiCommand::RecoverPartials => Request::Recover,
+            UiCommand::SetEditingHotkeys(editing) => Request::Editing(*editing),
+            UiCommand::Quit => Request::Quit,
+            _ => return Ok(false),
+        };
+        client.send(request)?;
+        Ok(!matches!(cmd, UiCommand::SetEditingHotkeys(_) | UiCommand::Quit))
+    }
+
+    fn copy_file(&mut self, path: &Path) -> Result<()> {
+        files::check_clip_path(Path::new(&self.settings.dir), path)?;
+        let owner = if self.overlay { self.overlay_window } else { self.panel };
+        win::clipboard::copy_file(owner, path)?;
+        self.say("Файл скопирован · вставьте его клавишами Ctrl+V");
+        Ok(())
+    }
+
+    fn share_clip(&mut self, path: PathBuf, options: files::Share) -> Result<()> {
+        options.spawn(PathBuf::from(&self.settings.dir), path, self.export_tx()?)?;
+        self.say("Готовлю копию для Discord");
+        Ok(())
+    }
+
+    fn trim_clip(&mut self, path: PathBuf, start: f64, end: f64) -> Result<()> {
+        let tx = self.export_tx()?;
+        let root = PathBuf::from(&self.settings.dir);
+        files::check_clip_path(&root, &path)?;
+        std::thread::spawn(move || {
+            let _ = tx.send(files::remux_in_library(&root, &path, Some((start, end))));
+        });
+        self.say("Сохраняю копию");
+        Ok(())
+    }
+
+    fn test_microphone(&mut self, start: bool) -> Result<()> {
+        self.cancel_mic_check();
+        if start {
+            ensure!(self.mic_check.is_none(), "Предыдущая проверка ещё завершается");
+            ensure!(
+                !self.status.active && !self.status.replay && TEST_DATA.get().is_none(),
+                "Для проверки микрофона выключите запись и повтор"
+            );
+            self.mic_check = Some(win::audio::MicCheck::start(&self.settings)?);
+        }
+        Ok(())
+    }
+
+    fn handle_command(&mut self, ctx: &egui::Context, cmd: UiCommand, ts: i64) -> Result<()> {
+        if self.handled_by_host(&cmd)? {
+            return Ok(());
         }
         match cmd {
+            UiCommand::SaveReport(content) => {
+                let path = report::save(&data_dir().join("Reports"), &content)?;
+                Command::new("explorer.exe").arg("/select,").arg(path).spawn()?;
+                if self.overlay {
+                    self.set_visible(ctx, false, false);
+                }
+            }
+            UiCommand::TestMicrophone(start) => self.test_microphone(start)?,
             UiCommand::TestNotice => {
                 ensure!(self.settings.notifications, "Сначала включите уведомления");
                 win::notice_target(WindowHandle(0), false);
@@ -800,6 +865,7 @@ impl VoidApp {
                 );
             }
             UiCommand::Refresh => self.refresh(),
+            UiCommand::Library(action) => self.manage(ctx, action)?,
             UiCommand::UpdateSettings(cfg) => self.change_settings(*cfg)?,
             UiCommand::SetEditingHotkeys(editing) => {
                 self.editing = editing;
@@ -814,6 +880,14 @@ impl VoidApp {
             UiCommand::Thumbnail(path) => {
                 if let Ok(mut thumbs) = self.thumbs.lock() {
                     thumbs.request(ctx, &self.clips, path);
+                }
+            }
+            UiCommand::Scrub(path, slot) => {
+                if self.visible
+                    && !self.settings.potato
+                    && let Ok(mut thumbs) = self.thumbs.lock()
+                {
+                    thumbs.seek_preview(ctx, &self.clips, path, slot);
                 }
             }
             UiCommand::SetAutostart(on) => {
@@ -844,15 +918,11 @@ impl VoidApp {
             UiCommand::OpenFolder => self.open_in_shell(ctx, None)?,
             UiCommand::PlayExternal(path) => self.open_in_shell(ctx, Some((&path, false)))?,
             UiCommand::ShowInFolder(path) => self.open_in_shell(ctx, Some((&path, true)))?,
-            UiCommand::TrimClip { path, start, end } => {
-                let tx = self.export_tx()?;
-                let root = PathBuf::from(&self.settings.dir);
-                files::check_clip_path(&root, &path)?;
-                std::thread::spawn(move || {
-                    let _ = tx.send(files::remux_in_library(&root, &path, Some((start, end))));
-                });
-                self.say("Сохраняю копию");
+            UiCommand::CopyFile(path) => self.copy_file(&path)?,
+            UiCommand::ShareClip { path, start, end, limit_mb, audio } => {
+                self.share_clip(path, files::Share { start, end, limit_mb, audio })?;
             }
+            UiCommand::TrimClip { path, start, end } => self.trim_clip(path, start, end)?,
             UiCommand::Player(control) => self.control(ctx, control),
             UiCommand::RecoverPartials => self.recover_local()?,
             UiCommand::SetOverlay(enabled) => self.set_visible(ctx, true, enabled),
@@ -886,6 +956,26 @@ impl VoidApp {
         }
         if commands.hide && !self.quitting {
             self.set_visible(ctx, false, false);
+        }
+    }
+
+    fn cancel_mic_check(&mut self) {
+        if self.mic_check.as_ref().is_some_and(win::audio::MicCheck::cancel) {
+            self.mic_check = None;
+        }
+    }
+
+    fn poll_mic_check(&mut self, ctx: &egui::Context) {
+        let Some(test) = &self.mic_check else { return };
+        let open = if self.overlay {
+            self.overlay_view.lock().is_ok_and(|view| view.active && view.ui.mic_panel_open(true))
+        } else {
+            self.visible && self.ui.mic_panel_open(false)
+        };
+        if !open || self.status.active || self.status.replay || !test.matches(&self.settings) {
+            self.cancel_mic_check();
+        } else if test.status().busy() {
+            ctx.request_repaint_after(Duration::from_millis(80));
         }
     }
 
@@ -930,6 +1020,9 @@ impl VoidApp {
     }
 
     fn poll_workers(&mut self) {
+        if self.shelf.poll(Path::new(&self.settings.dir)) {
+            self.gallery();
+        }
         if let Some(mics) = self.inputs.result() {
             self.mics = mics;
         }
@@ -1031,15 +1124,20 @@ impl VoidApp {
     }
 
     fn snapshot(&self, overlay: bool) -> UiState {
+        let (thumbnails, hover_preview) =
+            self.thumbs.lock().map(|t| (Arc::clone(&t.ids), t.preview())).unwrap_or_default();
         UiState {
             encoders: self.encoders.clone(),
             settings: self.settings.clone(),
             live: self.live.clone(),
             sources: self.sources.clone(),
             mics: self.mics.clone(),
+            mic_test: self.mic_check.as_ref().map(win::audio::MicCheck::status),
             clips: Arc::clone(&self.clips),
-            thumbnails: self.thumbs.lock().map(|t| Arc::clone(&t.ids)).unwrap_or_default(),
+            thumbnails,
+            hover_preview,
             total_clips: self.clips.len(),
+            storage: self.shelf.view.clone(),
             partials_count: if self.status.active { 0 } else { self.partials.len() },
             status: self.status.clone(),
             message: self.message.clone(),
@@ -1053,6 +1151,7 @@ impl VoidApp {
         }
     }
     fn shutdown(&mut self) {
+        self.mic_check = None;
         self.player = Arc::default();
         if let Some(client) = self.remote.take() {
             client.finish();
@@ -1122,6 +1221,7 @@ impl eframe::App for VoidApp {
             hub.poll(frame.wgpu_render_state(), self.ui.player_fullscreen());
         }
         self.poll_background(ctx);
+        self.poll_mic_check(ctx);
         if let Some(mut check) = self.player_check.take() {
             check.tick(self, ctx);
             self.player_check = Some(check);

@@ -10,6 +10,12 @@ use super::{
 
 const FORMAT: DirectXPixelFormat = DirectXPixelFormat::B8G8R8A8UIntNormalized;
 const DEPTH: i32 = 4;
+// Request at most two source updates per output frame. A full-period cap
+// would round 144 Hz down to 48 fps on a 60 fps target. FrameClock remains
+// authoritative and we can use the existing path on older versions of WGC.
+fn update_interval(fps: i32) -> windows::Foundation::TimeSpan {
+    windows::Foundation::TimeSpan { Duration: 5_000_000 / i64::from(fps.clamp(30, 120)) }
+}
 fn failed(action: &'static str) -> impl FnOnce(windows::core::Error) -> PlatformError {
     move |err| PlatformError::Win32 { action, detail: err.to_string() }
 }
@@ -72,6 +78,7 @@ impl Reader {
     pub(super) fn start(
         item: GraphicsCaptureItem,
         device: &IDirect3DDevice,
+        fps: i32,
         sink: &WorkerSink,
     ) -> Result<Self, PlatformError> {
         let size = item.Size().map_err(failed("GraphicsCaptureItem::Size"))?;
@@ -117,6 +124,7 @@ impl Reader {
                 .map_err(failed("FrameArrived"))?,
         );
         let requested = reader.session.SetIsBorderRequired(false).is_ok();
+        let _ = reader.session.SetMinUpdateInterval(update_interval(fps));
         reader.session.StartCapture().map_err(failed("StartCapture"))?;
         let borderless = requested && matches!(reader.session.IsBorderRequired(), Ok(false));
         let label = if borderless {
@@ -185,6 +193,13 @@ impl Reader {
 mod tests {
     use super::{PlatformError, poll};
     use windows::{Win32::Foundation::RO_E_CLOSED, core::Error};
+
+    #[test]
+    fn update_hint_allows_half_interval_and_high_refresh() {
+        assert_eq!(super::update_interval(30).Duration, 166_666);
+        assert_eq!(super::update_interval(60).Duration, 83_333);
+        assert_eq!(super::update_interval(120).Duration, 41_666);
+    }
 
     #[test]
     fn empty_pool_waits_but_closed_pool_reports_a_capture_failure() {
