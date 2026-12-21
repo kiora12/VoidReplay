@@ -432,15 +432,35 @@ mod tests {
     use super::*;
     #[cfg(windows)]
     #[test]
-    #[ignore = "requires Windows MediaPlayer, D3D11 and VOID_TEST_MEDIA"]
-    fn reopen_clips_on_the_same_worker() {
-        let path = std::path::PathBuf::from(std::env::var_os("VOID_TEST_MEDIA").unwrap());
+    #[ignore = "requires Windows MediaPlayer, D3D11 and VOID_STEP_MEDIA or VOID_TEST_MEDIA"]
+    fn frame_step_test_and_reopen_clips_on_the_same_worker() -> anyhow::Result<()> {
+        let _runtime = Player::ui_runtime()?;
+        let steps = std::env::var_os("VOID_STEP_MEDIA");
+        if steps.is_some() {
+            thread::spawn(step::tests::frame_step_test)
+                .join()
+                .map_err(|_| anyhow::anyhow!("frame step worker panicked"))??;
+        }
+        let path = std::path::PathBuf::from(
+            std::env::var_os("VOID_TEST_MEDIA")
+                .or(steps)
+                .ok_or_else(|| anyhow::anyhow!("VOID_TEST_MEDIA or VOID_STEP_MEDIA required"))?,
+        );
+        // Restart the entire worker, not just the decoder within a worker.
+        for count in [8, 1] {
+            reopen(&path, count);
+        }
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    fn reopen(path: &std::path::Path, count: u32) {
         let ctx = egui::Context::default();
         let mut hub = Hub::default();
         hub.command(&ctx, Cmd::Mute(true), false);
-        for n in 0..8 {
+        for n in 0..count {
             let at_secs = f64::from(n % 2);
-            hub.command(&ctx, Cmd::Open { path: path.clone(), at_secs }, false);
+            hub.command(&ctx, Cmd::Open { path: path.to_owned(), at_secs }, false);
             let worker = hub.worker.as_ref().unwrap();
             let start = Instant::now();
             loop {

@@ -125,7 +125,7 @@ impl Timeline {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     #[test]
     fn vfr_times_clip_at_edges_and_recentre_incomplete_windows() {
@@ -147,9 +147,7 @@ mod tests {
     }
 
     #[cfg(windows)]
-    #[test]
-    #[ignore = "requires VOID_STEP_MEDIA VFR pattern, D3D11 and FFmpeg"]
-    fn frame_step_test() -> Result<()> {
+    pub(in crate::ui::player) fn frame_step_test() -> Result<()> {
         let path = PathBuf::from(std::env::var_os("VOID_STEP_MEDIA").context("VOID_STEP_MEDIA")?);
         let mut p = Player::open(&path, 0.)?;
         p.mute(true)?;

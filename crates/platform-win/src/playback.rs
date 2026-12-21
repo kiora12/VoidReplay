@@ -75,6 +75,7 @@ mod imp {
                     IDXGISurface,
                 },
             },
+            System::Com::{CO_MTA_USAGE_COOKIE, CoDecrementMTAUsage, CoIncrementMTAUsage},
             System::WinRT::{
                 Direct3D11::CreateDirect3D11SurfaceFromDXGISurface, RO_INIT_MULTITHREADED,
                 RoInitialize, RoUninitialize,
@@ -91,6 +92,16 @@ mod imp {
     const FAILED: u8 = 2;
     const ENDED: u8 = 4;
     const FRAME: u8 = 8;
+
+    struct MediaRuntime(CO_MTA_USAGE_COOKIE);
+
+    impl Drop for MediaRuntime {
+        fn drop(&mut self) {
+            // SAFETY: this unique guard owns one successful increment. Drop
+            // runs when the UI loop returns, before process shutdown.
+            let _ = unsafe { CoDecrementMTAUsage(self.0) };
+        }
+    }
 
     #[derive(Debug)]
     struct Apartment(PhantomData<Rc<()>>);
@@ -314,6 +325,15 @@ mod imp {
     }
 
     impl Player {
+        /// Hold once around the UI loop. WinRT factories cached by windows-rs
+        /// must remain valid across playback worker restarts. This neither
+        /// retains a decoder nor forces the window thread into an explicit MTA.
+        pub fn ui_runtime() -> Result<impl Drop> {
+            // SAFETY: called outside DLL initialization. The returned guard
+            // balances the increment on every exit from the frontend.
+            Ok(MediaRuntime(unsafe { CoIncrementMTAUsage() }?))
+        }
+
         /// Keep WinRT alive across clip changes on the playback thread.
         /// Drop the guard on this thread after releasing the last player.
         pub fn worker_runtime() -> Result<impl Drop> {

@@ -1376,6 +1376,8 @@ pub(crate) fn launch() -> Result<()> {
         let _ = TEST_DATA.set(dir);
     }
     let player_check = player_check::Check::from_args(&args)?;
+    #[cfg(windows)]
+    let _media_runtime = win::playback::Player::ui_runtime()?;
     let start = bootstrap.as_ref().filter(|(_, _, overlay)| *overlay).map(|_| true);
     let mut options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()

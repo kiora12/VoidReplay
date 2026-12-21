@@ -1485,46 +1485,58 @@ mod imp {
             mode.arm(now_ms);
             if desktop {
                 mode.presented();
+                #[cfg(test)]
+                mode_test::count_desktop_read();
             }
             captured = captured.saturating_add(1);
-            let result = frame.convert(&mut pipeline, &clock, sink);
-            drop(frame);
-            if matches!(result, Err(PlatformError::StaleSurface)) {
-                // The monitor identity and rectangle may already be current.
-                // Reopen only the reader, keeping the encoder and ring intact.
-                let since = *stale_since.get_or_insert(now_ms);
-                if now_ms.saturating_sub(since) >= 5_000 {
-                    return Err(PlatformError::StaleSurface);
-                }
-                if since == now_ms {
-                    log("Смена разрешения · пропускаю кадр старого размера".into());
-                }
-                sink.emit_event(CaptureEvent::VideoResize);
-                if source.monitor {
-                    restart = true;
-                } else if let Input::Windows(wgc) = reader {
-                    wgc.recreate(&pipeline.wgc_device, wgc.size, sink)?;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(30));
-                continue;
-            }
-            if source.monitor
-                && let Err(error) = &result
-            {
-                // A WGC frame can still reference the old texture during a display
-                // transition. Retry only on evidence of a source change, never
-                // on an arbitrary encoder or allocation failure.
-                if let Some(id) = &identity
-                    && (id.current(current_display) != display || reader.closed())
-                {
-                    log(format!("Изменение размера кадра · {error}"));
-                    restart = true;
+            let (slot, pts_us) = match frame.convert(&mut pipeline, &clock, sink) {
+                Ok(Some(value)) => value,
+                Ok(None) => continue,
+                Err(PlatformError::StaleSurface) => {
+                    drop(frame);
+                    // The monitor identity and rectangle may already be current.
+                    // Reopen only the reader, keeping the encoder and ring intact.
+                    let since = *stale_since.get_or_insert(now_ms);
+                    if now_ms.saturating_sub(since) >= 5_000 {
+                        return Err(PlatformError::StaleSurface);
+                    }
+                    if since == now_ms {
+                        log("Смена разрешения · пропускаю кадр старого размера".into());
+                    }
                     sink.emit_event(CaptureEvent::VideoResize);
+                    if source.monitor {
+                        restart = true;
+                    } else if let Input::Windows(wgc) = reader {
+                        wgc.recreate(&pipeline.wgc_device, wgc.size, sink)?;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(30));
                     continue;
                 }
-            }
-            let Some((slot, pts_us)) = result? else {
-                continue;
+                Err(error) => {
+                    drop(frame);
+                    // A WGC frame can still reference the old texture during a display
+                    // transition. Retry only on evidence of a source change, never
+                    // on an arbitrary encoder or allocation failure.
+                    if source.monitor
+                        && let Some(id) = &identity
+                        && (id.current(current_display) != display || reader.closed())
+                    {
+                        log(format!("Изменение размера кадра · {error}"));
+                        restart = true;
+                        sink.emit_event(CaptureEvent::VideoResize);
+                        continue;
+                    }
+                    return Err(error);
+                }
+            };
+            // Return WGC surfaces immediately. DXGI coalesces desktop changes
+            // while we own the frame, so release it just before the next read.
+            let lease = match frame {
+                input::Frame::Windows(wgc, _) => {
+                    drop(wgc);
+                    None
+                }
+                input::Frame::Desktop(dxgi) => Some(dxgi),
             };
             stale_since = None;
             pipeline.encoder.submit(slot, pts_us, &mut |pkt| {
@@ -1551,6 +1563,13 @@ mod imp {
             last_submit_ms = now_ms;
             rearmed = false;
             submitted = submitted.saturating_add(1);
+            if lease.is_some() && !sink.is_stopped() && !sink.in_standby() {
+                let wait = clock.wait_us(crate::desktop::now());
+                if wait >= 1000 {
+                    std::thread::sleep(std::time::Duration::from_micros(wait));
+                }
+            }
+            drop(lease);
         }
         drop(input);
         pipeline.encoder.finish(&mut |pkt| {

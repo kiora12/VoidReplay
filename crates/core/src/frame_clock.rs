@@ -40,7 +40,24 @@ impl FrameClock {
         let period = i128::from(Self::PERIOD);
         // Choose the closest output time slot. A source at 60 Hz with ±3 ms
         // jitter must not lose every early frame and fall to 30 Hz.
-        scaled.saturating_add(period / 2) >= i128::from(self.next) && delta_scaled >= period / 2
+        // Integer timestamps on a 2:1 display straddle the half-frame boundary
+        // by <1 us. Keep the later of two equidistant samples. Allow the same
+        // rounding error when the source catches up after a late sample.
+        let rounding = i128::from(self.fps);
+        scaled + period / 2 >= i128::from(self.next) + rounding
+            && delta_scaled + rounding >= period / 2
+    }
+
+    /// Delay for a latest-frame source only. Wake a quarter frame before the
+    /// next slot, accounting for time already spent on the GPU and encoder.
+    #[must_use]
+    pub fn wait_us(&self, now_us: i64) -> u64 {
+        let Some(prev) = self.previous else { return 0 };
+        if now_us < prev || now_us <= 0 {
+            return 0;
+        }
+        let wake = self.next.saturating_sub(Self::PERIOD / 4) / self.fps;
+        u64::try_from(wake.saturating_sub(now_us).min(15_000)).unwrap_or_default()
     }
 
     pub const fn submit(&mut self, pts_us: i64) {
@@ -69,6 +86,63 @@ mod tests {
             }
         }
         assert!((35_999..=36_001).contains(&accepted), "accepted={accepted}");
+    }
+
+    #[test]
+    fn double_rate_source_keeps_even_intervals_across_rounding_phases() {
+        for fps in [30, 60, 120] {
+            for phase in 0..3 {
+                let mut clock = FrameClock::new(fps);
+                let mut accepted = 0;
+                for step in 0..60 * fps {
+                    let pts = (step + phase) * 1_000_000 / (2 * fps);
+                    if clock.ready(pts) {
+                        if let Some(prev) = clock.previous {
+                            let delta = pts - prev;
+                            assert!(
+                                (delta * fps - 1_000_000).abs() <= fps,
+                                "{fps} fps, phase {phase}, interval {delta} us"
+                            );
+                        }
+                        clock.submit(pts);
+                        accepted += 1;
+                    }
+                }
+                assert_eq!(accepted, 30 * fps);
+            }
+        }
+    }
+
+    #[test]
+    fn recovers_on_the_next_tick_after_a_delayed_frame() {
+        for phase in 0..3 {
+            let mut clock = FrameClock::new(60);
+            let mut accepted = 0;
+            for step in 0..1800_i64 {
+                let pts = (step * 2 + phase + i64::from(step % 12 == 1)) * 1_000_000 / 120;
+                if clock.ready(pts) {
+                    clock.submit(pts);
+                    accepted += 1;
+                }
+            }
+            assert_eq!(accepted, 1800, "phase {phase}");
+        }
+    }
+
+    #[test]
+    fn wait_accounts_for_processing_and_never_extends_a_stall() {
+        let mut clock = FrameClock::new(60);
+        assert_eq!(clock.wait_us(20_000), 0);
+        clock.submit(20_000);
+        assert_eq!(clock.wait_us(19_999), 0);
+        assert_eq!(clock.wait_us(21_000), 11_500);
+        assert_eq!(clock.wait_us(33_000), 0);
+        assert_eq!(clock.wait_us(90_000), 0);
+        clock.submit(100_000);
+        assert_eq!(clock.wait_us(110_000), 2_500);
+        let mut slow = FrameClock::new(30);
+        slow.submit(10_000);
+        assert_eq!(slow.wait_us(10_001), 15_000);
     }
 
     #[test]
