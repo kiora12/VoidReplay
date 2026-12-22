@@ -5,6 +5,7 @@ use super::{
     IGraphicsCaptureItemInterop, Pipeline, PlatformError, SizeInt32, WorkerSink,
     duplication::{DesktopFrame, Duplication},
     monitor::Presentation,
+    motion::MonitorWatch,
     wgc,
 };
 use std::{
@@ -27,9 +28,9 @@ pub(super) fn monitor_item(
         .map_err(|e| PlatformError::Win32 { action: "CreateForMonitor", detail: e.to_string() })
 }
 
-/// Only used for a user-selected monitor. A passive UI over a fullscreen game
-/// must not force a return to WGC, which can keep delivering the last desktop
-/// image with fresh timestamps. The sharing barrier in `retire()` still applies.
+/// Only used for a user-selected monitor. Reopen WGC across fullscreen
+/// transitions, even if the output geometry did not change. A frozen session
+/// is replaced with duplication and stays there until the next transition.
 #[derive(Default)]
 pub(super) struct DesktopMode {
     retry_at: u64,
@@ -42,16 +43,31 @@ pub(super) struct DesktopMode {
 }
 
 impl DesktopMode {
+    pub(super) fn reopen(&self, next: Presentation) -> bool {
+        (self.presentation == Presentation::Exclusive) != (next == Presentation::Exclusive)
+    }
+
+    pub(super) fn needs_watch(&self) -> bool {
+        self.presentation == Presentation::Exclusive && !self.fallback
+    }
+
     pub(super) fn prefer_dxgi(&mut self, presentation: Presentation, now: u64) -> bool {
         if self.presentation != presentation {
             *self = Self { presentation, last_image: now, ..Self::default() };
         }
-        (presentation == Presentation::Exclusive || self.fallback) && now >= self.retry_at
+        #[cfg(test)]
+        if self.needs_watch() && super::mode_test::refuse_wgc() {
+            self.starved();
+        }
+        self.fallback && now >= self.retry_at
     }
 
-    /// Only try a second backend once per borderless session. In exclusive
-    /// mode WGC can keep returning a stale desktop with fresh timestamps.
+    /// Do not oscillate between sources. A frozen exclusive session must
+    /// not be selected again just because duplication also has a slow spell.
     pub(super) const fn starved(&mut self) -> bool {
+        if matches!(self.presentation, Presentation::Exclusive) {
+            return !std::mem::replace(&mut self.fallback, true);
+        }
         if !matches!(self.presentation, Presentation::Borderless) || self.probed {
             return false;
         }
@@ -71,8 +87,10 @@ impl DesktopMode {
         };
         self.refusals = self.refusals.saturating_add(1);
         self.retry_at = now.saturating_add(delay);
-        self.probed |= self.fallback;
-        self.fallback = false;
+        if !matches!(self.presentation, Presentation::Exclusive) {
+            self.probed |= self.fallback;
+            self.fallback = false;
+        }
     }
 
     pub(super) const fn presented(&mut self) {
@@ -82,8 +100,10 @@ impl DesktopMode {
 
     pub(super) const fn lost(&mut self, now: u64) {
         self.retry_at = now.saturating_add(700);
-        self.probed |= self.fallback;
-        self.fallback = false;
+        if !matches!(self.presentation, Presentation::Exclusive) {
+            self.probed |= self.fallback;
+            self.fallback = false;
+        }
     }
 
     pub(super) const fn arm(&mut self, now: u64) {
@@ -275,7 +295,9 @@ impl Frame<'_> {
         pipeline: &mut Pipeline,
         clock: &FrameClock,
         sink: &WorkerSink,
-    ) -> Result<Option<(usize, i64)>, PlatformError> {
+        watch: Option<&mut MonitorWatch>,
+        now: u64,
+    ) -> Result<Option<(usize, i64, bool)>, PlatformError> {
         let (size, pts_us) = match self {
             Self::Windows(frame, size) => (*size, frame.timestamp()),
             Self::Desktop(frame) => (frame.size, frame.pts_us),
@@ -305,11 +327,18 @@ impl Frame<'_> {
             return Ok(None);
         };
         let gpu = &pipeline.gpu;
-        match self {
-            Self::Windows(frame, _) => pipeline.converter.convert(gpu, &frame.texture()?, slot)?,
-            Self::Desktop(frame) => pipeline.converter.convert(gpu, &frame.texture, slot)?,
-        }
-        Ok(Some((slot, pts_us)))
+        let stalled = match self {
+            Self::Windows(frame, _) => {
+                let texture = frame.texture()?;
+                pipeline.converter.convert(gpu, &texture, slot)?;
+                watch.is_some_and(|guard| guard.stalled(gpu, &texture, size, now))
+            }
+            Self::Desktop(frame) => {
+                pipeline.converter.convert(gpu, &frame.texture, slot)?;
+                false
+            }
+        };
+        Ok(Some((slot, pts_us, stalled)))
     }
 }
 
@@ -354,11 +383,18 @@ mod tests {
     }
 
     #[test]
-    fn exclusive_monitor_prefers_dxgi_until_alt_tab_or_backend_failure() {
+    fn fullscreen_reopens_and_keeps_dxgi_after_a_stale_image_until_alt_tab() {
         use Presentation::{Desktop, Exclusive};
         let mut mode = DesktopMode::default();
         assert!(!mode.prefer_dxgi(Desktop, 0));
-        assert!(mode.prefer_dxgi(Exclusive, 180));
+        assert!(mode.reopen(Exclusive));
+        assert!(!mode.prefer_dxgi(Exclusive, 180));
+        assert!(!mode.reopen(Exclusive));
+        assert!(mode.needs_watch());
+        assert!(mode.starved());
+        assert!(!mode.needs_watch());
+        assert!(mode.prefer_dxgi(Exclusive, 190));
+        assert!(!mode.starved());
         mode.lost(200);
         assert!(!mode.prefer_dxgi(Exclusive, 899));
         assert!(mode.prefer_dxgi(Exclusive, 900));
@@ -366,8 +402,11 @@ mod tests {
         assert!(!mode.prefer_dxgi(Exclusive, 1_399));
         assert!(mode.prefer_dxgi(Exclusive, 1_400));
         mode.unavailable(6_000);
+        assert!(mode.reopen(Desktop));
         assert!(!mode.prefer_dxgi(Desktop, 6_050));
-        assert!(mode.prefer_dxgi(Exclusive, 6_100));
+        assert!(!mode.needs_watch());
+        assert!(!mode.prefer_dxgi(Exclusive, 6_100));
+        assert!(mode.needs_watch());
     }
 
     #[test]
@@ -375,6 +414,8 @@ mod tests {
         use Presentation::Exclusive;
         let mut mode = DesktopMode::default();
         let mut time = 0;
+        assert!(!mode.prefer_dxgi(Exclusive, time));
+        assert!(mode.starved());
         assert!(mode.prefer_dxgi(Exclusive, time));
         for delay in [450, 900, 1_800, 5_000, 5_000] {
             mode.unavailable(time);
@@ -398,7 +439,8 @@ mod tests {
         assert!(!mode.prefer_dxgi(Borderless, 6_000));
         assert!(!mode.starved());
         assert!(!mode.prefer_dxgi(Borderless, 9_000));
-        assert!(mode.prefer_dxgi(Exclusive, 10_000));
+        assert!(!mode.prefer_dxgi(Exclusive, 10_000));
+        assert!(mode.starved());
         assert!(!mode.starved());
         assert!(!mode.prefer_dxgi(Desktop, 11_000));
         assert!(!mode.starved());

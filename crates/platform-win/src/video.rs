@@ -140,6 +140,7 @@ mod imp {
     mod input;
     #[cfg(test)]
     mod mode_test;
+    mod motion;
     mod wgc;
     use super::{adapters, duplication, monitor, selection};
     use crate::{capture::WorkerSink, error::PlatformError};
@@ -1322,6 +1323,7 @@ mod imp {
         let mut next_health = started.saturating_add(1000);
         let mut next_mode = started;
         let mut mode = input::DesktopMode::default();
+        let mut watch = None;
         let mut cadence = input::Cadence::default();
         let mut next_warning = started;
         let mut stale_since = None;
@@ -1335,6 +1337,8 @@ mod imp {
         let mut source_closed = false;
         let mut restart = false;
         let mut restarts_total = 0_u32;
+        #[cfg(test)]
+        let mut timings = mode_test::Timings::default();
         while !sink.is_stopped() {
             // SAFETY: reads monotonic tick count.
             let now_ms = unsafe { GetTickCount64() };
@@ -1383,6 +1387,7 @@ mod imp {
                 next_health = now_ms.saturating_add(1000);
             }
             if sink.in_standby() {
+                watch = None;
                 cadence = input::Cadence::default();
                 mode.arm(now_ms);
                 std::thread::sleep(std::time::Duration::from_millis(150));
@@ -1417,11 +1422,15 @@ mod imp {
                     continue;
                 };
                 if changed {
+                    if display != Some(screen) {
+                        mode = input::DesktopMode::default();
+                    }
                     current_display = screen.handle;
                     display = Some(screen);
                     check_sdr(&dxgi, current_display)?;
                 }
                 let state = presentation(screen);
+                let reopen = mode.reopen(state);
                 let mut desired = mode.prefer_dxgi(state, now_ms);
                 let desktop = input.as_ref().is_some_and(Input::desktop);
                 let stalled = state != monitor::Presentation::Desktop
@@ -1433,7 +1442,8 @@ mod imp {
                     }
                     log("Нет новых кадров при активном вводе, переподключаю монитор".into());
                 }
-                if changed || desired != desktop || stalled {
+                if changed || desired != desktop || stalled || reopen {
+                    watch = None;
                     if let Some(old) = input.take() {
                         old.retire(sink)?;
                     }
@@ -1442,6 +1452,11 @@ mod imp {
                     }
                     match Input::monitor(screen, desired, &interop, &dxgi, &pipeline, sink) {
                         Ok(next) => {
+                            // The same dimensions can now refer to a texture from a
+                            // different API. Give zero-copy conversion another try.
+                            let src = pipeline.converter.size;
+                            pipeline.converter.try_direct =
+                                (src.Width & 1) == 0 && (src.Height & 1) == 0;
                             mode.arm(now_ms);
                             cadence = input::Cadence::default();
                             if !next.desktop() && desired {
@@ -1456,6 +1471,11 @@ mod imp {
                             rearmed = false;
                         }
                         Err(error) => {
+                            if mode.needs_watch() && mode.starved() {
+                                log(format!("Не удалось открыть WGC · {error} · пробую DXGI"));
+                                next_mode = now_ms;
+                                continue;
+                            }
                             if now_ms.saturating_sub(*unavailable.get_or_insert(now_ms)) > 4000 {
                                 return Err(error);
                             }
@@ -1468,6 +1488,17 @@ mod imp {
 
             let Some(reader) = input.as_mut() else { continue };
             let desktop = reader.desktop();
+            if mode.needs_watch() && !desktop && watch.is_none() {
+                watch = motion::MonitorWatch::new(&pipeline.gpu);
+                if watch.is_none() {
+                    mode.starved();
+                    next_mode = now_ms;
+                    log("Проверка кадров WGC недоступна · пробую DXGI".into());
+                    continue;
+                }
+            }
+            #[cfg(test)]
+            let read_time = crate::desktop::now();
             let frame = match reader.next(&pipeline, source.monitor, sink) {
                 Ok(Some(frame)) => frame,
                 Ok(None) => continue,
@@ -1475,6 +1506,8 @@ mod imp {
                     log(format!("Смена режима захвата · {error}"));
                     if desktop {
                         mode.lost(now_ms);
+                    } else if mode.needs_watch() {
+                        mode.starved();
                     }
                     restart = true;
                     std::thread::sleep(std::time::Duration::from_millis(60));
@@ -1489,46 +1522,49 @@ mod imp {
                 mode_test::count_desktop_read();
             }
             captured = captured.saturating_add(1);
-            let (slot, pts_us) = match frame.convert(&mut pipeline, &clock, sink) {
-                Ok(Some(value)) => value,
-                Ok(None) => continue,
-                Err(PlatformError::StaleSurface) => {
-                    drop(frame);
-                    // The monitor identity and rectangle may already be current.
-                    // Reopen only the reader, keeping the encoder and ring intact.
-                    let since = *stale_since.get_or_insert(now_ms);
-                    if now_ms.saturating_sub(since) >= 5_000 {
-                        return Err(PlatformError::StaleSurface);
-                    }
-                    if since == now_ms {
-                        log("Смена разрешения · пропускаю кадр старого размера".into());
-                    }
-                    sink.emit_event(CaptureEvent::VideoResize);
-                    if source.monitor {
-                        restart = true;
-                    } else if let Input::Windows(wgc) = reader {
-                        wgc.recreate(&pipeline.wgc_device, wgc.size, sink)?;
-                    }
-                    std::thread::sleep(std::time::Duration::from_millis(30));
-                    continue;
-                }
-                Err(error) => {
-                    drop(frame);
-                    // A WGC frame can still reference the old texture during a display
-                    // transition. Retry only on evidence of a source change, never
-                    // on an arbitrary encoder or allocation failure.
-                    if source.monitor
-                        && let Some(id) = &identity
-                        && (id.current(current_display) != display || reader.closed())
-                    {
-                        log(format!("Изменение размера кадра · {error}"));
-                        restart = true;
+            #[cfg(test)]
+            let received_at = crate::desktop::now();
+            let (slot, pts_us, still) =
+                match frame.convert(&mut pipeline, &clock, sink, watch.as_mut(), now_ms) {
+                    Ok(Some(value)) => value,
+                    Ok(None) => continue,
+                    Err(PlatformError::StaleSurface) => {
+                        drop(frame);
+                        // The monitor identity and rectangle may already be current.
+                        // Reopen only the reader, keeping the encoder and ring intact.
+                        let since = *stale_since.get_or_insert(now_ms);
+                        if now_ms.saturating_sub(since) >= 5_000 {
+                            return Err(PlatformError::StaleSurface);
+                        }
+                        if since == now_ms {
+                            log("Смена разрешения · пропускаю кадр старого размера".into());
+                        }
                         sink.emit_event(CaptureEvent::VideoResize);
+                        if source.monitor {
+                            restart = true;
+                        } else if let Input::Windows(wgc) = reader {
+                            wgc.recreate(&pipeline.wgc_device, wgc.size, sink)?;
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(30));
                         continue;
                     }
-                    return Err(error);
-                }
-            };
+                    Err(error) => {
+                        drop(frame);
+                        // A WGC frame can still reference the old texture during a display
+                        // transition. Retry only on evidence of a source change, never
+                        // on an arbitrary encoder or allocation failure.
+                        if source.monitor
+                            && let Some(id) = &identity
+                            && (id.current(current_display) != display || reader.closed())
+                        {
+                            log(format!("Изменение размера кадра · {error}"));
+                            restart = true;
+                            sink.emit_event(CaptureEvent::VideoResize);
+                            continue;
+                        }
+                        return Err(error);
+                    }
+                };
             // Return WGC surfaces immediately. DXGI coalesces desktop changes
             // while we own the frame, so release it just before the next read.
             let lease = match frame {
@@ -1539,10 +1575,18 @@ mod imp {
                 input::Frame::Desktop(dxgi) => Some(dxgi),
             };
             stale_since = None;
+            #[cfg(test)]
+            let converted_time = crate::desktop::now();
             pipeline.encoder.submit(slot, pts_us, &mut |pkt| {
                 sink.emit_packet(TrackId::Video, pkt.pts_us, pkt.duration_us, pkt.is_idr, pkt.data);
             })?;
             clock.submit(pts_us);
+            if still && mode.starved() {
+                log("WGC · изображение не меняется · пробую DXGI на том же мониторе".into());
+                next_mode = now_ms;
+            }
+            #[cfg(test)]
+            timings.submit(pts_us, read_time, received_at, converted_time, crate::desktop::now());
             if let Some(slow) = cadence.observe(pts_us, fps)
                 && crate::capture::idle_ms().is_some_and(|ms| ms < 1000)
             {

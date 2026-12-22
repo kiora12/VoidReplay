@@ -104,7 +104,12 @@ mod imp {
     use crate::error::PlatformError;
 
     const HOST_CLASS: PCWSTR = w!("VoidReplayHostV1");
-    const HOST_TITLE: PCWSTR = w!("VoidReplay.Instance.0.1.24");
+    fn host_title() -> PCWSTR {
+        static TITLE: std::sync::LazyLock<Vec<u16>> = std::sync::LazyLock::new(|| {
+            wide(concat!("VoidReplay.Instance.", env!("CARGO_PKG_VERSION")))
+        });
+        PCWSTR(TITLE.as_ptr())
+    }
     const TRAY_CALLBACK_MSG: u32 = WM_APP + 10;
     const ACTIVATE_EXISTING_MSG: u32 = WM_APP + 11;
     const WAKE_MSG: u32 = WM_APP + 12;
@@ -175,7 +180,7 @@ mod imp {
             if last_err == ERROR_ALREADY_EXISTS {
                 let open_overlay = request?;
                 // SAFETY: searches for our own host window by class and title.
-                if let Ok(existing) = unsafe { FindWindowW(HOST_CLASS, HOST_TITLE) } {
+                if let Ok(existing) = unsafe { FindWindowW(HOST_CLASS, host_title()) } {
                     let mut pid = 0_u32;
                     // SAFETY: queries owner PID of the existing host window.
                     let _ = unsafe { GetWindowThreadProcessId(existing, Some(&raw mut pid)) };
@@ -1342,7 +1347,7 @@ mod imp {
                 unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) }
             };
             let hinst = register_desktop_class()?;
-            let title = if diagnostic { w!("VOID test") } else { HOST_TITLE };
+            let title = if diagnostic { w!("VOID test") } else { host_title() };
             // SAFETY: creates hidden popup host window for tray and hotkey messages.
             let host = unsafe {
                 CreateWindowExW(

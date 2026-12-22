@@ -331,8 +331,15 @@ mod imp {
                 assert!(!upgrade(&dir, &new, "0.1.19")?);
                 assert!(!upgrade(&dir, &old, "0.1.9")?);
                 assert!(enabled(&dir, &new)?);
-                let next = package("0.2.0");
-                assert!(upgrade(&dir, &next, "0.2.0")?);
+                for version in ["0.1.24", "0.17.4", "0.18.0"] {
+                    let exe = package(version);
+                    assert!(upgrade(&dir, &exe, version)?);
+                    assert!(enabled(&dir, &exe)?);
+                    assert!(!upgrade(&dir, &exe, version)?);
+                }
+                let next = package("0.18.0");
+                assert!(!upgrade(&dir, &package("0.17.99"), "0.17.99")?);
+                assert!(!upgrade(&dir, &package("0.2.0"), "0.2.0")?);
                 assert!(enabled(&dir, &next)?);
                 configure(&dir, &next, false)?;
                 assert!(install(&dir, &next, Some(&new)).is_err());

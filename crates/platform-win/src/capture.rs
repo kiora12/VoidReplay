@@ -12,7 +12,7 @@ use std::{
     time::Duration,
 };
 
-use crossbeam_channel::Sender;
+use crossbeam_channel::{SendTimeoutError, Sender, TrySendError};
 use void_core::{Budget, CaptureEvent, Packet, Settings, Source, Track};
 
 use crate::{audio, video};
@@ -20,11 +20,12 @@ use crate::{audio, video};
 /// Join the Windows multimedia scheduler only for the lifetime of a
 /// dedicated capture worker. MMCSS may be disabled on this computer.
 #[cfg(windows)]
-struct MediaTask(windows::Win32::Foundation::HANDLE);
+#[derive(Debug)]
+pub(crate) struct MediaTask(windows::Win32::Foundation::HANDLE);
 
 #[cfg(windows)]
 impl MediaTask {
-    fn register(name: windows::core::PCWSTR) -> Option<Self> {
+    pub(crate) fn register(name: windows::core::PCWSTR) -> Option<Self> {
         use windows::Win32::System::Threading::AvSetMmThreadCharacteristicsW;
         let mut index = 0;
         // SAFETY: Both callers pass static, terminated task names. The index
@@ -80,6 +81,7 @@ pub enum CaptureMsg {
 pub(crate) struct WorkerSink {
     tx: Sender<CaptureMsg>,
     stop: Arc<AtomicBool>,
+    overrun: AtomicBool,
     #[cfg_attr(not(windows), allow(dead_code))]
     standby: Arc<AtomicBool>,
     #[cfg_attr(not(windows), allow(dead_code))]
@@ -87,14 +89,23 @@ pub(crate) struct WorkerSink {
 }
 
 impl WorkerSink {
+    const fn new(
+        tx: Sender<CaptureMsg>,
+        stop: Arc<AtomicBool>,
+        budget: Budget,
+        standby: Arc<AtomicBool>,
+    ) -> Self {
+        Self { tx, stop, overrun: AtomicBool::new(false), budget, standby }
+    }
+
     #[cfg(windows)]
     pub(crate) fn for_mic_test(tx: Sender<CaptureMsg>, stop: Arc<AtomicBool>) -> Self {
-        Self { tx, stop, standby: Arc::default(), budget: Budget::default() }
+        Self::new(tx, stop, Budget::default(), Arc::default())
     }
 
     #[cfg(all(windows, test))]
     pub(crate) fn for_test(tx: Sender<CaptureMsg>, stop: Arc<AtomicBool>) -> Self {
-        Self { tx, stop, standby: Arc::default(), budget: Budget::default() }
+        Self::new(tx, stop, Budget::default(), Arc::default())
     }
 
     #[cfg(windows)]
@@ -106,10 +117,38 @@ impl WorkerSink {
         self.stop.load(Ordering::Acquire)
     }
 
-    pub(crate) fn emit(&self, msg: CaptureMsg) {
-        if self.tx.send_timeout(msg, Duration::from_millis(100)).is_err() {
+    fn emit(&self, msg: CaptureMsg) {
+        if self.overrun.load(Ordering::Relaxed) {
+            return;
+        }
+        // An old level-meter sample or a diagnostic line is expendable. Only a
+        // disconnected receiver should stop capture on this path. Keep control
+        // events (in particular overlay handshakes) and A/V packets ordered.
+        if matches!(msg, CaptureMsg::Event(CaptureEvent::AudioPeak { .. } | CaptureEvent::Log(_))) {
+            if matches!(self.tx.try_send(msg), Err(TrySendError::Disconnected(_))) {
+                self.stop.store(true, Ordering::Release);
+            }
+            return;
+        }
+        if let Err(error) = self.tx.send_timeout(msg, Duration::from_millis(100)) {
+            if matches!(error, SendTimeoutError::Timeout(_)) {
+                self.overrun.store(true, Ordering::Relaxed);
+            }
             self.stop.store(true, Ordering::Release);
         }
+    }
+
+    fn finish(self) {
+        // The controller drains the channel until End from each worker, before
+        // joining either worker. Once a packet timed out, never append dependent
+        // packets from this worker as if the video stream were still intact.
+        if self.overrun.into_inner() {
+            let _ = self.tx.send(CaptureMsg::Event(CaptureEvent::Fatal(
+                "Очередь захвата переполнена. Запись остановлена, часть кадров могла потеряться."
+                    .into(),
+            )));
+        }
+        let _ = self.tx.send(CaptureMsg::End);
     }
 
     pub(crate) fn emit_event(&self, event: CaptureEvent) {
@@ -168,13 +207,13 @@ pub fn spawn_video_controlled(
     standby: Arc<AtomicBool>,
 ) -> JoinHandle<()> {
     thread::spawn(move || {
-        let sink = WorkerSink { tx: tx.clone(), stop, budget, standby };
+        let sink = WorkerSink::new(tx, stop, budget, standby);
         #[cfg(windows)]
         let _task = MediaTask::register(windows::core::w!("Capture"));
         if let Err(err) = video::run_video(&sink, &source, &settings) {
             sink.emit_event(CaptureEvent::Fatal(err.to_string()));
         }
-        let _ = tx.send(CaptureMsg::End);
+        sink.finish();
     })
 }
 
@@ -209,7 +248,7 @@ pub fn spawn_audio_session(
     mic_muted: Arc<AtomicBool>,
 ) -> JoinHandle<()> {
     thread::spawn(move || {
-        let sink = WorkerSink { tx: tx.clone(), stop, budget, standby };
+        let sink = WorkerSink::new(tx, stop, budget, standby);
         #[cfg(windows)]
         let _task = MediaTask::register(windows::core::w!("Audio"));
         if let Err(err) = audio::run_audio(&sink, &source, &settings, &mic_muted)
@@ -217,6 +256,53 @@ pub fn spawn_audio_session(
         {
             sink.emit_event(CaptureEvent::Fatal(err.to_string()));
         }
-        let _ = tx.send(CaptureMsg::End);
+        sink.finish();
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn queue() -> (WorkerSink, crossbeam_channel::Receiver<CaptureMsg>) {
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        (WorkerSink::new(tx, Arc::default(), Budget::default(), Arc::default()), rx)
+    }
+
+    #[test]
+    fn stale_meter_and_logs_cannot_end_a_busy_replay() {
+        let (sink, rx) = queue();
+        sink.emit_event(CaptureEvent::OverlayFilter(37));
+        sink.emit_event(CaptureEvent::AudioPeak { channel: 0, percent: 28 });
+        sink.emit_event(CaptureEvent::Log("test".into()));
+        assert!(!sink.is_stopped());
+        assert!(matches!(rx.try_recv(), Ok(CaptureMsg::Event(CaptureEvent::OverlayFilter(37)))));
+        sink.emit_event(CaptureEvent::AudioPeak { channel: 0, percent: 81 });
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(CaptureMsg::Event(CaptureEvent::AudioPeak { percent: 81, .. }))
+        ));
+        drop(rx);
+        sink.emit_event(CaptureEvent::Log("test".into()));
+        assert!(sink.is_stopped());
+        sink.finish();
+    }
+
+    #[test]
+    fn packet_timeout_reports_loss_before_end_and_rejects_late_packets() {
+        let (sink, rx) = queue();
+        sink.emit_event(CaptureEvent::VideoResize);
+        sink.emit_packet(void_core::TrackId::Video, 0, 16_667, true, &[1]);
+        assert!(sink.is_stopped());
+        assert!(matches!(rx.try_recv(), Ok(CaptureMsg::Event(CaptureEvent::VideoResize))));
+        sink.emit_packet(void_core::TrackId::Video, 16_667, 16_667, false, &[2]);
+        assert!(rx.is_empty());
+        let worker = thread::spawn(move || sink.finish());
+        assert!(matches!(
+            rx.recv_timeout(Duration::from_secs(2)),
+            Ok(CaptureMsg::Event(CaptureEvent::Fatal(_)))
+        ));
+        assert!(matches!(rx.recv_timeout(Duration::from_secs(2)), Ok(CaptureMsg::End)));
+        assert!(worker.join().is_ok());
+    }
 }

@@ -147,6 +147,13 @@ try {
         if ($LASTEXITCODE -ne 0) { throw "Ошибка cargo build, код $LASTEXITCODE." }
     }
     if (!(Test-Path -LiteralPath $app -PathType Leaf)) { throw "Нет файла $app. Сначала выполните сборку без -SkipBuild." }
+    # Refuse to package a previous release left in the shared Cargo target directory.
+    $manifest = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'Cargo.toml'))
+    $expected = [regex]::Match($manifest, '(?ms)^\[workspace\.package\]\s*(?:[^\[]*?)^version\s*=\s*"(\d+\.\d+\.\d+)"').Groups[1].Value
+    $info = [Diagnostics.FileVersionInfo]::GetVersionInfo($app)
+    if (!$expected -or $info.ProductVersion -ne $expected -or $info.FileVersion -ne $expected) {
+        throw "Версия EXE ($($info.ProductVersion)) не совпадает с Cargo.toml ($expected). Повторите сборку без -SkipBuild."
+    }
     [void][IO.Directory]::CreateDirectory($destination)
     $notices = Join-Path $destination 'licenses'
     [void][IO.Directory]::CreateDirectory($notices)

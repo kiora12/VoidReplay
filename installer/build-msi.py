@@ -20,6 +20,24 @@ NAME = "VoidReplay"
 KEY = r"Software\VoidReplay\Installer"
 
 
+def verify_executable(path):
+    """Do not put a stale binary in a package carrying a newer ProductCode."""
+    if len(VERSION.split(".")) != 3 or not all(
+        n.isascii() and n.isdecimal() and int(n) <= limit
+        for n, limit in zip(VERSION.split("."), (255, 255, 65535))
+    ):
+        raise SystemExit(f"Unsupported Windows Installer version: {VERSION}")
+    version = ctypes.create_unicode_buffer(32)
+    size = ctypes.c_uint(len(version))
+    get_version = ctypes.WinDLL("msi").MsiGetFileVersionW
+    count = ctypes.POINTER(ctypes.c_uint)
+    get_version.argtypes = [ctypes.c_wchar_p, ctypes.c_wchar_p, count, ctypes.c_wchar_p, count]
+    get_version.restype = ctypes.c_uint
+    result = get_version(str(path), version, ctypes.byref(size), None, None)
+    if result or version.value != VERSION + ".0":
+        raise SystemExit(f"Expected {VERSION}.0 in {path.name}, got {version.value!r} (MSI {result})")
+
+
 def guid(value):
     return "{" + str(uuid.uuid5(UPGRADE, value)).upper() + "}"
 
@@ -171,7 +189,7 @@ def build(payload, target, work):
             shutil.copyfile(path, source)
         entries.append((str(source), key))
         add("File", (key, "c"+folders[rel.parent], f"F{i:06}|{path.name}",
-                     path.stat().st_size, None, None, 512, i))
+                     path.stat().st_size, VERSION + ".0" if key == "VoidExe" else None, None, 512, i))
     wizard(db)
     steps = {"InstallValidate","InstallInitialize","CostInitialize","FileCost","CostFinalize",
              "ProcessComponents","RemoveFiles","RemoveShortcuts","InstallFiles","CreateShortcuts",
@@ -200,6 +218,7 @@ if __name__ == "__main__":
     for file in ("VoidReplay.exe", "ffmpeg.exe", "ffprobe.exe", "THIRD-PARTY.md", "licenses"):
         if not (base / file).exists():
             raise SystemExit("Missing " + file)
+    verify_executable(base / "VoidReplay.exe")
     if args.out.exists() or args.out.resolve().is_relative_to(base):
         raise SystemExit("Choose a new MSI path outside dist")
     with tempfile.TemporaryDirectory() as work:
