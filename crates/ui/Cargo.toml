@@ -12,5 +12,6 @@ chrono = { workspace = true }
 egui = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+unicode-bidi = "0.3"
 void-core = { workspace = true }
 void-engine = { workspace = true }

@@ -1,5 +1,6 @@
 //! Per-game choices live separately from global capture preferences.
 use super::quality::{field, hint, range, row, title};
+use crate::locale::tr;
 use crate::{
     UiState,
     design::{card, toggle},
@@ -22,10 +23,12 @@ fn list(ui: &mut Ui, state: &UiState, c: Colors, cfg: &Settings) -> Option<Strin
     let mut selected = last
         .or_else(|| live.map(|s| s.path.clone()))
         .or_else(|| cfg.game_profiles.first().map(|p| p.path.clone()));
-    let label = selected.as_deref().map_or("Выберите игру из открытых окон", name).to_owned();
+    let label = selected
+        .as_deref()
+        .map_or_else(|| tr(ui, "Выберите игру из открытых окон"), |s| name(s).to_owned());
     field(ui, c, "profiles-game", &label, |ui| {
         if !cfg.game_profiles.is_empty() {
-            ui.small("Сохранённые профили");
+            ui.small(tr(ui, "Сохранённые профили"));
             for rule in &cfg.game_profiles {
                 if ui
                     .add(
@@ -43,7 +46,7 @@ fn list(ui: &mut Ui, state: &UiState, c: Colors, cfg: &Settings) -> Option<Strin
             }
             ui.separator();
         }
-        ui.small("Открытые приложения");
+        ui.small(tr(ui, "Открытые приложения"));
         let mut paths = Vec::<&str>::new();
         for s in &state.sources {
             if s.monitor
@@ -63,7 +66,7 @@ fn list(ui: &mut Ui, state: &UiState, c: Colors, cfg: &Settings) -> Option<Strin
             }
         }
         if paths.is_empty() {
-            ui.weak("Запустите игру и обновите список.");
+            ui.weak(tr(ui, "Запустите игру и обновите список."));
         }
     });
     if let Some(path) = &selected {
@@ -83,12 +86,12 @@ fn detection(ui: &mut Ui, c: Colors, policy: &mut Detection) {
         ui,
         192.,
         |ui| {
-            ui.label("Автоопределение");
+            ui.label(tr(ui, "Автоопределение"));
         },
         |ui| {
-            field(ui, c, "game-rule", label, |ui| {
+            field(ui, c, "game-rule", &tr(ui, label), |ui| {
                 for (p, s) in options {
-                    ui.selectable_value(policy, p, s);
+                    ui.selectable_value(policy, p, tr(ui, s));
                 }
             });
         },
@@ -109,14 +112,14 @@ fn video(ui: &mut Ui, c: Colors, data: &mut GameVideo) {
         }
         ui.separator();
         for fps in [30, 60, 120] {
-            ui.selectable_value(&mut data.fps, fps, format!("{fps} кадр/с"));
+            ui.selectable_value(&mut data.fps, fps, tr(ui, format!("{fps} кадр/с")));
         }
     });
     row(
         ui,
         ui.available_width() * 0.62,
         |ui| {
-            ui.label("Битрейт");
+            ui.label(tr(ui, "Битрейт"));
         },
         |ui| {
             range(ui, c, &mut data.mbps, 5..=80, " Мбит/с", 85.);
@@ -126,7 +129,7 @@ fn video(ui: &mut Ui, c: Colors, data: &mut GameVideo) {
         ui,
         ui.available_width() * 0.62,
         |ui| {
-            ui.label("Длина клипа");
+            ui.label(tr(ui, "Длина клипа"));
         },
         |ui| {
             range(ui, c, &mut data.before, 1..=90, " с", 61.);
@@ -136,7 +139,7 @@ fn video(ui: &mut Ui, c: Colors, data: &mut GameVideo) {
         ui,
         43.,
         |ui| {
-            ui.label("Ускоренное кодирование");
+            ui.label(tr(ui, "Ускоренное кодирование"));
         },
         |ui| {
             toggle(ui, &mut data.fast, c.accent);
@@ -163,8 +166,8 @@ pub(super) fn render(
     card(ui, c, |ui| {
         ui.spacing_mut().item_spacing.y = 6.;
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("Настройки для одной игры").strong());
-            if ui.small_button("Обновить список").clicked() {
+            ui.label(RichText::new(tr(ui, "Настройки для одной игры")).strong());
+            if ui.small_button(tr(ui, "Обновить список")).clicked() {
                 commands.push(crate::UiCommand::Refresh);
             }
         });
@@ -188,7 +191,7 @@ pub(super) fn render(
             detection(ui,c,&mut rule.detection);
             ui.separator();
             let mut custom=rule.video.is_some();
-            row(ui,43.,|ui|{ui.label("Свои настройки видео");},|ui|{
+            row(ui,43.,|ui|{ui.label(tr(ui,"Свои настройки видео"));},|ui|{
                 if toggle(ui,&mut custom,c.accent){rule.video=custom.then(||GameVideo::from(&*cfg));}
             });
             if let Some(data)=&mut rule.video {video(ui,c,data);}
@@ -197,7 +200,7 @@ pub(super) fn render(
             } else {
                 hint(ui,c,"Применяется при следующем захвате окна игры, в том числе через автоопределение. Для монитора действуют общие настройки.");
             }
-            if index.is_some() && ui.small_button("Сбросить профиль игры").clicked() {
+            if index.is_some() && ui.small_button(tr(ui,"Сбросить профиль игры")).clicked() {
                 rule.video=None;
                 rule.detection=Detection::Default;
             }

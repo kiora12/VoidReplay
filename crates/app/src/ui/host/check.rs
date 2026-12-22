@@ -35,7 +35,7 @@ fn verify_mode(host: &mut Host, overlay: bool) -> Result<()> {
     host.checked = None;
     host.ui.as_ref().context("Нет тестовой панели")?.send(Event::CheckMode)?;
     until(host, "window state", |h| h.checked.is_some())?;
-    log(&format!("CHECK overlay, panelHidden = {:?}", host.checked));
+    log(&format!("CHECK overlay, panelHidden = {:?} · {}", host.checked, host.settings.language));
     ensure!(host.checked == Some((overlay, overlay)), "Передний план VOID не соответствует режиму");
     Ok(())
 }
@@ -156,6 +156,7 @@ pub(super) fn run(host: &mut Host, args: &[String]) -> Result<()> {
     ensure!(host.diagnostic && host.ui.is_none(), "Недоступно вне тестового профиля");
     host.settings.share_overlay = true;
     host.settings.notifications = false;
+    "zh-CN".clone_into(&mut host.settings.language);
     log("CHECK idle");
     pause(host, 1800)?;
     let recording = if let Some(pid) = args.get(3) {
@@ -196,7 +197,9 @@ pub(super) fn run(host: &mut Host, args: &[String]) -> Result<()> {
         until(host, "UI unloaded", |h| h.ui.is_none())?;
         ensure!(!win::alive(ProcessId(pid)), "Процесс интерфейса остался в памяти");
         ensure!(
-            host.settings.keys.last().map(String::as_str) == Some("Alt+V") && !host.editing,
+            host.settings.keys.last().map(String::as_str) == Some("Alt+V")
+                && host.settings.language == "fa"
+                && !host.editing,
             "Потеряны настройки при закрытии интерфейса"
         );
         let before = host.status.seconds;

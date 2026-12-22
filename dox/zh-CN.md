@@ -4,9 +4,11 @@
 
 在 Windows 11 x64 上按一下快捷键即可保存刚才的精彩瞬间，也可以录下整场比赛。VOID 在系统托盘中运行。通过游戏内叠加层即可选择游戏、调节声音并回看片段。
 
-**[安装程序 0.20.0](https://github.com/kiora12/VoidReplay/releases/download/v0.20.0/VoidReplay-0.20.0-Setup-x64.msi)** · **[便携版 ZIP](https://github.com/kiora12/VoidReplay/releases/download/v0.20.0/VoidReplay-0.20.0-win64.zip)** · [最新版本](https://github.com/kiora12/VoidReplay/releases/latest) · [所有版本](../.github/versions.md)
+**[安装程序 0.20.0](https://github.com/kiora12/VoidReplay/releases/download/v0.20.0/VoidReplay-0.20.0-Setup-x64.msi)** · **[便携版 ZIP](https://github.com/kiora12/VoidReplay/releases/download/v0.20.0/VoidReplay-0.20.0-win64.zip)** · [最新版本](https://github.com/kiora12/VoidReplay/releases/latest) · [所有版本](https://github.com/kiora12/VoidReplay/blob/main/.github/versions.md)
 
 > **请先完整解压 ZIP。** 右键单击压缩包，选择 **全部提取**，在解压后的文件夹中打开 `VoidReplay.exe`。直接在压缩包内运行可能会提示找不到 `avcodec-62.dll`。请把 EXE 和所有 DLL 放在一起，需要时可创建桌面快捷方式。
+
+从 0.21.0 起，打开 **外观 → 语言 / Language** 即可切换语言。在游戏叠加层中，先点击齿轮图标。默认俄语界面中的路径为 **Оформление → Язык / Language**。应用、叠加层、托盘和通知共用此设置，重启后仍会保留。选择波斯语后，界面从右向左排列，视频和缩略图方向保持不变。
 
 ## 保存第一个片段
 
@@ -24,9 +26,9 @@
 
 前三项可在 **快捷键** 中修改。俄语键盘上的逗号和句号键对应 **Б** 和 **Ю**。
 
-![叠加层小组件示意图。实际应用界面为俄语。](../assets/widgets-zh-CN.svg)
+![VOID 叠加层小组件示意图](../assets/widgets-zh-CN.svg)
 
-*叠加层小组件示意图。实际应用界面为俄语。*
+*VOID 叠加层小组件示意图*
 
 ## 自定义
 
@@ -49,7 +51,7 @@ VOID 会验证更新清单签名和软件包校验值。安装程序和 EXE 没�
 
 [报告问题](https://github.com/kiora12/VoidReplay/issues/new) · 请注明 VOID 版本、游戏、显示模式、显卡、编码器和复现步骤。提交前请清除日志和截图中的个人信息。
 
-# 完整指南 · 0.20.0
+# 完整指南 · 0.21.0
 
 > 以下详细指南由[俄语原文](ru.md)机器翻译而来。
 

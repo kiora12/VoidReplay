@@ -1,4 +1,5 @@
 //! Keyboard shortcuts and the native binding recorder.
+use crate::locale::tr;
 use egui::{
     Align, Align2, Color32, Context, FontId, Frame, Key, Modal, Rect, Sense, Stroke, StrokeKind,
     Ui, UiBuilder, vec2,
@@ -223,13 +224,17 @@ fn draw_binding(ui: &Ui, rect: Rect, raw: &str, c: Colors, hovered: bool) {
         Stroke::new(1., if hovered { c.accent } else { c.line }),
         StrokeKind::Inside,
     );
-    let parts: Vec<_> = raw
+    let mut parts: Vec<_> = raw
         .split('+')
         .map(|part| {
             let text = ui.painter().layout_no_wrap(part.to_owned(), FontId::monospace(12.5), c.fg);
             (part, text.size().x + 12.)
         })
         .collect();
+    // Keycaps on a Latin keyboard form one left-to-right shortcut.
+    if crate::locale::rtl(ui.ctx()) {
+        parts.reverse();
+    }
     let width = parts.iter().map(|(_, w)| w + 4.).sum::<f32>() - 4.;
     if width > rect.width() - 8. {
         clipped(ui, rect.shrink2(vec2(10., 0.)), raw, 12., true, c.fg);
@@ -301,7 +306,7 @@ pub fn render(ui_state: &mut VoidUi, ui: &mut Ui, state: &UiState, commands: &mu
     if Action::new("Сбросить", "refresh")
         .kind(Kind::Ghost)
         .draw(ui, reset, c, "reset-shortcuts")
-        .on_hover_text("Вернуть сочетания по умолчанию")
+        .on_hover_text(tr(ui, "Вернуть сочетания по умолчанию"))
         .clicked()
     {
         cfg.keys = Settings::default().keys;
@@ -334,7 +339,7 @@ pub fn render(ui_state: &mut VoidUi, ui: &mut Ui, state: &UiState, commands: &mu
                     c.fg,
                 );
                 draw_binding(ui, field, current, c, response.hovered() || response.has_focus());
-                if response.on_hover_text(format!("Изменить сочетание {current}")).clicked()
+                if response.on_hover_text(tr(ui, format!("Изменить сочетание {current}"))).clicked()
                 {
                     ui_state.hotkey_dialog = Some(HotkeyEditor::from_binding(idx, current));
                     if !state.passive_overlay {
@@ -345,11 +350,14 @@ pub fn render(ui_state: &mut VoidUi, ui: &mut Ui, state: &UiState, commands: &mu
         });
     ui.add_space(14.);
     ui.label(
-        egui::RichText::new(if state.passive_overlay {
-            "Клавиатура остаётся у игры. Составьте сочетание мышью из списка."
-        } else {
-            "Выберите сочетание, чтобы записать новое с клавиатуры или составить его из списка."
-        })
+        egui::RichText::new(tr(
+            ui,
+            if state.passive_overlay {
+                "Клавиатура остаётся у игры. Составьте сочетание мышью из списка."
+            } else {
+                "Выберите сочетание, чтобы записать новое с клавиатуры или составить его из списка."
+            },
+        ))
         .size(13.)
         .color(c.sub),
     );
@@ -484,17 +492,20 @@ pub fn render_dialog(
                 Rect::from_center_size(title_row.right_center() - vec2(19., 0.), vec2(38., 38.));
             cancel |= Action::new("", "close")
                 .draw(ui, close, c, "close-hotkey")
-                .on_hover_text("Закрыть")
+                .on_hover_text(tr(ui, "Закрыть"))
                 .clicked();
             ui.add_space(20.);
             binding_preview(ui, &mut editor, c, state.passive_overlay);
             ui.add_space(18.);
             ui.label(
-                egui::RichText::new(if state.passive_overlay {
-                    "Игра получает ввод с клавиатуры. Выберите клавишу и модификаторы мышью."
-                } else {
-                    "Выберите из списка или нажмите клавиши. Enter — сохранить, Esc — отменить."
-                })
+                egui::RichText::new(tr(
+                    ui,
+                    if state.passive_overlay {
+                        "Игра получает ввод с клавиатуры. Выберите клавишу и модификаторы мышью."
+                    } else {
+                        "Выберите из списка или нажмите клавиши. Enter — сохранить, Esc — отменить."
+                    },
+                ))
                 .size(13.)
                 .color(c.sub),
             );
@@ -503,7 +514,7 @@ pub fn render_dialog(
             let next = editor.validate(&state.settings);
             if let Err(error) = &next {
                 ui.add_space(10.);
-                ui.label(egui::RichText::new(error).size(13.).color(RED));
+                ui.label(egui::RichText::new(tr(ui, error)).size(13.).color(RED));
             }
             ui.add_space(22.);
             let (actions, _) =

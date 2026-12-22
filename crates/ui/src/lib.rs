@@ -13,9 +13,11 @@ mod design;
     reason = "internal drawing helpers must stay crate-private to also satisfy unreachable_pub"
 )]
 mod icons;
+pub mod locale;
 pub mod theme;
 pub mod views;
 
+use crate::locale::tr;
 use std::{collections::HashMap, path::PathBuf, sync::Arc};
 
 use egui::Context;
@@ -279,6 +281,7 @@ impl VoidUi {
     pub fn render(&mut self, root_ui: &mut egui::Ui, state: &UiState) -> Vec<UiCommand> {
         let mut commands = Vec::new();
         let ctx = root_ui.ctx().clone();
+        locale::set(&ctx, &state.settings.language);
         if self.last_theme.0 != state.settings.theme || self.last_theme.1 != state.settings.accent {
             if !self.last_theme.0.is_empty() {
                 self.overlay_layout.follow_defaults(
@@ -389,9 +392,11 @@ fn render_sidebar(
             design::logo(ui, Rect::from_min_size(pos2(x, y - 13.), vec2(31., 26.)), palette);
             let fs = if small { 14. } else { 15.5 };
             let mut x = x + 40.;
-            for (part, col) in
-                [("VOID", palette.fg), ("//", palette.accent), ("REPLAY", palette.fg)]
-            {
+            let mut brand = [("VOID", palette.fg), ("//", palette.accent), ("REPLAY", palette.fg)];
+            if locale::rtl(ui.ctx()) {
+                brand.reverse();
+            }
+            for (part, col) in brand {
                 x = label(ui, pos2(x, y), Align2::LEFT_CENTER, part, fs, true, col).right();
             }
             let row_height = if small { 37. } else { 43. };
@@ -451,7 +456,8 @@ fn render_sidebar(
                         3.5,
                         palette.accent,
                     );
-                    resp.clone().on_hover_text(format!("Доступна версия {}", state.update.version));
+                    resp.clone()
+                        .on_hover_text(tr(ui, format!("Доступна версия {}", state.update.version)));
                 } else if tab == Tab::Gallery && state.free_bytes.is_some_and(|b| b < 2_147_483_648)
                 {
                     ui.painter().circle_filled(
@@ -459,8 +465,10 @@ fn render_sidebar(
                         4.,
                         theme::RED,
                     );
-                    resp.clone()
-                        .on_hover_text("Мало места на диске. Откройте «Хранилище» в галерее.");
+                    resp.clone().on_hover_text(tr(
+                        ui,
+                        "Мало места на диске. Откройте «Хранилище» в галерее.",
+                    ));
                 } else if tab == Tab::Gallery && state.total_clips > 0 {
                     label(
                         ui,
@@ -635,7 +643,7 @@ fn render_page(
     }) {
         ui.colored_label(
             c.accent,
-            "Изменения захвата вступят в силу после остановки записи и повтора.",
+            tr(ui, "Изменения захвата вступят в силу после остановки записи и повтора."),
         );
     }
     egui::ScrollArea::vertical()
@@ -653,7 +661,7 @@ fn render_page(
                 Tab::Updates => views::updates::render(ui, state, c, cmds),
             }
             if !state.message.is_empty() {
-                ui.colored_label(c.accent, &state.message);
+                ui.colored_label(c.accent, tr(ui, &state.message));
             }
             ui.add_space(16.);
         });
@@ -669,15 +677,15 @@ fn render_dialogs(
         let dialog = egui::Modal::new(egui::Id::unique("capture-monitor"))
             .show(ctx, |ui| {
                 ui.set_width(440.);
-                ui.heading("Как записывать монитор?");
-                ui.label("Будут видны все окна на этом мониторе. Общий звук Windows включает игры, разговоры и уведомления.");
-                ui.label("Если оставить повтор включённым, при запуске VOID снова начнёт захват этого монитора.");
+                ui.heading(tr(ui,"Как записывать монитор?"));
+                ui.label(tr(ui,"Будут видны все окна на этом мониторе. Общий звук Windows включает игры, разговоры и уведомления."));
+                ui.label(tr(ui,"Если оставить повтор включённым, при запуске VOID снова начнёт захват этого монитора."));
                 if !state.settings.mic.is_empty() {
-                    ui.label("С общим звуком останется включён выбранный микрофон.");
+                    ui.label(tr(ui,"С общим звуком останется включён выбранный микрофон."));
                 }
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
-                    if ui.button("Со звуком Windows").clicked() {
+                    if ui.button(tr(ui,"Со звуком Windows")).clicked() {
                         let mut next = state.settings.clone();
                         next.source.clone_from(&monitor.id);
                         next.audio = "system".into();
@@ -685,7 +693,7 @@ fn render_dialogs(
                         commands.push(UiCommand::UpdateSettings(Box::new(next)));
                         close = true;
                     }
-                    if ui.button("Без звука и микрофона").clicked() {
+                    if ui.button(tr(ui,"Без звука и микрофона")).clicked() {
                         let mut next = state.settings.clone();
                         next.source = monitor.id;
                         next.audio = "off".into();
@@ -694,7 +702,7 @@ fn render_dialogs(
                         commands.push(UiCommand::UpdateSettings(Box::new(next)));
                         close = true;
                     }
-                    if ui.button("Отмена").clicked() {
+                    if ui.button(tr(ui,"Отмена")).clicked() {
                         close = true;
                     }
                 });
@@ -709,26 +717,27 @@ fn render_dialogs(
 
     if ui_state.confirm_exit {
         let mut close = false;
-        egui::Window::new("Выйти из VOID//REPLAY?")
+        egui::Window::new(locale::display(ctx, "Выйти из VOID//REPLAY?"))
             .collapsible(false)
             .resizable(false)
             .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ctx, |ui| {
-                ui.label(
+                ui.label(tr(
+                    ui,
                     "Захват остановится. Чтобы продолжить в фоне, сверните приложение в трей.",
-                );
+                ));
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
-                    if ui.button("Отмена").clicked() {
+                    if ui.button(tr(ui, "Отмена")).clicked() {
                         close = true;
                     }
-                    if ui.button("В трей").clicked() {
+                    if ui.button(tr(ui, "В трей")).clicked() {
                         commands.push(UiCommand::HideToTray);
                         close = true;
                     }
                     if ui
                         .button(
-                            egui::RichText::new("Выйти")
+                            egui::RichText::new(tr(ui, "Выйти"))
                                 .color(egui::Color32::from_rgb(239, 67, 102)),
                         )
                         .clicked()
@@ -778,7 +787,8 @@ pub fn format_bytes(bytes: u64) -> String {
 mod tests {
     use super::*;
 
-    fn sample_state(overlay: bool) -> UiState {
+    #[expect(clippy::redundant_pub_crate, reason = "shared with sibling locale tests")]
+    pub(super) fn sample_state(overlay: bool) -> UiState {
         UiState {
             settings: Settings::with_default_dir("C:\\Videos\\VoidReplay".into()),
             live: None,

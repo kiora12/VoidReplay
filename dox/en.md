@@ -4,9 +4,11 @@
 
 Save the last seconds of gameplay with one key or record an entire match on Windows 11 x64. VOID runs in the system tray. Pick a game, adjust audio and review clips directly in the overlay.
 
-**[Installer 0.20.0](https://github.com/kiora12/VoidReplay/releases/download/v0.20.0/VoidReplay-0.20.0-Setup-x64.msi)** · **[Portable ZIP](https://github.com/kiora12/VoidReplay/releases/download/v0.20.0/VoidReplay-0.20.0-win64.zip)** · [Latest release](https://github.com/kiora12/VoidReplay/releases/latest) · [All versions](../.github/versions.md)
+**[Installer 0.20.0](https://github.com/kiora12/VoidReplay/releases/download/v0.20.0/VoidReplay-0.20.0-Setup-x64.msi)** · **[Portable ZIP](https://github.com/kiora12/VoidReplay/releases/download/v0.20.0/VoidReplay-0.20.0-win64.zip)** · [Latest release](https://github.com/kiora12/VoidReplay/releases/latest) · [All versions](https://github.com/kiora12/VoidReplay/blob/main/.github/versions.md)
 
 > **Extract the entire ZIP first.** Right-click the archive, choose **Extract All** and open `VoidReplay.exe` from the extracted folder. Running it inside the archive may cause an `avcodec-62.dll` error. Keep the EXE and DLLs together and create a desktop shortcut if needed.
+
+In 0.21.0, open **Appearance → Language**. In the overlay, open the gear menu first. The default Russian labels are **Оформление → Язык / Language**. Your choice applies to the app, overlay, tray and notifications and survives a restart. Persian switches to a right-to-left layout while keeping video and thumbnails in their original orientation.
 
 ## Your first clip
 
@@ -24,9 +26,9 @@ Save the last seconds of gameplay with one key or record an entire match on Wind
 
 Change the first three shortcuts under **Hotkeys**. The Russian equivalents of comma and period are **Б** and **Ю**.
 
-![Overlay widgets · translated illustration. The application interface is in Russian.](../assets/widgets-en.svg)
+![VOID overlay widgets · illustration](../assets/widgets-en.svg)
 
-*Overlay widgets · translated illustration. The application interface is in Russian.*
+*VOID overlay widgets · illustration*
 
 ## Customization
 
@@ -49,13 +51,13 @@ In exclusive full screen, opening the overlay can briefly freeze the picture. Us
 
 [Report a bug](https://github.com/kiora12/VoidReplay/issues/new) · Include your VOID version, game, display mode, GPU, encoder and steps to reproduce. Remove personal data from logs and screenshots before sharing.
 
-# Full guide · 0.20.0
+# Full guide · 0.21.0
 
 > The detailed guide below is machine-translated from [Russian](ru.md).
 
 Game recording and instant replay for Windows 11 x64. Open Capture, select the game, enable Replay and press **PgDn** to save a clip. By default, **Ctrl+Alt+V** opens the overlay and **F9** starts or stops recording. Check **Hotkeys** for your bindings.
 
-## Updates in 0.20.0
+## Updates
 
 1. Choose **Updates** in the sidebar. In the overlay, open the gear menu and select the same tab. On narrow screens look for the down arrow above the line.
 2. Select **Check for updates** to see the available version, changes and download size. If the channel is unpublished, VOID reports that the release is unavailable.

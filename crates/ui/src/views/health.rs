@@ -1,5 +1,6 @@
 //! Short, user-triggered check using live counters, never recording content.
 use super::quality::{hint, title};
+use crate::locale::tr;
 use crate::{UiCommand, UiState, design::card, theme::Colors};
 use egui::Ui;
 
@@ -72,7 +73,7 @@ pub(super) fn render(ui: &mut Ui, state: &UiState, c: Colors, out: &mut Vec<UiCo
         } else {
             "Проверить за 3 секунды"
         };
-        if ui.add_enabled(st.active && !running, egui::Button::new(button)).clicked() {
+        if ui.add_enabled(st.active && !running, egui::Button::new(tr(ui, button))).clicked() {
             sample = Some(Sample {
                 since: t,
                 frames: st.video_frames,
@@ -104,15 +105,20 @@ pub(super) fn render(ui: &mut Ui, state: &UiState, c: Colors, out: &mut Vec<UiCo
                 }
             }
             if let Some(report) = &s.done {
-                ui.label(report);
+                ui.label(tr(ui, report));
                 if ui
-                    .button("Сохранить отчёт ZIP")
-                    .on_hover_text(
+                    .button(tr(ui, "Сохранить отчёт ZIP"))
+                    .on_hover_text(tr(
+                        ui,
                         "Только этот текст. Файлы, пути и звук не включены. Отправки нет.",
-                    )
+                    ))
                     .clicked()
                 {
-                    out.push(UiCommand::SaveReport(report.clone()));
+                    out.push(UiCommand::SaveReport(
+                        void_core::locale::Language::from_code(&state.settings.language)
+                            .text(report)
+                            .into_owned(),
+                    ));
                 }
             }
         }

@@ -1,8 +1,11 @@
 //! Local clip library. Only the opened clip asks the host to start a player.
+use crate::design::clipped_raw;
+use crate::locale::{language, tr};
 use std::{
     sync::{Arc, Weak},
     time::{Duration, Instant},
 };
+use void_core::locale::Language;
 
 use chrono::{DateTime, Datelike};
 use egui::{
@@ -152,7 +155,7 @@ pub(crate) fn open_clip(ui_state: &mut VoidUi, clip: &ClipInfo, commands: &mut V
     ui_state.player_dialog = Some(player);
 }
 
-fn readable_date(value: &str) -> (String, String) {
+fn readable_date(value: &str, lang: Language) -> (String, String) {
     const MONTHS: [&str; 12] = [
         "января",
         "февраля",
@@ -168,10 +171,17 @@ fn readable_date(value: &str) -> (String, String) {
         "декабря",
     ];
     let Ok(date) = DateTime::parse_from_rfc3339(value) else {
-        return ("Без даты".into(), String::new());
+        return (lang.text("Без даты").into_owned(), String::new());
     };
     let month = MONTHS.get(date.month0() as usize).copied().unwrap_or_default();
-    (format!("{} {month} {} г.", date.day(), date.year()), date.format("%H:%M").to_string())
+    let month = lang.text(month);
+    let date_label = match lang {
+        Language::Russian => format!("{} {month} {} г.", date.day(), date.year()),
+        Language::English => format!("{month} {}, {}", date.day(), date.year()),
+        Language::Chinese => format!("{}年{}月{}日", date.year(), date.month(), date.day()),
+        Language::Persian => format!("{} {month} {}", date.day(), date.year()),
+    };
+    (date_label, date.format("%H:%M").to_string())
 }
 
 fn category(clip: &ClipInfo) -> &'static str {
@@ -228,10 +238,10 @@ fn game_name(clip: &ClipInfo) -> &str {
     if short.eq_ignore_ascii_case("deadlock") { "Deadlock" } else { short }
 }
 
-pub(super) fn clip_title(clip: &ClipInfo) -> String {
+pub(super) fn clip_title(clip: &ClipInfo, lang: Language) -> String {
     let game = game_name(clip);
     if clip.game.trim().is_empty() || clip.game.trim() == "VOID" {
-        game.into()
+        if clip.name.starts_with("VOID_") { lang.text(game).into_owned() } else { game.into() }
     } else if category(clip) == "Видео" {
         // NVIDIA titles frequently already begin with the game and a timestamp.
         let stem = file_stem(clip);
@@ -241,7 +251,12 @@ pub(super) fn clip_title(clip: &ClipInfo) -> String {
             format!("{game} · {stem}")
         }
     } else {
-        format!("{game} · {}", category(clip))
+        let game = if game == "Рабочий стол" {
+            lang.text(game)
+        } else {
+            std::borrow::Cow::Borrowed(game)
+        };
+        format!("{game} · {}", lang.text(category(clip)))
     }
 }
 
@@ -296,28 +311,30 @@ fn controls(
         .corner_radius(11)
         .stroke(Stroke::new(1., c.line))
         .fill(fill);
-    let response = ui.place(
-        search,
-        egui::TextEdit::singleline(&mut ui_state.search)
-            .id_salt("gallery-search")
-            .frame(frame)
-            .hint_text("Игра, дата или имя файла")
-            .desired_width(f32::INFINITY)
-            .align(Align2::LEFT_CENTER),
-    );
+    let response = crate::locale::search_edit(ui, search, &mut ui_state.search, |ui, query| {
+        ui.place(
+            search,
+            egui::TextEdit::singleline(query)
+                .id_salt("gallery-search")
+                .frame(frame)
+                .hint_text(tr(ui, "Игра, дата или имя файла"))
+                .desired_width(f32::INFINITY)
+                .align(Align2::LEFT_CENTER),
+        )
+    });
     if response.has_focus() {
         ui.painter().rect_stroke(search, 11, Stroke::new(1., c.accent), StrokeKind::Inside);
     }
     if Action::new("", "refresh")
         .draw(ui, refresh, c, "refresh-library")
-        .on_hover_text("Обновить галерею")
+        .on_hover_text(tr(ui, "Обновить галерею"))
         .clicked()
     {
         commands.push(UiCommand::Refresh);
     }
     if Action::new("", "external")
         .draw(ui, folder, c, "open-library")
-        .on_hover_text("Открыть папку в проводнике")
+        .on_hover_text(tr(ui, "Открыть папку в проводнике"))
         .clicked()
     {
         commands.push(UiCommand::OpenFolder);
@@ -326,11 +343,14 @@ fn controls(
     if Action::new("Сменить папку", "folder")
         .kind(Kind::Tinted)
         .draw(ui, pick, c, "pick-library")
-        .on_hover_text(if state.status.active {
-            note
-        } else {
-            "Выбрать папку для клипов и записей"
-        })
+        .on_hover_text(tr(
+            ui,
+            if state.status.active {
+                note
+            } else {
+                "Выбрать папку для клипов и записей"
+            },
+        ))
         .clicked()
     {
         commands.push(UiCommand::PickFolder);
@@ -338,7 +358,7 @@ fn controls(
     ui.add_space(6.);
     ui_state.storage_panel.controls(ui, state, c, commands);
     if state.status.active {
-        ui.label(egui::RichText::new(note).size(12.5).color(c.sub));
+        ui.label(egui::RichText::new(tr(ui, note)).size(12.5).color(c.sub));
     }
     if state.partials_count > 0 && !state.status.active {
         ui.add_space(13.);
@@ -460,16 +480,16 @@ fn clip_menu(
     let title =
         if favorite { "Убрать из избранного" } else { "В избранное" };
     response.context_menu(|ui| {
-        if ui.button("Смотреть").clicked() {
+        if ui.button(tr(ui, "Смотреть")).clicked() {
             open_clip(ui_state, clip, commands);
             ui.close();
         }
-        if ui.add_enabled(!state.storage.working, egui::Button::new(title)).clicked() {
+        if ui.add_enabled(!state.storage.working, egui::Button::new(tr(ui, title))).clicked() {
             commands
                 .push(UiCommand::Library(LibraryAction::SetFavorite(clip.path.clone(), !favorite)));
             ui.close();
         }
-        if ui.button("Показать в папке").clicked() {
+        if ui.button(tr(ui, "Показать в папке")).clicked() {
             commands.push(UiCommand::ShowInFolder(clip.path.clone()));
             ui.close();
         }
@@ -532,7 +552,7 @@ fn clip_row(
         thumbnail(ui, thumb, texture, c, response.hovered() || response.has_focus());
         response.clone().on_hover_text(&clip.name);
     }
-    let title = clip_title(clip);
+    let title = clip_title(clip, language(ui.ctx()));
     let mut details = format_bytes(clip.size);
     if !time.is_empty() {
         details = format!("{time} · {details}");
@@ -542,7 +562,7 @@ fn clip_row(
         details.push_str(&clip.marks.len().to_string());
     }
     let w = (r.width() - 232.).max(0.);
-    clipped(
+    clipped_raw(
         ui,
         Rect::from_min_size(r.min + vec2(126., 18.), vec2(w, 22.)),
         &title,
@@ -564,7 +584,7 @@ fn clip_row(
     if Action::new("", "favorite")
         .kind(if favorite { Kind::Tinted } else { Kind::Ghost })
         .draw(ui, star, c, ("favorite", &clip.path))
-        .on_hover_text(favorite_label)
+        .on_hover_text(tr(ui, favorite_label))
         .clicked()
         && !state.storage.working
     {
@@ -577,6 +597,7 @@ fn clip_row(
 
 #[derive(Debug, Default)]
 pub(crate) struct GalleryIndex {
+    lang: Language,
     source: Weak<Vec<ClipInfo>>,
     hover: Option<Hover>,
     favorites: Option<Weak<Preferences>>,
@@ -598,6 +619,7 @@ impl GalleryIndex {
         &mut self,
         clips: &Arc<Vec<ClipInfo>>,
         search: &str,
+        lang: Language,
         favorites: Option<&Arc<Preferences>>,
     ) {
         let same_filter = match (&self.favorites, favorites) {
@@ -605,9 +627,14 @@ impl GalleryIndex {
             (None, None) => true,
             _ => false,
         };
-        if self.query == search && self.source.ptr_eq(&Arc::downgrade(clips)) && same_filter {
+        if self.lang == lang
+            && self.query == search
+            && self.source.ptr_eq(&Arc::downgrade(clips))
+            && same_filter
+        {
             return;
         }
+        self.lang = lang;
         self.favorites = favorites.map(Arc::downgrade);
         self.source = Arc::downgrade(clips);
         search.clone_into(&mut self.query);
@@ -620,10 +647,17 @@ impl GalleryIndex {
                 continue;
             }
             if !query.is_empty() {
-                let (day, time) = readable_date(&clip.date);
-                if ![clip.name.as_str(), &clip.game, &clip.date, &day, &time, &clip_title(clip)]
-                    .iter()
-                    .any(|s| s.to_lowercase().contains(&query))
+                let (day, time) = readable_date(&clip.date, lang);
+                if ![
+                    clip.name.as_str(),
+                    &clip.game,
+                    &clip.date,
+                    &day,
+                    &time,
+                    &clip_title(clip, lang),
+                ]
+                .iter()
+                .any(|s| s.to_lowercase().contains(&query))
                 {
                     continue;
                 }
@@ -653,7 +687,7 @@ pub fn render(ui_state: &mut VoidUi, ui: &mut Ui, state: &UiState, commands: &mu
     controls(ui, ui_state, state, c, commands);
     // The parent owns scrolling. Jump straight to visible rows, plus two for preloading.
     let favorites = ui_state.storage_panel.favorites.then_some(&state.storage.preferences);
-    ui_state.gallery_index.refresh(&state.clips, &ui_state.search, favorites);
+    ui_state.gallery_index.refresh(&state.clips, &ui_state.search, language(ui.ctx()), favorites);
     let viewport = ui.clip_rect().expand(180.).translate(-ui.next_widget_position().to_vec2());
     let rows = &ui_state.gallery_index.rows;
     let first = rows.partition_point(|row| row.bottom < viewport.top());
@@ -670,7 +704,7 @@ pub fn render(ui_state: &mut VoidUi, ui: &mut Ui, state: &UiState, commands: &mu
             ui.add_space(top - consumed);
         }
         consumed = bottom;
-        let (day, time) = readable_date(&clip.date);
+        let (day, time) = readable_date(&clip.date, language(ui.ctx()));
         if new_day {
             ui.add_space(21.);
             let (heading, _) =
@@ -687,7 +721,7 @@ pub fn render(ui_state: &mut VoidUi, ui: &mut Ui, state: &UiState, commands: &mu
         let filtering = !ui_state.search.trim().is_empty();
         if favorites.is_some() && !filtering {
             ui.add_space(28.);
-            ui.weak("В избранном пока пусто. Нажмите на звезду рядом с записью.");
+            ui.weak(tr(ui, "В избранном пока пусто. Нажмите на звезду рядом с записью."));
         } else {
             empty(ui, ui_state, c, filtering, state.overlay, commands);
         }
@@ -891,12 +925,12 @@ fn audio_controls(ui: &mut Ui, area: Rect, p: &Playback, c: Colors, commands: &m
             ui.spacing_mut().interact_size.y = 34.;
             ui.spacing_mut().button_padding = vec2(9., 6.);
             egui::ComboBox::from_id_salt("clip-tracks")
-                .selected_text(selected)
+                .selected_text(tr(ui, selected))
                 .width(width)
                 .truncate()
                 .show_ui(ui, |ui| {
                     for idx in 0..p.tracks {
-                        if ui.selectable_label(idx == p.track, name(idx)).clicked()
+                        if ui.selectable_label(idx == p.track, tr(ui, name(idx))).clicked()
                             && idx != p.track
                         {
                             commands.push(UiCommand::Player(PlayerCommand::Track(idx)));
@@ -904,18 +938,14 @@ fn audio_controls(ui: &mut Ui, area: Rect, p: &Playback, c: Colors, commands: &m
                     }
                 })
                 .response
-                .on_hover_text(current);
+                .on_hover_text(tr(ui, current));
         });
     }
     let silent = p.muted || p.volume <= 0.;
     if Action::new("", if silent { "muted" } else { "volume" })
         .kind(Kind::Ghost)
         .draw(ui, mute, c, "player-mute")
-        .on_hover_text(if silent {
-            "Включить звук"
-        } else {
-            "Выключить звук"
-        })
+        .on_hover_text(tr(ui, if silent { "Включить звук" } else { "Выключить звук" }))
         .clicked()
     {
         if p.volume <= 0. {
@@ -946,7 +976,7 @@ fn audio_controls(ui: &mut Ui, area: Rect, p: &Playback, c: Colors, commands: &m
     ui.painter().hline(slider.x_range(), y, Stroke::new(3., Color32::from_white_alpha(46)));
     ui.painter().hline(slider.left()..=x, y, Stroke::new(3., fill));
     ui.painter().circle_filled(pos2(x, y), 5., fill);
-    response.on_hover_text(format!("Громкость {:.0}%", 100. * volume));
+    response.on_hover_text(tr(ui, format!("Громкость {:.0}%", 100. * volume)));
 }
 
 fn step_shortcuts(ctx: &Context, p: &Playback, commands: &mut Vec<UiCommand>) {
@@ -1018,7 +1048,7 @@ fn transport(
         play = Action::new("", glyph)
             .kind(Kind::Primary)
             .draw(ui, toggle, c, "player-toggle")
-            .on_hover_text(format!("{hint} · Пробел"))
+            .on_hover_text(tr(ui, format!("{hint} · Пробел")))
             .clicked();
         let paused = p.paused && !p.ended;
         let compact = paused && p.tracks > 1 && row.width() < 455.;
@@ -1034,7 +1064,7 @@ fn transport(
                 if Action::new("", icon)
                     .kind(Kind::Tinted)
                     .draw(ui, area, c, icon)
-                    .on_hover_text(hint)
+                    .on_hover_text(tr(ui, hint))
                     .clicked()
                 {
                     player.click_deadline = None;
@@ -1094,7 +1124,7 @@ fn trim_row(
             .min_decimals(3)
             .max_decimals(6)
             .range(0.0..=limit)
-            .suffix(" с"),
+            .suffix(tr(ui, " с")),
     );
     if Action::new("Текущий кадр", "").draw(ui, now, c, ("trim-here", title)).clicked() {
         *point = position;
@@ -1122,7 +1152,10 @@ fn trim_range(
     if Action::new("Копировать файл", "")
         .kind(Kind::Tinted)
         .draw(ui, copy, c, "clip-copy-file")
-        .on_hover_text("Скопировать исходное видео со всеми дорожками для вставки через Ctrl+V")
+        .on_hover_text(tr(
+            ui,
+            "Скопировать исходное видео со всеми дорожками для вставки через Ctrl+V",
+        ))
         .clicked()
     {
         commands.push(UiCommand::CopyFile(player.clip.path.clone()));
@@ -1182,8 +1215,8 @@ fn edit_controls(
     commands: &mut Vec<UiCommand>,
 ) {
     ui.horizontal(|ui| {
-        ui.colored_label(c.fg, egui::RichText::new("Экспорт").strong().size(16.));
-        ui.weak("·  Копия рядом с оригиналом");
+        ui.colored_label(c.fg, egui::RichText::new(tr(ui, "Экспорт")).strong().size(16.));
+        ui.weak(tr(ui, "·  Копия рядом с оригиналом"));
     });
     ui.add_space(8.);
     let mixing = |edit: Option<Edit>| edit.is_some_and(|e| matches!(e.audio, Soundtrack::Mix(_)));
@@ -1195,18 +1228,21 @@ fn edit_controls(
     let valid = player.valid_range() && player.share.is_none_or(Edit::valid);
     if !player.valid_range() {
         ui.label(
-            egui::RichText::new("Конец фрагмента должен быть позже начала.").size(13.).color(RED),
+            egui::RichText::new(tr(ui, "Конец фрагмента должен быть позже начала."))
+                .size(13.)
+                .color(RED),
         );
     } else if !valid {
         ui.colored_label(
             RED,
-            "Поднимите громкость хотя бы одной дорожки или выберите «Без звука».",
+            tr(ui, "Поднимите громкость хотя бы одной дорожки или выберите «Без звука»."),
         );
     } else if player.share.is_none() {
         ui.label(
-            egui::RichText::new(
+            egui::RichText::new(tr(
+                ui,
                 "Без перекодирования. Начало может сместиться к предыдущему ключевому кадру.",
-            )
+            ))
             .size(13.)
             .color(c.sub),
         );
@@ -1282,8 +1318,15 @@ fn title_bar(
         badge.right_top() + vec2(12., 0.),
         button(3.).left_bottom() - vec2(10., 0.),
     );
-    clipped(ui, caption.translate(vec2(0., -10.)), &clip_title(clip), 16., true, c.fg);
-    let (day, time) = readable_date(&clip.date);
+    clipped_raw(
+        ui,
+        caption.translate(vec2(0., -10.)),
+        &clip_title(clip, language(ui.ctx())),
+        16.,
+        true,
+        c.fg,
+    );
+    let (day, time) = readable_date(&clip.date, language(ui.ctx()));
     clipped(
         ui,
         caption.translate(vec2(0., 10.)),
@@ -1297,12 +1340,12 @@ fn title_bar(
     *expand |= Action::new("", "expand")
         .kind(Kind::Tinted)
         .draw(ui, button(3.), c, "fullscreen")
-        .on_hover_text("Во весь экран · F или двойной щелчок")
+        .on_hover_text(tr(ui, "Во весь экран · F или двойной щелчок"))
         .clicked();
     if Action::new("", "folder")
         .kind(Kind::Ghost)
         .draw(ui, button(2.), c, "show-clip")
-        .on_hover_text("Показать в папке")
+        .on_hover_text(tr(ui, "Показать в папке"))
         .clicked()
     {
         commands.push(UiCommand::ShowInFolder(clip.path.clone()));
@@ -1310,7 +1353,7 @@ fn title_bar(
     if Action::new("", "external")
         .kind(Kind::Ghost)
         .draw(ui, button(1.), c, "play-clip")
-        .on_hover_text("Открыть во внешнем плеере")
+        .on_hover_text(tr(ui, "Открыть во внешнем плеере"))
         .clicked()
     {
         commands.push(UiCommand::PlayExternal(clip.path.clone()));
@@ -1318,7 +1361,7 @@ fn title_bar(
     }
     Action::new("", "close")
         .draw(ui, button(0.), c, "close-viewer")
-        .on_hover_text("Закрыть · Esc")
+        .on_hover_text(tr(ui, "Закрыть · Esc"))
         .clicked()
 }
 
@@ -1337,7 +1380,7 @@ fn marks(ui: &mut Ui, player: &mut ClipPlayer, c: Colors, commands: &mut Vec<UiC
                 if Action::new(&format_duration_mmss(mark), "flag")
                     .kind(Kind::Tinted)
                     .draw(ui, r, c, ("jump-marker", idx))
-                    .on_hover_text("К метке")
+                    .on_hover_text(tr(ui, "К метке"))
                     .clicked()
                 {
                     player.position = mark;
@@ -1397,7 +1440,7 @@ fn player_notice(ui: &mut Ui, text: &str) {
     let tint = Color32::from_rgb(255, 199, 134);
     ui.painter().rect_filled(row, 8, tint.gamma_multiply(0.08));
     clipped(ui, row.shrink2(vec2(8., 0.)), text, 12., false, tint);
-    hover.on_hover_text(text);
+    hover.on_hover_text(tr(ui, text));
 }
 
 fn restart_on_end(
@@ -1446,12 +1489,12 @@ fn fullscreen_chrome(ui: &Ui, screen: Rect, player: &ClipPlayer, c: Colors) -> b
     let back = Rect::from_center_size(header.right_center() - vec2(80., 0.), vec2(144., 36.));
     let caption =
         Rect::from_min_max(header.min + vec2(18., 0.), back.left_bottom() - vec2(10., 0.));
-    clipped(ui, caption, &clip_title(&player.clip), 15., true, c.fg);
+    clipped_raw(ui, caption, &clip_title(&player.clip, language(ui.ctx())), 15., true, c.fg);
     Action::new("В окно", "collapse")
         .key("Esc")
         .kind(Kind::Tinted)
         .draw(ui, back, c, "exit-fullscreen")
-        .on_hover_text("В оконный режим · Esc или F")
+        .on_hover_text(tr(ui, "В оконный режим · Esc или F"))
         .clicked()
 }
 
@@ -1799,10 +1842,24 @@ mod tests {
     #[test]
     fn cards_show_local_dates_and_clip_type() {
         let clip = sample();
-        assert_eq!(clip_title(&clip), "Deadlock · Клип");
+        assert_eq!(clip_title(&clip, Language::Russian), "Deadlock · Клип");
         assert_eq!(compact_date(&clip), "04.04.2026  ·  10:10");
-        assert_eq!(readable_date(&clip.date), ("4 апреля 2026 г.".into(), "10:10".into()));
-        assert_eq!(readable_date("invalid").0, "Без даты");
+        assert_eq!(
+            readable_date(&clip.date, Language::Russian),
+            ("4 апреля 2026 г.".into(), "10:10".into())
+        );
+        assert_eq!(readable_date("invalid", Language::Russian).0, "Без даты");
+        for (lang, date, title) in [
+            (Language::English, "April 4, 2026", "Deadlock · Clip"),
+            (Language::Chinese, "2026年4月4日", "Deadlock · 片段"),
+            (Language::Persian, "4 آوریل 2026", "Deadlock · کلیپ"),
+        ] {
+            assert_eq!(readable_date(&clip.date, lang), (date.into(), "10:10".into()));
+            assert_eq!(clip_title(&clip, lang), title);
+            let external =
+                ClipInfo { name: "Захват.webm".into(), game: String::new(), ..clip.clone() };
+            assert_eq!(clip_title(&external, lang), "Захват");
+        }
     }
 
     #[test]
@@ -1976,13 +2033,13 @@ mod tests {
             duration: 0.,
             ..sample()
         };
-        assert_eq!(clip_title(&clip), "Deadlock 2026.01.01 - 18.37.30.10.DVR");
+        assert_eq!(clip_title(&clip, Language::Russian), "Deadlock 2026.01.01 - 18.37.30.10.DVR");
         assert_eq!(duration_or_format(&clip), "WEBM");
         "Boss fight.Mp4".clone_into(&mut clip.name);
-        assert_eq!(clip_title(&clip), "Deadlock · Boss fight");
+        assert_eq!(clip_title(&clip, Language::Russian), "Deadlock · Boss fight");
         assert_eq!(duration_or_format(&clip), "MP4");
         clip.game.clear();
-        assert_eq!(clip_title(&clip), "Boss fight");
+        assert_eq!(clip_title(&clip, Language::Russian), "Boss fight");
         let mut player = ClipPlayer::open(&clip);
         player.update(&snapshot());
         assert!(player.valid_range());

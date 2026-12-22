@@ -27,6 +27,8 @@
 
 Обработка голоса по выбору пользователя применяет [nnnoiseless](https://github.com/jneem/nnnoiseless) 0.5.2 на основе RNNoise. В поставку включены условия BSD-3-Clause и сведения об авторах в файлах `licenses/crates/nnnoiseless-0.5.2/COPYING` и `AUTHORS`.
 
+Для двунаправленного текста используется `unicode-bidi`. Для упрощённого китайского в VOID встроен шрифт VoidSC, созданный из [Noto Sans SC](https://github.com/google/fonts/tree/main/ofl/notosanssc) с начертанием 450. Он содержит знаки интерфейса и первый уровень GB 2312. Исходный файл NotoSansSC[wght].ttf имеет SHA-256 `a3041811a78c361b1de50f953c805e0244951c21c5bd412f7232ef0d899af0da`. Copyright 2014-2021 Adobe (http://www.adobe.com/), with Reserved Font Name 'Source'. Условия SIL Open Font License 1.1 доступны в `crates/ui/fonts/OFL.txt` и в сборке в `licenses/VoidSC-OFL.txt`.
+
 ## Microsoft и видеодрайверы
 
 В комплект входят библиотеки среды выполнения C++ x64 из каталога Redist установленного инструментария Microsoft. Перед распространением проверьте [условия распространения компонентов Microsoft Visual C++](https://learn.microsoft.com/en-us/cpp/windows/redistributing-visual-cpp-files?view=msvc-170). Для аппаратного кодирования используются NVENC, AMF или Quick Sync через установленные драйверы NVIDIA, AMD или Intel. Драйверы в поставку не входят. Программный режим использует libopenh264 из сборки FFmpeg, преобразование пикселей выполняет libswscale.

@@ -1,6 +1,7 @@
 //! Local export controls shared by the panel and overlay. Reuse the paused
 //! texture to preview the crop. No second decoder or background transcode.
 use super::{ClipPlayer, Colors, Edit, Playback, Soundtrack};
+use crate::locale::tr;
 use egui::{Color32, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 
 const PORTRAIT: f32 = 9.0 / 16.0;
@@ -28,15 +29,18 @@ fn focus_at(frame: Rect, at: egui::Pos2) -> Option<u8> {
 }
 
 pub(super) fn crop_overlay(ui: &Ui, frame: Rect, position: &mut u8, c: Colors) {
+    // Video remains unmirrored. Convert only horizontal crop coordinates.
+    let reflect = crate::locale::rtl(ui.ctx()) && frame.width() > frame.height() * PORTRAIT;
+    let map = |percent: u8| if reflect { 100_u8.saturating_sub(percent) } else { percent };
     let drag = ui
         .interact(frame, ui.scope_id().with("export-focus"), Sense::click_and_drag())
         .on_hover_cursor(egui::CursorIcon::Grab)
-        .on_hover_text("Перетащите рамку на нужную часть кадра");
+        .on_hover_text(tr(ui, "Перетащите рамку на нужную часть кадра"));
     // Preserve the point under the pointer even when the frame is picked up
     // at its edge. A click outside the selection centers it on the new point.
     let offset_id = drag.id.with("grab-offset");
     if drag.drag_started() {
-        let selected = crop(frame, *position);
+        let selected = crop(frame, map(*position));
         let offset = ui
             .input(|i| i.pointer.press_origin())
             .filter(|p| selected.contains(*p))
@@ -52,13 +56,13 @@ pub(super) fn crop_overlay(ui: &Ui, frame: Rect, position: &mut u8, c: Colors) {
             ui.data(|d| d.get_temp::<egui::Vec2>(offset_id)).unwrap_or_default()
         };
         if let Some(value) = focus_at(frame, at - offset) {
-            *position = value;
+            *position = map(value);
         }
     }
     if drag.drag_stopped() {
         ui.data_mut(|d| d.remove::<egui::Vec2>(offset_id));
     }
-    let selected = crop(frame, *position);
+    let selected = crop(frame, map(*position));
     let painter = ui.painter_at(frame);
     let shade = Color32::from_black_alpha(162);
     for mask in [
@@ -109,7 +113,7 @@ fn caption(sound: Soundtrack, p: &Playback) -> String {
 fn level_row(ui: &mut Ui, name: &str, value: &mut u8) {
     ui.horizontal(|ui| {
         ui.spacing_mut().interact_size.y = 26.;
-        ui.add_sized([96., 26.], egui::Label::new(name).halign(egui::Align::Min));
+        ui.add_sized([96., 26.], egui::Label::new(tr(ui, name)).halign(egui::Align::Min));
         ui.spacing_mut().slider_width = (ui.available_width() - 74.).clamp(70., 440.);
         ui.add(egui::Slider::new(value, 0..=100).suffix(" %").trailing_fill(true));
     });
@@ -129,32 +133,32 @@ fn mix_from_selected(sound: Soundtrack) -> Soundtrack {
 fn audio_options(ui: &mut Ui, sound: &mut Soundtrack, p: &Playback, c: Colors) {
     let tracks = p.tracks;
     if tracks == 0 {
-        ui.weak("В исходном файле нет звука");
+        ui.weak(tr(ui, "В исходном файле нет звука"));
         return;
     }
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().interact_size.y = 28.;
-        ui.label("Звук");
+        ui.label(tr(ui, "Звук"));
         egui::ComboBox::from_id_salt("share-track")
             .width(134.)
-            .selected_text(caption(*sound, p))
+            .selected_text(tr(ui, caption(*sound, p)))
             .show_ui(ui, |ui| {
-                ui.selectable_value(sound, Soundtrack::Silent, "Без звука");
+                ui.selectable_value(sound, Soundtrack::Silent, tr(ui, "Без звука"));
                 for idx in 0..tracks {
                     let track = Soundtrack::Track(idx);
-                    ui.selectable_value(sound, track, caption(track, p));
+                    ui.selectable_value(sound, track, tr(ui, caption(track, p)));
                 }
             });
         let is_mix = matches!(sound, Soundtrack::Mix(_));
         if is_mix {
             if ui
-                .button("Сбросить")
-                .on_hover_text("Оставить только выбранный в плеере звук")
+                .button(tr(ui, "Сбросить"))
+                .on_hover_text(tr(ui, "Оставить только выбранный в плеере звук"))
                 .clicked()
             {
                 *sound = mix_from_selected(initial(p).audio);
             }
-        } else if ui.selectable_label(false, "Микшер").clicked() {
+        } else if ui.selectable_label(false, tr(ui, "Микшер")).clicked() {
             *sound = mix_from_selected(*sound);
         }
     });
@@ -167,7 +171,7 @@ fn audio_options(ui: &mut Ui, sound: &mut Soundtrack, p: &Playback, c: Colors) {
         level_row(ui, &super::inspect::track_name(p, u32::try_from(idx).unwrap_or(0)), level);
     }
     if tracks > 4 {
-        ui.weak("В микшере доступны первые четыре дорожки.");
+        ui.weak(tr(ui, "В микшере доступны первые четыре дорожки."));
     }
     let caution = levels[0] != 0 && levels[1..].iter().any(|&v| v > 0);
     let note = if caution {
@@ -175,21 +179,26 @@ fn audio_options(ui: &mut Ui, sound: &mut Soundtrack, p: &Playback, c: Colors) {
     } else {
         "Уровни применяются при экспорте. Дорожки с уровнем 0% не войдут в файл."
     };
-    ui.label(egui::RichText::new(note).size(13.).color(if caution { c.accent } else { c.sub }));
+    ui.label(egui::RichText::new(tr(ui, note)).size(13.).color(if caution {
+        c.accent
+    } else {
+        c.sub
+    }));
 }
 
 pub(super) fn options(ui: &mut Ui, player: &mut ClipPlayer, p: &Playback, c: Colors) {
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().button_padding = vec2(10., 6.);
-        if ui.selectable_label(player.share.is_none(), "Быстрая копия").clicked() {
+        if ui.selectable_label(player.share.is_none(), tr(ui, "Быстрая копия")).clicked()
+        {
             player.share = None;
         }
         let exact = player.share.is_some_and(|e| e.limit_mb.is_none());
         let discord = player.share.is_some_and(|e| e.limit_mb.is_some());
-        if ui.selectable_label(exact, "Точная обрезка").clicked() {
+        if ui.selectable_label(exact, tr(ui, "Точная обрезка")).clicked() {
             player.share.get_or_insert_with(|| initial(p)).limit_mb = None;
         }
-        if ui.selectable_label(discord, "Для Discord").clicked() && !discord {
+        if ui.selectable_label(discord, tr(ui, "Для Discord")).clicked() && !discord {
             player.share.get_or_insert_with(|| initial(p)).limit_mb = Some(10);
         }
     });
@@ -201,14 +210,15 @@ pub(super) fn options(ui: &mut Ui, player: &mut ClipPlayer, p: &Playback, c: Col
         ui.spacing_mut().interact_size.y = 28.;
         ui.spacing_mut().button_padding = vec2(9., 4.);
         if let Some(limit) = &mut edit.limit_mb {
-            ui.label("Лимит");
-            ui.add(egui::DragValue::new(limit).range(1..=500).suffix(" МБ"));
+            ui.label(tr(ui, "Лимит"));
+            ui.add(egui::DragValue::new(limit).range(1..=500).suffix(tr(ui, " МБ")));
             ui.add_space(6.);
         }
-        if ui.selectable_label(edit.portrait.is_none(), "Весь кадр").clicked() {
+        if ui.selectable_label(edit.portrait.is_none(), tr(ui, "Весь кадр")).clicked() {
             edit.portrait = None;
         }
-        if ui.selectable_label(edit.portrait.is_some(), "Вертикально 9:16").clicked() {
+        if ui.selectable_label(edit.portrait.is_some(), tr(ui, "Вертикально 9:16")).clicked()
+        {
             edit.portrait.get_or_insert(50);
         }
     });
@@ -224,7 +234,7 @@ pub(super) fn options(ui: &mut Ui, player: &mut ClipPlayer, p: &Playback, c: Col
     } else {
         "MP4 с перекодированием. Начальная граница входит в клип, конечная не входит."
     };
-    ui.label(egui::RichText::new(details).size(13.).color(c.sub));
+    ui.label(egui::RichText::new(tr(ui, details)).size(13.).color(c.sub));
 }
 
 #[cfg(test)]

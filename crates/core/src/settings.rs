@@ -36,6 +36,7 @@ pub enum SettingsError {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Settings {
+    pub language: String,
     pub source: String,
     pub audio: String,
     pub mic: String,
@@ -90,6 +91,7 @@ impl Settings {
     #[must_use]
     pub fn with_default_dir(dir: String) -> Self {
         Self {
+            language: "ru".into(),
             source: String::new(),
             audio: "game".into(),
             mic: String::new(),
@@ -140,7 +142,13 @@ impl Settings {
         if invalid {
             obj.remove("encoder");
         }
-        let mut changed = obj.remove("long").is_some() || invalid;
+        let invalid_language = obj.get("language").is_some_and(|v| {
+            !crate::locale::Language::OPTIONS.iter().any(|(code, _)| v.as_str() == Some(*code))
+        });
+        if invalid_language {
+            obj.remove("language");
+        }
+        let mut changed = obj.remove("long").is_some() || invalid || invalid_language;
         if let Some(raw) = obj.get_mut("gameProfiles") {
             use crate::games::GameProfile;
             let mut profiles = Vec::new();

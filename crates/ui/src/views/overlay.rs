@@ -4,6 +4,7 @@ mod drag_tests;
 mod grid;
 
 use super::{gallery, home};
+use crate::locale::tr;
 use crate::{
     Tab, UiCommand, UiState, VoidUi,
     design::{self, Action, Kind, hit, label},
@@ -287,7 +288,7 @@ fn quick_actions(
         if Action::new("", glyph)
             .kind(kind)
             .draw(ui, b, c, ("quick", glyph))
-            .on_hover_text(tip)
+            .on_hover_text(tr(ui, tip))
             .clicked()
             && enabled
         {
@@ -324,7 +325,7 @@ fn toolbar(
             if Action::new("", glyph)
                 .kind(if show { Kind::Tinted } else { Kind::Ghost })
                 .draw(ui, b, c, ("widget", i))
-                .on_hover_text(name)
+                .on_hover_text(tr(ui, name))
                 .clicked()
             {
                 app.overlay_layout.edit(i).hidden = show;
@@ -360,7 +361,7 @@ fn toolbar(
         if Action::new("", g)
             .kind(Kind::Ghost)
             .draw(ui, b, c, ("tool", i))
-            .on_hover_text(*title)
+            .on_hover_text(tr(ui, *title))
             .clicked()
         {
             match i {
@@ -453,10 +454,10 @@ fn recent_clips(
                     Rect::from_center_size(item.left_center() + vec2(36., 0.), vec2(72., 40.5));
                 gallery::thumbnail(ui, thumb, state.thumbnails.get(&clip.path).copied(), c, active);
                 let title = Rect::from_min_max(item.min + vec2(83., 0.), item.max - vec2(60., 0.));
-                design::clipped(
+                design::clipped_raw(
                     ui,
                     title.translate(vec2(0., -10.)),
-                    &gallery::clip_title(clip),
+                    &gallery::clip_title(clip, crate::locale::language(ui.ctx())),
                     14.,
                     true,
                     if active { c.accent } else { c.fg },
@@ -669,7 +670,10 @@ fn capture_rows(
     home::record_actions(ui, span(145., 38.), palette, state, out);
     divider(196.);
     let resp = hit(ui, Rect::from_min_size(at(18., 200.), vec2(124., 36.)), "toggle-replay", true)
-        .on_hover_text("VOID запомнит переключатель и возобновит повтор при следующем запуске.");
+        .on_hover_text(tr(
+            ui,
+            "VOID запомнит переключатель и возобновит повтор при следующем запуске.",
+        ));
     let color = if st.replay || resp.hovered() { palette.accent } else { palette.fg };
     icon(ui.painter(), at(27., 220.), "replay", 18., color);
     label(ui, at(45., 220.), Align2::LEFT_CENTER, "Повтор", 14., true, color);
@@ -743,7 +747,7 @@ fn content(
                     ui,
                     at(186., 168.),
                     Align2::CENTER_CENTER,
-                    &format!("Включите повтор и нажмите {}", settings.keys[0]),
+                    &tr(ui, "Включите повтор и нажмите %key%").replace("%key%", &settings.keys[0]),
                     13.,
                     false,
                     palette.sub,
@@ -810,11 +814,13 @@ impl VoidUi {
     pub fn overlay_surfaces(&self, ctx: &Context) -> (Vec<[i32; 5]>, Vec<[i32; 5]>) {
         let screen = ctx.content_rect();
         let ppp = ctx.pixels_per_point();
+        let rtl = crate::locale::rtl(ctx);
         #[expect(
             clippy::cast_possible_truncation,
             reason = "Win32 regions use integer pixels, rounded outward before the saturating cast"
         )]
         let physical = |r: Rect, radius: f32| {
+            let r = if rtl { crate::locale::flip(r, screen.center().x * 2.) } else { r };
             [
                 (r.left() * ppp).floor() as i32,
                 (r.top() * ppp).floor() as i32,
@@ -977,7 +983,7 @@ fn widgets(app: &mut VoidUi, ctx: &Context, state: &UiState, out: &mut Vec<UiCom
                     let drag = ui
                         .interact(handle, id.with("move"), Sense::drag())
                         .on_hover_cursor(egui::CursorIcon::Grab)
-                        .on_hover_text("Перетащить виджет");
+                        .on_hover_text(tr(ui, "Перетащить виджет"));
                     if drag.drag_started_by(egui::PointerButton::Primary)
                         && let Some(start) = ctx.input(|input| input.pointer.press_origin())
                     {
@@ -1001,7 +1007,7 @@ fn widgets(app: &mut VoidUi, ctx: &Context, state: &UiState, out: &mut Vec<UiCom
                     if Action::new("", g)
                         .kind(if j == 1 && w.locked { Kind::Tinted } else { Kind::Ghost })
                         .draw(ui, b, c, ("widget-action", i, j))
-                        .on_hover_text(*tip)
+                        .on_hover_text(tr(ui, *tip))
                         .clicked()
                     {
                         match j {
@@ -1060,7 +1066,7 @@ fn settings_page(app: &mut VoidUi, ctx: &Context, state: &UiState, out: &mut Vec
         let drag = ui
             .interact(handle, ui.scope_id().with("drag-page"), Sense::drag())
             .on_hover_cursor(egui::CursorIcon::Grab)
-            .on_hover_text("Переместить");
+            .on_hover_text(tr(ui, "Переместить"));
         if drag.dragged() {
             let motion = drag.drag_delta();
             for (position, (span, delta)) in app
@@ -1090,7 +1096,7 @@ fn settings_page(app: &mut VoidUi, ctx: &Context, state: &UiState, out: &mut Vec
             if page_action(width, name, glyph)
                 .kind(if app.tab == tab { Kind::Tinted } else { Kind::Ghost })
                 .draw(ui, button, c, ("overlay-tab", i))
-                .on_hover_text(tab.title())
+                .on_hover_text(tr(ui, tab.title()))
                 .clicked()
             {
                 app.tab = tab;
@@ -1103,7 +1109,7 @@ fn settings_page(app: &mut VoidUi, ctx: &Context, state: &UiState, out: &mut Vec
         if Action::new("", "close")
             .kind(Kind::Ghost)
             .draw(ui, button, c, "return-widgets")
-            .on_hover_text("Вернуться к виджетам · Esc")
+            .on_hover_text(tr(ui, "Вернуться к виджетам · Esc"))
             .clicked()
         {
             app.overlay_page = false;
@@ -1147,11 +1153,11 @@ fn choose_theme(
     let mut chosen = None;
     egui::ComboBox::from_id_salt("widget-theme")
         .width(214.)
-        .selected_text(format!("Тема · {name}"))
+        .selected_text(tr(ui, format!("Тема · {name}")))
         .show_ui(ui, |ui| {
             let inherit = (!common).then_some(("global", "Как в приложении"));
             for (id, title) in inherit.into_iter().chain(theme::THEMES.iter().copied()) {
-                if ui.selectable_label(id == selected, title).clicked() {
+                if ui.selectable_label(id == selected, tr(ui, title)).clicked() {
                     chosen = Some(id);
                 }
             }
@@ -1193,7 +1199,7 @@ fn edit_widget(app: &mut VoidUi, ctx: &Context, state: &UiState, out: &mut Vec<U
             ui.horizontal(|ui| {
                 let (badge, _) = ui.allocate_exact_size(vec2(20., 28.), Sense::hover());
                 icon(ui.painter(), badge.center(), "palette", 19., c.accent);
-                ui.heading("Настроить оверлей");
+                ui.heading(tr(ui,"Настроить оверлей"));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let (bounds, _) = ui.allocate_exact_size(vec2(34., 34.), Sense::hover());
                     if Action::new("", "close").draw(ui, bounds, c, "dismiss").clicked() {
@@ -1202,13 +1208,13 @@ fn edit_widget(app: &mut VoidUi, ctx: &Context, state: &UiState, out: &mut Vec<U
                 });
             });
             egui::ComboBox::from_id_salt("which-widget")
-                .selected_text(NAMES.get(selection).copied().unwrap_or("Все виджеты и панель"))
+                .selected_text(tr(ui,NAMES.get(selection).copied().unwrap_or("Все виджеты и панель")))
                 .width(ui.available_width())
                 .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut selection, ALL, "Все виджеты и панель");
+                    ui.selectable_value(&mut selection, ALL, tr(ui,"Все виджеты и панель"));
                     ui.separator();
                     for (index, name) in NAMES.iter().enumerate() {
-                        ui.selectable_value(&mut selection, index, *name);
+                        ui.selectable_value(&mut selection, index, tr(ui,*name));
                     }
                 });
             app.customizer = Some(selection);
@@ -1232,7 +1238,7 @@ fn edit_widget(app: &mut VoidUi, ctx: &Context, state: &UiState, out: &mut Vec<U
                                 }
                             }
                         });
-                        ui.small("Общие тема и акцент применяются и в приложении.");
+                        ui.small(tr(ui,"Общие тема и акцент применяются и в приложении."));
                     }
                     if selection == 0 || selection == ALL {
                         for (name, value) in [
@@ -1240,7 +1246,7 @@ fn edit_widget(app: &mut VoidUi, ctx: &Context, state: &UiState, out: &mut Vec<U
                             ("Анимация появления", &mut app.overlay_layout.animate),
                         ] {
                             ui.horizontal(|ui| {
-                                ui.label(name);
+                                ui.label(tr(ui,name));
                                 ui.with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {
@@ -1249,68 +1255,68 @@ fn edit_widget(app: &mut VoidUi, ctx: &Context, state: &UiState, out: &mut Vec<U
                                 );
                             });
                         }
-                        ui.small(if app.overlay_layout.toolbar.dim == 0. {
+                        ui.small(tr(ui,if app.overlay_layout.toolbar.dim == 0. {
                             "Клики между виджетами передаются игре."
                         } else {
                             "Чтобы кликать по игре, установите затемнение на 0%."
-                        });
+                        }));
                         ui.separator();
                     }
                     let mut sample = app.overlay_layout.get(selection).clone();
                     let widget = &mut sample;
                     if selection == 0 || selection == ALL {
                         ui.horizontal(|ui| {
-                            ui.label("Расположение");
+                            ui.label(tr(ui,"Расположение"));
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
                                     ui.selectable_value(
                                         &mut widget.position,
                                         "bottom".to_owned(),
-                                        "Снизу",
+                                        tr(ui,"Снизу"),
                                     );
                                     ui.selectable_value(
                                         &mut widget.position,
                                         "top".to_owned(),
-                                        "Сверху",
+                                        tr(ui,"Сверху"),
                                     );
                                 },
                             );
                         });
                     } else {
                         ui.horizontal(|ui| {
-                            ui.label("Показывать");
+                            ui.label(tr(ui,"Показывать"));
                             let mut shown = !widget.hidden;
                             if design::toggle(ui, &mut shown, c.accent) {
                                 widget.hidden = !shown;
                             }
                             ui.add_space(38.);
-                            ui.label("Закрепить");
+                            ui.label(tr(ui,"Закрепить"));
                             design::toggle(ui, &mut widget.locked, c.accent);
                         });
                     }
                     ui.separator();
                     ui.horizontal(|ui| {
                         ui.label(
-                            RichText::new("Показывать VOID на скриншотах и в Discord").strong(),
+                            RichText::new(tr(ui,"Показывать VOID на скриншотах и в Discord")).strong(),
                         );
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             changed |= design::toggle(ui, &mut prefs.share_overlay, c.accent);
                         });
                     });
-                    ui.small(if !prefs.share_overlay {
+                    ui.small(tr(ui,if !prefs.share_overlay {
                         "Окна VOID скрыты от захвата экрана."
                     } else if state.sharing_active {
                         "Окна VOID видны при демонстрации всего экрана."
                     } else {
                         "При полноэкранном захвате DXGI и до проверки фильтра окна VOID скрыты."
-                    });
+                    }));
                     ui.horizontal(|ui| {
-                        ui.label("Уведомления поверх окон");
+                        ui.label(tr(ui,"Уведомления поверх окон"));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             changed |= design::toggle(ui, &mut prefs.notifications, c.accent);
                             if ui
-                                .add_enabled(prefs.notifications, egui::Button::new("Проверить"))
+                                .add_enabled(prefs.notifications, egui::Button::new(tr(ui,"Проверить")))
                                 .clicked()
                             {
                                 out.push(UiCommand::TestNotice);
@@ -1336,9 +1342,9 @@ fn edit_widget(app: &mut VoidUi, ctx: &Context, state: &UiState, out: &mut Vec<U
                         }
                         let title = if mixed_material { "Разные материалы" } else if widget.material == "glass" { "Liquid Glass" } else { "Матовый" };
                         egui::ComboBox::from_id_salt("widget-material")
-                            .width(188.).selected_text(title).show_ui(ui, |ui| {
+                            .width(188.).selected_text(tr(ui,title)).show_ui(ui, |ui| {
                                 for (id, name) in [("glass", "Liquid Glass"), ("matte", "Матовый")] {
-                                    if ui.selectable_label(!mixed_material && widget.material == id, name).clicked() {
+                                    if ui.selectable_label(!mixed_material && widget.material == id, tr(ui,name)).clicked() {
                                         id.clone_into(&mut widget.material);
                                         apply_material = true;
                                     }
@@ -1346,7 +1352,7 @@ fn edit_widget(app: &mut VoidUi, ctx: &Context, state: &UiState, out: &mut Vec<U
                             });
                     });
                     ui.horizontal(|ui| {
-                        ui.label("Акцент");
+                        ui.label(tr(ui,"Акцент"));
                         ui.add_space(37.);
                         let inherit = (selection != ALL).then(|| ("global", "Как в приложении", accent_color(&prefs.accent)));
                         for (id, title, color) in inherit.into_iter().chain(theme::ACCENTS.iter().copied())
@@ -1364,7 +1370,7 @@ fn edit_widget(app: &mut VoidUi, ctx: &Context, state: &UiState, out: &mut Vec<U
                             } else {
                                 ui.painter().circle_filled(bounds.center(), 11.8, color);
                             }
-                            if response.on_hover_text(title).clicked() {
+                            if response.on_hover_text(tr(ui,title)).clicked() {
                                 if selection == ALL {
                                     id.clone_into(&mut prefs.accent);
                                     "global".clone_into(&mut widget.tone);
@@ -1391,15 +1397,15 @@ fn edit_widget(app: &mut VoidUi, ctx: &Context, state: &UiState, out: &mut Vec<U
                             continue;
                         }
                         ui.horizontal(|ui| {
-                            let label = ui.add_sized([146., 30.], egui::Label::new(name));
+                            let label = ui.add_sized([146., 30.], egui::Label::new(tr(ui,name)));
                             if name == "Непрозрачность" {
-                                label.on_hover_text("Ниже 85% для панели и 79% для виджетов системное размытие убирается, чтобы фон оставался прозрачным.");
+                                label.on_hover_text(tr(ui,"Ниже 85% для панели и 79% для виджетов системное размытие убирается, чтобы фон оставался прозрачным."));
                             }
                             ui.spacing_mut().slider_width = 180.;
                             let response = ui.add(egui::Slider::new(value, range).step_by(1.).show_value(false));
                             *apply = response.clicked() || response.changed();
                             if mixed && !*apply {
-                                ui.label("Разные").on_hover_text("У виджетов разные значения. Нажмите на шкалу, чтобы задать общее.");
+                                ui.label(tr(ui,"Разные")).on_hover_text(tr(ui,"У виджетов разные значения. Нажмите на шкалу, чтобы задать общее."));
                             } else {
                                 ui.label(format!("{value:.0}%"));
                             }
@@ -1429,7 +1435,7 @@ fn edit_widget(app: &mut VoidUi, ctx: &Context, state: &UiState, out: &mut Vec<U
                     if selection == ALL || selection==0 {
                         ui.separator();
                         ui.horizontal(|ui|{
-                            ui.label("Раскладка");
+                            ui.label(tr(ui,"Раскладка"));
                             for slot in 0_u8..3 {
                                 if ui.selectable_label(app.overlay_layout.slot==slot,format!("  {}  ",slot+1)).clicked() && app.overlay_layout.slot!=slot {
                                     app.overlay_layout.switch_slot(&mut prefs,slot);
@@ -1437,22 +1443,22 @@ fn edit_widget(app: &mut VoidUi, ctx: &Context, state: &UiState, out: &mut Vec<U
                                 }
                             }
                         });
-                        ui.checkbox(&mut app.overlay_layout.compact,"Только панель с быстрыми действиями");
+                        ui.checkbox(&mut app.overlay_layout.compact,tr(ui,"Только панель с быстрыми действиями"));
                     }
-                    ui.small("Изменения сохраняются автоматически.");
+                    ui.small(tr(ui,"Изменения сохраняются автоматически."));
                 });
             ui.separator();
             ui.horizontal(|ui| {
-                if ui.button("Сбросить раскладку").clicked() {
+                if ui.button(tr(ui,"Сбросить раскладку")).clicked() {
                     app.overlay_layout = OverlayLayout { slot:app.overlay_layout.slot, loaded: true, ..Default::default() };
                 }
                 if selection != ALL
                     && ui
-                        .button(if selection == 0 {
+                        .button(tr(ui,if selection == 0 {
                             "Сбросить панель"
                         } else {
                             "Сбросить виджет"
-                        })
+                        }))
                         .clicked()
                 {
                     *app.overlay_layout.edit(selection) = OverlayLayout::default().get(selection).clone();

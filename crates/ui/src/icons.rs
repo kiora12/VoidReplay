@@ -956,10 +956,16 @@ pub(crate) fn icon(p: &Painter, c: Pos2, name: &str, size: f32, color: Color32) 
         _ => return,
     };
     let stroke = Stroke::new((size * 0.078).max(1.15), color);
+    // Play is a media symbol even when its button moves to the right.
+    let keep_direction = matches!(name, "play" | "film") && crate::locale::rtl(p.ctx());
     for line in lines {
         let points: Vec<_> = line
             .iter()
-            .map(|&(x, y)| c + vec2(f32::from(x) - 240.0, f32::from(y) - 240.0) * (size / 480.0))
+            .map(|&(x, y)| {
+                let dx = f32::from(x) - 240.0;
+                c + vec2(if keep_direction { -dx } else { dx }, f32::from(y) - 240.0)
+                    * (size / 480.0)
+            })
             .collect();
         if let [a, b] = points.as_slice()
             && a.distance(*b) < 1.0

@@ -11,6 +11,7 @@ pub mod frame_clock;
 pub mod games;
 pub mod hotkeys;
 pub mod library;
+pub mod locale;
 pub mod microphone;
 pub mod mp4;
 pub mod nal;

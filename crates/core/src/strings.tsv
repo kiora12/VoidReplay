@@ -1,0 +1,1229 @@
+Язык / Language	Language	语言 / Language	زبان / Language
+Захват	Capture	捕获	ضبط
+Галерея	Gallery	媒体库	گالری
+Видео и повтор	Video & replay	视频与即时回放	ویدیو و بازپخش
+Звук	Audio	音频	صدا
+Клавиши	Hotkeys	快捷键	میانبرها
+Оформление	Appearance	外观	ظاهر
+Обновления	Updates	更新	به‌روزرسانی
+НАСТРОЙКИ	SETTINGS	设置	تنظیمات
+Доступна версия	New version	新版本	نسخهٔ جدید
+Мало места на диске. Откройте «Хранилище» в галерее	Low disk space. Open Storage in Gallery	磁盘空间不足。请打开媒体库中的存储管理	فضای دیسک کم است. بخش فضای ذخیره‌سازی را در گالری باز کنید
+Выйти	Exit	退出	خروج
+Свернуть в трей	Minimize to tray	最小化到托盘	انتقال به سینی سیستم
+Папка записей	Recordings folder	录像文件夹	پوشهٔ ضبط‌ها
+Оверлей	Overlay	游戏叠加层	پنل شناور
+Ждём игру	Waiting for game	等待游戏	در انتظار بازی
+Пауза	Paused	已暂停	مکث
+Идёт запись · Повтор включён	Recording · Replay on	正在录制 · 回放已开启	در حال ضبط · بازپخش روشن
+Идёт запись	Recording	正在录制	در حال ضبط
+Повтор включён	Replay on	回放已开启	بازپخش روشن
+Ожидание	Standby	待机	آماده
+Изменения захвата вступят в силу после остановки записи и повтора	Capture changes take effect after recording and replay stop	停止录制和回放后，捕获设置才会生效	تغییرات پس از توقف ضبط و بازپخش اعمال می‌شوند
+Как записывать монитор?	How should VOID capture this monitor?	如何录制此显示器？	این نمایشگر چگونه ضبط شود؟
+Будут видны все окна на этом мониторе. Общий звук Windows включает игры, разговоры и уведомления	All windows on this monitor will be visible. Windows audio includes games, calls and notifications	此显示器上的所有窗口都会被录制。系统音频包含游戏、通话和通知	همهٔ پنجره‌های این نمایشگر دیده می‌شوند. صدای ویندوز شامل بازی، مکالمه و اعلان است
+Если оставить повтор включённым, при запуске VOID снова начнёт захват этого монитора	If replay stays on, VOID will capture this monitor again at startup	若保持回放开启，VOID 下次启动时将继续捕获此显示器	اگر بازپخش روشن بماند، با اجرای مجدد برنامه ضبط این نمایشگر از سر گرفته می‌شود
+С общим звуком останется включён выбранный микрофон	The selected microphone will stay on with system audio	录制系统声音时所选麦克风将保持开启	میکروفون انتخابی همراه صدای سیستم روشن می‌ماند
+Со звуком Windows	With Windows audio	录制系统声音	با صدای ویندوز
+Без звука и микрофона	No audio or microphone	静音并关闭麦克风	بدون صدا و میکروفون
+Отмена	Cancel	取消	لغو
+Выйти из VOID//REPLAY?	Exit VOID//REPLAY?	退出 VOID//REPLAY？	از برنامه خارج شوید؟
+Захват остановится. Чтобы продолжить в фоне, сверните приложение в трей	Capture will stop. Minimize to tray to keep running in the background	捕获将停止。最小化到托盘即可在后台继续运行	ضبط متوقف می‌شود. برای ادامه در پس‌زمینه، برنامه را به سینی سیستم بفرستید
+В трей	To tray	最小化到托盘	سینی سیستم
+ГБ	GB	GB	GB
+МБ	MB	MB	MB
+Светлая	Light	浅色	روشن
+Сиреневый	Lilac	淡紫	یاسی
+Голубой	Sky blue	天蓝	آبی آسمانی
+Мятный	Mint	薄荷绿	نعنایی
+Персиковый	Peach	蜜桃色	هلویی
+Розовый	Pink	粉色	صورتی
+Серебристый	Silver	银色	نقره‌ای
+Качество звука	Audio quality	音频质量	کیفیت صدا
+Микс и игра / микрофон / чат, кбит/с	Mix and game / mic / chat, kbps	混音和游戏 / 麦克风 / 聊天，kbps	ترکیب و بازی / میکروفون / گفتگو، kbps
+Битрейт общего микса AAC	AAC mix bitrate	AAC 混音比特率	نرخ بیت ترکیب AAC
+кбит/с	kbps	kbps	kbps
+Чтобы добавить звук, выберите источник в микшере	Choose an audio source in the mixer	在混音器中选择音源	منبع صدا را در میکسر انتخاب کنید
+Сохраняются общий стереомикс и дорожки включённых источников	Saves the stereo mix and separate tracks for active sources	保存立体声混音和各个已启用音源的独立音轨	صدای ترکیبی استریو و صدای هر منبع فعال جداگانه ذخیره می‌شود
+Все включённые источники сводятся в одну стереодорожку	All active sources are mixed into a single stereo track	所有启用的音源合并为一条立体声音轨	همهٔ منابع فعال در یک ترک استریو ترکیب می‌شوند
+Раздельные дорожки	Separate tracks	独立音轨	ترک‌های جداگانه
+Звук игры	Game audio	游戏声音	صدای بازی
+Весь звук Windows	All Windows audio	全部系统声音	همهٔ صداهای ویندوز
+Без звука	No audio	无声音	بی‌صدا
+Выберите источник	Select a source	选择音源	انتخاب منبع
+Выключен	Off	已关闭	خاموش
+Устройство недоступно	Device unavailable	设备不可用	دستگاه در دسترس نیست
+Процесс недоступен	Process unavailable	进程不可用	فرایند در دسترس نیست
+Пиковый уровень	Peak level	峰值电平	اوج صدا
+Заглушить на всех дорожках	Mute on all tracks	所有音轨静音	قطع صدا در همهٔ ترک‌ها
+Вход выключен. Уже записанный голос останется в буфере	Input muted. Voice already recorded stays in the buffer	输入已静音，之前录下的人声仍保留在缓存中	ورودی قطع است. صدای قبلی در بافر می‌ماند
+При запуске записи VOID не откроет микрофон	VOID will not open the microphone when recording starts	开始录制时 VOID 不会启用麦克风	هنگام شروع ضبط، میکروفون فعال نمی‌شود
+Вход недоступен. Проверьте устройство и перезапустите захват	Input unavailable. Check your device and restart capture	输入不可用。请检查设备并重新启动捕获	ورودی در دسترس نیست. دستگاه را بررسی و ضبط را دوباره شروع کنید
+Чтобы включить выбранный микрофон, перезапустите захват	Restart capture to activate the selected microphone	请重新启动捕获以启用所选麦克风	برای فعال کردن میکروفون انتخابی، ضبط را از نو شروع کنید
+Вход перегружен. Уменьшите усиление микрофона в Windows	Input clipping. Reduce microphone gain in Windows	输入过载。请在 Windows 中降低麦克风增益	ورودی بیش از حد بلند است. بهرهٔ میکروفون را در ویندوز کم کنید
+Для проверки выберите и включите микрофон в микшере	Select and enable a microphone in the mixer to test it	请先在混音器中选择并启用麦克风，再进行测试	برای آزمایش، میکروفون را در میکسر انتخاب و روشن کنید
+Для прослушивания выключите повтор и запись видео	Turn off replay and recording to listen back	试听前请关闭回放并停止录制	برای شنیدن صدای آزمایشی، بازپخش و ضبط ویدیو را متوقف کنید
+Скажите пару слов. Через 3 секунды вы услышите обработанный голос. Запись останется только в памяти до конца проверки	Say a few words. You’ll hear your processed voice after 3 seconds. Audio stays in memory only until the test ends	说几句话，3 秒后即可听到处理后的声音。音频仅暂存在内存中，测试结束后即清除	چند کلمه بگویید. پس از ۳ ثانیه صدای پردازش‌شده را می‌شنوید. صدا فقط تا پایان آزمایش در حافظه می‌ماند
+Слушаю микрофон	Listening to mic	正在监听麦克风	در حال شنیدن میکروفون
+Воспроизведение	Playback	播放	پخش
+Пик на входе	Input peak	输入峰值	اوج ورودی
+После обработки	After processing	处理后	پس از پردازش
+Пик достиг 100%. Уменьшите усиление в Windows	Peak reached 100%. Reduce gain in Windows	峰值达到 100%。请在 Windows 中降低增益	اوج صدا به ۱۰۰٪ رسید. بهره را در ویندوز کم کنید
+Сигнал слишком тихий. Проверьте устройство и громкость входа	Signal too quiet. Check the device and input level	信号过弱。请检查设备和输入音量	سیگنال ضعیف است. دستگاه و بلندی صدای ورودی را بررسی کنید
+Фильтры заглушили сигнал. Попробуйте снизить порог гейта	Filters muted the signal. Try lowering the gate threshold	滤镜使信号静音了。请尝试降低噪声门阈值	فیلترها صدا را قطع کرده‌اند. آستانهٔ گیت را پایین بیاورید
+Остановить проверку	Stop test	停止测试	توقف آزمایش
+Проверить и прослушать	Test and listen	测试并试听	آزمایش و شنیدن
+Обработка микрофона	Microphone processing	麦克风处理	پردازش میکروفون
+Фильтры применяются к миксу и дорожке голоса при запуске захвата	Filters apply to the mix and voice track when capture starts	开始捕获时滤镜将应用于混音和人声音轨	فیلترها هنگام شروع ضبط روی ترکیب و ترک صدا اعمال می‌شوند
+Шумоподавление RNNoise	RNNoise suppression	RNNoise 降噪	کاهش نویز RNNoise
+Снижает фоновый шум. Голос становится моно	Reduces background noise. Voice becomes mono	减少背景噪声，人声变为单声道	نویز محیط را کاهش می‌دهد و صدا را تک‌کاناله می‌کند
+Шумовой гейт	Noise gate	噪声门	گیت نویز
+Приглушает тихий фон между фразами	Quiets background noise between phrases	降低说话间隙的背景噪声	کاهش صدای زمینه بین جمله‌ها
+дБ	dB	dB	dB
+Компрессор	Compressor	压缩器	کمپرسور
+Смягчает громкие фразы выше порога, 3 к 1	Softens loud speech above the threshold at 3 to 1	按 3 比 1 的比例压缩超过阈值的声音	صدای بالاتر از آستانه را با نسبت ۳ به ۱ کاهش می‌دهد
+Лимитер	Limiter	限幅器	محدودکننده
+Ограничивает пики после обработки	Caps peaks after processing	限制处理后的峰值	محدود کردن اوج صدا پس از پردازش
+Сбросить фильтры	Reset filters	重置滤镜	بازنشانی فیلترها
+Микшер	Mixer	混音器	میکسر
+Громкость игры и чата влияет только на микс. При 0% микрофон отключён на всех дорожках	Game and chat volume affect the mix only. At 0% the mic is muted on all tracks	游戏和聊天音量只影响混音。麦克风设为 0% 时所有音轨均静音	صدای بازی و گفتگو فقط روی ترکیب اثر دارد. میکروفون در صفر درصد روی همهٔ ترک‌ها قطع می‌شود
+Звук игры или системы	Game or system audio	游戏或系统声音	صدای بازی یا سیستم
+Микрофон	Microphone	麦克风	میکروفون
+Голосовой чат	Voice chat	语音聊天	گفتگوی صوتی
+100% сохраняет исходный уровень. Индикаторы показывают уровень на входе	100% keeps the original level. Meters show input levels	100% 保持原始音量。电平表显示输入电平	۱۰۰٪ سطح اصلی را حفظ می‌کند. نشانگرها سطح ورودی را نشان می‌دهند
+Общий звук Windows уже включает голосовой чат	Windows audio already includes voice chat	系统声音已包含语音聊天	صدای ویندوز شامل گفتگو هم می‌شود
+Для чата выберите отдельное окно приложения. Его звук добавится в общий микс	Select a separate chat window to include its audio in the mix	选择单独的聊天窗口，将其音频加入混音	برای افزودن صدا به ترکیب، پنجرهٔ گفتگو را جداگانه انتخاب کنید
+Подбор	Auto select	自动选择	انتخاب خودکار
+Процессор	CPU	处理器	پردازنده
+Запуск	Start	启动	شروع
+нет	none	无	ندارد
+Текущий кодировщик · Открыть настройки видео	Active encoder · Open video settings	当前编码器 · 打开视频设置	رمزگذار فعال · باز کردن تنظیمات ویدیو
+Выбор кодировщика · Проверка при запуске захвата	Choose encoder · Checked when capture starts	选择编码器 · 开始捕获时检查	انتخاب رمزگذار · بررسی هنگام شروع ضبط
+Пока нет данных о доступных видеокартах	No GPU information yet	暂无显卡信息	هنوز اطلاعاتی از کارت گرافیک در دست نیست
+Для	For	使用	برای
+нужны совместимая видеокарта и поддержка	you need a compatible GPU and support for	需要兼容的显卡，且需支持	کارت گرافیک سازگار و پشتیبانی از
+в FFmpeg	in FFmpeg	（FFmpeg）	در FFmpeg لازم است
+Сначала VOID попробует аппаратное кодирование, затем CPU	VOID tries hardware encoding first, then falls back to the CPU	VOID 会先尝试硬件编码，失败时改用 CPU	ابتدا رمزگذاری سخت‌افزاری امتحان می‌شود و در صورت شکست از پردازنده استفاده می‌شود
+Программное кодирование нагружает процессор и может снизить FPS игры	Software encoding uses the CPU and may reduce game FPS	软件编码会占用 CPU，可能导致游戏帧率下降	رمزگذاری نرم‌افزاری بار پردازنده را بالا می‌برد و ممکن است نرخ فریم بازی را کاهش دهد
+При ошибке запуска VOID сохранит ваш выбор и сообщит о проблеме	If the encoder fails to start, VOID keeps your choice and reports the error	若编码器启动失败，VOID 将保留你的选择并显示错误	اگر رمزگذار اجرا نشود، انتخاب شما حفظ و خطا اعلام می‌شود
+сохранён в профиле, но недоступен на этом ПК. Выберите «Авто» или другой кодировщик	is saved in this profile but unavailable on this PC. Choose Auto or another encoder	已保存在配置中，但此电脑不支持。请选择自动或其他编码器	در پروفایل ذخیره شده ولی در این رایانه در دسترس نیست. حالت خودکار یا رمزگذار دیگری را انتخاب کنید
+В режиме «Авто» работает CPU. Нагрузка на процессор может снизить FPS игры	Auto is using the CPU. This may reduce game FPS	自动模式正在使用 CPU，可能导致游戏帧率下降	در حالت خودکار از پردازنده استفاده می‌شود. ممکن است نرخ فریم بازی کم شود
+Если аппаратное кодирование не запустится, VOID перейдёт на CPU. Это может снизить FPS игры	If hardware encoding fails, VOID will use the CPU. This may reduce game FPS	若硬件编码启动失败，VOID 将改用 CPU，可能导致游戏帧率下降	اگر رمزگذاری سخت‌افزاری شروع نشود، برنامه از پردازنده استفاده می‌کند و ممکن است نرخ فریم بازی افت کند
+Кодирование на процессоре может снизить FPS игры. Для снижения нагрузки попробуйте 30 кадр/с	CPU encoding may reduce game FPS. Try 30 fps to reduce load	CPU 编码可能降低游戏帧率。可尝试每秒 30 帧以减轻负载	رمزگذاری با پردازنده ممکن است نرخ فریم بازی را کم کند. برای کاهش فشار، ۳۰ فریم بر ثانیه را امتحان کنید
+Если	If	如果	اگر
+не запустится, VOID сообщит об ошибке. Для автоматического перехода на CPU выберите «Авто»	fails to start, VOID reports an error. For automatic CPU fallback, choose “Auto”	启动失败，VOID 会显示错误。如需自动切换到 CPU，请选择「自动」	اجرا نشود، برنامه خطا می‌دهد. برای انتقال خودکار به پردازنده، گزینهٔ «خودکار»
+Кодировщик H.264	H.264 encoder	H.264 编码器	رمزگذار H.264
+Сейчас	Current	当前	فعلی
+Проверка при запуске	Checked at startup	启动时检查	بررسی هنگام شروع
+Недоступен на этом ПК	Unavailable on this PC	此电脑不可用	در این رایانه موجود نیست
+Следующий сеанс	Next session	下次捕获	ضبط بعدی
+Текущий захват продолжится без изменений	Current capture continues unchanged	本次捕获保持不变	ضبط کنونی بدون تغییر ادامه می‌یابد
+Перетащите рамку на нужную часть кадра	Drag the frame over the area you want	将选框拖到所需的画面区域	کادر را روی بخش مورد نظر بکشید
+В исходном файле нет звука	Source file has no audio	源文件没有音频	فایل اصلی صدا ندارد
+Сбросить	Reset	重置	بازنشانی
+Оставить только выбранный в плеере звук	Keep only the audio selected in the player	仅保留播放器中选中的音频	فقط صدای انتخاب‌شده در پخش‌کننده را نگه دارید
+В микшере доступны первые четыре дорожки	The mixer supports the first four tracks	混音器可使用前四条音轨	چهار ترک اول در میکسر در دسترس‌اند
+Если первая дорожка содержит общий микс, уберите её до 0%, чтобы избежать двойного звука	If the first track is a full mix, set it to 0% to avoid hearing everything twice	如果第一条音轨为完整混音，请将其音量设为 0%，以免声音重复	اگر ترک اول صدای ترکیبی است، آن را روی صفر بگذارید تا صدا دو بار پخش نشود
+Уровни применяются при экспорте. Дорожки с уровнем 0% не войдут в файл	Levels apply to export. Tracks at 0% are excluded	音量设置在导出时生效。音量为 0% 的音轨不会导出	سطح صدا هنگام خروجی گرفتن اعمال می‌شود. ترک‌های با صدای صفر در فایل نمی‌آیند
+Быстрая копия	Fast copy	快速复制	کپی سریع
+Точная обрезка	Precise trim	精确裁剪	برش دقیق
+Для Discord	For Discord	适用于 Discord	برای Discord
+Лимит	Limit	上限	محدودیت
+Весь кадр	Full frame	完整画面	کل تصویر
+Вертикально 9:16	Portrait 9:16	竖屏 9:16	عمودی 9:16
+Положение	Position	位置	موقعیت
+Лимит действует на весь MP4. VOID ничего не отправляет в Discord	The limit applies to the whole MP4. VOID does not send anything to Discord	大小限制针对整个 MP4。VOID 不会向 Discord 发送任何内容	محدودیت برای کل فایل MP4 است. برنامه چیزی به Discord نمی‌فرستد
+MP4 с перекодированием. Начальная граница входит в клип, конечная не входит	Re-encoded MP4. Includes the start frame and excludes the end frame	重新编码为 MP4，包含起始帧，不包含结束帧	رمزگذاری مجدد MP4 با فریم آغازین و بدون فریم پایانی
+Дорожка	Audio track	音轨	ترک صدا
+Общий микс	Main mix	混音	ترکیب اصلی
+Игра / ПК	Game / PC	游戏 / 电脑	بازی / رایانه
+Чат	Chat	聊天	گفتگو
+Плавность	Smoothness	流畅度	روانی
+Проверить интервалы между кадрами в этом файле	Check frame intervals in this file	检查此文件的帧间隔	بررسی فاصلهٔ زمانی فریم‌ها در این فایل
+К моменту	Jump to	跳至	پرش به
+с	s	秒	ثانیه
+Сравниваю кадры рядом с текущим моментом	Comparing nearby frames	正在比较当前位置附近的帧	در حال مقایسهٔ فریم‌های اطراف این لحظه
+Если время идёт, а картинка стоит, проверьте сами кадры	If the timer advances but the image freezes, check the video frames	若进度条在走但画面静止，请检查视频帧	اگر زمان جلو می‌رود ولی تصویر ثابت است، فریم‌ها را بررسی کنید
+Проверить изображение	Check video frames	检查画面	بررسی تصویر
+Кадры с	Frames from	帧范围从	فریم‌ها از
+до	to	至	تا
+Почти без движения	Almost no movement	画面几乎静止	تقریباً بدون حرکت
+Пауз изображения от 1 с не найдено	No image freezes of 1 second or longer detected	未发现持续 1 秒或更久的画面冻结	توقف تصویر یک ثانیه‌ای یا بیشتر پیدا نشد
+Оценка по 8 кадрам в секунду. Неподвижное меню тоже может попасть в результат	Based on 8 frames per second. Static menus may also be flagged	按每秒 8 帧抽样，静止的菜单也可能被标记	برآورد با ۸ فریم در ثانیه انجام می‌شود. منوی ثابت هم ممکن است شناسایی شود
+Проверить у курсора	Check at playhead	检查播放位置	بررسی محل پخش
+Проверить изображение ещё раз	Check frames again	重新检查画面	بررسی مجدد تصویر
+До 32 с вокруг текущего кадра	Up to 32 s around the current frame	当前帧前后最多 32 秒	تا ۳۲ ثانیه پیرامون فریم فعلی
+Сверяю метки времени в файле	Checking file timestamps	正在检查文件时间戳	در حال بررسی زمان‌بندی فایل
+Повторить проверку	Run check again	重新检查	بررسی دوباره
+Аудиодорожек	Audio tracks	音轨数	تعداد ترک‌های صدا
+Проверены первые	Checked the first	已检查开头	بخش آغازین بررسی شد
+с видео	s of video	秒视频	ثانیه از ویدیو
+99% интервалов до	99% of intervals up to	99% 的间隔不超过	۹۹٪ فاصله‌ها تا
+мс  ·  Дольше 50 мс	ms  ·  Over 50 ms	毫秒  ·  超过 50 毫秒	میلی‌ثانیه  ·  بیش از ۵۰ میلی‌ثانیه
+Максимум	Maximum	最大值	بیشینه
+мс	ms	毫秒	میلی‌ثانیه
+Все записи	All recordings	全部录像	همهٔ ضبط‌ها
+Только избранное	Favorites only	仅收藏	فقط محبوب‌ها
+Хранилище	Storage	存储管理	فضای ذخیره‌سازی
+Мало места на диске	Low disk space	磁盘空间不足	کمبود فضای دیسک
+Размер записей VOID, дубликаты и корзина	VOID recording size, duplicates and trash	VOID 录像大小、重复文件和回收站	اندازهٔ ضبط‌های VOID، فایل‌های تکراری و زباله‌دان
+файлов VOID	VOID files	个 VOID 文件	فایل VOID
+Свободно	Available	可用	آزاد
+Лимит, ГБ	Limit, GB	限制，GB	سقف به گیگابایت
+Применить	Apply	应用	اعمال
+Сверх лимита	Over limit	超出限制	بالاتر از سقف
+0 отключает лимит	0 disables the limit	设为 0 取消限制	صفر یعنی بدون محدودیت
+Лимит служит подсказкой. VOID ничего не удаляет автоматически	The limit is a reminder. VOID never deletes files automatically	此限制仅用于提醒。VOID 不会自动删除文件	این سقف فقط برای یادآوری است. برنامه هرگز فایلی را خودکار پاک نمی‌کند
+Все	All	全部	همه
+Старше 30 дней	Over 30 days old	超过 30 天	قدیمی‌تر از ۳۰ روز
+Дубликаты	Duplicates	重复文件	تکراری‌ها
+Корзина	Trash	回收站	زباله‌دان
+В корзине VOID	In VOID trash	在 VOID 回收站中	در زباله‌دان VOID
+Она хранится на этом диске. Чтобы освободить место, удалите ненужные файлы в Проводнике	Trash is stored on this drive. To free space, remove unwanted files in Explorer	回收站仍占用本磁盘空间。请在资源管理器中删除不需要的文件以释放空间	زباله‌دان روی همین دیسک است. برای آزاد کردن فضا فایل‌های اضافی را در اکسپلورر حذف کنید
+К клипам	Back to clips	返回片段	بازگشت به کلیپ‌ها
+Вернитесь к клипам, чтобы остановить проверку	Return to clips to stop the check	返回片段列表可停止检查	برای توقف بررسی به کلیپ‌ها برگردید
+Обновить список	Refresh list	刷新列表	تازه‌سازی فهرست
+Проверка сравнит записи одинакового размера по байтам. Избранное будет защищено	Compares recordings of the same size byte by byte. Favorites stay protected	逐字节比较大小相同的录像。收藏的录像会受到保护	ضبط‌های هم‌اندازه بایت به بایت مقایسه می‌شوند. فایل‌های محبوب محافظت می‌شوند
+Найти точные копии	Find exact duplicates	查找完全相同的副本	یافتن نسخه‌های یکسان
+Записей VOID со встроенными метками нет. Сторонние файлы защищены	No VOID recordings with embedded metadata. Other files are protected	没有带内嵌元数据的 VOID 录像。其他文件受保护	ضبط VOID با فرادادهٔ داخلی پیدا نشد. سایر فایل‌ها محافظت می‌شوند
+Нет записей старше 30 дней вне избранного	No recordings older than 30 days outside Favorites	除收藏外，没有超过 30 天的录像	به جز محبوب‌ها، ضبط قدیمی‌تر از ۳۰ روز وجود ندارد
+Лишних точных копий нет	No exact duplicates found	未发现完全相同的副本	نسخهٔ یکسانی پیدا نشد
+Корзина VOID пуста	VOID trash is empty	VOID 回收站为空	زباله‌دان VOID خالی است
+Открыть корзину в Проводнике	Open trash in Explorer	在资源管理器中打开回收站	باز کردن زباله‌دان در اکسپلورر
+Копия	Copy	副本	کپی
+Избранное	Favorites	收藏	محبوب‌ها
+Вернуть	Restore	还原	بازگردانی
+Подтвердить	Confirm	确认	تأیید
+В корзину	Move to trash	移至回收站	انتقال به زباله‌دان
+января	January	一月	ژانویه
+февраля	February	二月	فوریه
+марта	March	三月	مارس
+апреля	April	四月	آوریل
+мая	May	五月	مه
+июня	June	六月	ژوئن
+июля	July	七月	ژوئیه
+августа	August	八月	اوت
+сентября	September	九月	سپتامبر
+октября	October	十月	اکتبر
+ноября	November	十一月	نوامبر
+декабря	December	十二月	دسامبر
+Без даты	Undated	无日期	بدون تاریخ
+г	year	年	سال
+Запись	Recording	录像	ضبط
+Клип	Clip	片段	کلیپ
+Экспорт	Export	导出	خروجی
+Восстановлено	Recovered	已恢复	بازیابی شد
+Видео	Video	视频	ویدیو
+Игра, дата или имя файла	Game, date or filename	游戏、日期或文件名	بازی، تاریخ یا نام فایل
+Обновить галерею	Refresh gallery	刷新媒体库	تازه‌سازی گالری
+Открыть папку в проводнике	Open folder in Explorer	在资源管理器中打开文件夹	باز کردن پوشه در اکسپلورر
+Новая папка будет использоваться со следующего сеанса	The new folder will be used next session	新文件夹将在下次捕获时生效	پوشهٔ جدید از ضبط بعدی استفاده می‌شود
+Сменить папку	Change folder	更改文件夹	تغییر پوشه
+Выбрать папку для клипов и записей	Choose a folder for clips and recordings	选择保存片段和录像的文件夹	انتخاب پوشهٔ کلیپ‌ها و ضبط‌ها
+Незавершённых записей	Unfinished recordings	未完成的录像	ضبط‌های ناتمام
+Восстановление	Recovery	恢复录像	بازیابی
+Восстановить	Recover	恢复	بازیابی کردن
+Ничего не найдено	No results	未找到结果	نتیجه‌ای یافت نشد
+Измените поисковый запрос	Try another search	请更换搜索词	عبارت دیگری جستجو کنید
+Очистить поиск	Clear search	清空搜索	پاک کردن جستجو
+Записей пока нет	No recordings yet	暂无录像	هنوز ضبطی وجود ندارد
+Здесь появятся сохранённые клипы и видео	Your clips and videos will appear here	保存的片段和视频将显示在这里	کلیپ‌ها و ویدیوها اینجا نمایش داده می‌شوند
+Перейти к захвату	Go to capture	前往捕获	رفتن به ضبط
+Убрать из избранного	Remove from favorites	取消收藏	حذف از محبوب‌ها
+В избранное	Add to favorites	收藏	افزودن به محبوب‌ها
+Смотреть	Play	播放	پخش
+Показать в папке	Show in folder	在文件夹中显示	نمایش در پوشه
+Меток	Markers	标记	نشان‌ها
+В избранном пока пусто. Нажмите на звезду рядом с записью	No favorites yet. Select the star next to a recording	暂无收藏。点击录像旁的星标即可收藏	کنار یک ضبط روی ستاره بزنید تا به محبوب‌ها اضافه شود
+Не удалось воспроизвести видео	Unable to play video	无法播放视频	پخش ویدیو ممکن نیست
+Открываем видео	Opening video	正在打开视频	در حال باز کردن ویدیو
+Включить звук	Unmute	取消静音	وصل صدا
+Выключить звук	Mute	静音	قطع صدا
+Громкость	Volume	音量	بلندی صدا
+Продолжить	Resume	继续	ادامه
+Пробел	Space	空格	فاصله
+Предыдущий кадр · , (Б)	Previous frame · ,	上一帧 · ,	فریم قبلی · ,
+Следующий кадр · . (Ю)	Next frame · .	下一帧 · .	فریم بعدی · .
+Текущий кадр	Current frame	当前帧	فریم کنونی
+Копировать файл	Copy file	复制文件	کپی فایل
+Скопировать исходное видео со всеми дорожками для вставки через Ctrl+V	Copy the original video with all tracks to paste with Ctrl+V	复制包含所有音轨的原视频，按 Ctrl+V 粘贴	کپی ویدیوی اصلی با همهٔ ترک‌ها برای چسباندن با Ctrl+V
+Сохранить фрагмент	Save segment	保存选段	ذخیرهٔ بخش
+Начало	Start	开始	شروع
+Конец	End	结束	پایان
+Копия рядом с оригиналом	Copy next to original	副本保存在原文件旁	کپی کنار فایل اصلی
+Конец фрагмента должен быть позже начала	The end must be later than the start	结束时间必须晚于开始时间	زمان پایان باید بعد از شروع باشد
+Поднимите громкость хотя бы одной дорожки или выберите «Без звука»	Raise at least one track’s volume or select “No audio”	请提高至少一条音轨的音量或选择「静音」	صدای دست‌کم یک ترک را زیاد کنید یا گزینهٔ «بی‌صدا»
+Без перекодирования. Начало может сместиться к предыдущему ключевому кадру	No re-encoding. Start may move back to the previous keyframe	不重新编码，开始位置可能提前到上一个关键帧	بدون رمزگذاری مجدد. شروع ممکن است به فریم کلیدی قبلی برگردد
+Сохранить MP4	Save MP4	保存 MP4	ذخیرهٔ MP4
+Сохранить копию	Save copy	保存副本	ذخیرهٔ کپی
+Во весь экран · F или двойной щелчок	Fullscreen · F or double-click	全屏 · F 或双击	تمام‌صفحه · F یا دوبار کلیک
+Открыть во внешнем плеере	Open in external player	使用外部播放器打开	باز کردن در پخش‌کنندهٔ خارجی
+Закрыть · Esc	Close · Esc	关闭 · Esc	بستن · Esc
+К метке	Go to marker	跳至标记	رفتن به نشان
+Звук плеера может попасть в запись Windows	Player audio may be captured with Windows audio	录制系统声音时可能会录入播放器声音	ممکن است صدای پخش با صدای ویندوز ضبط شود
+В окно	Windowed	窗口模式	پنجره‌ای
+В оконный режим · Esc или F	Exit fullscreen · Esc or F	退出全屏 · Esc 或 F	خروج از تمام‌صفحه · Esc یا F
+Внешний плеер	External player	外部播放器	پخش‌کنندهٔ خارجی
+Выберите игру из открытых окон	Choose a game from open windows	从已打开的窗口中选择游戏	بازی را از پنجره‌های باز انتخاب کنید
+Сохранённые профили	Saved profiles	已保存的配置	پروفایل‌های ذخیره‌شده
+Открытые приложения	Open apps	已打开的应用	برنامه‌های باز
+Запустите игру и обновите список	Start a game and refresh the list	请启动游戏并刷新列表	بازی را اجرا و فهرست را تازه کنید
+Как обычно	Default	默认	پیش‌فرض
+Считать игрой	Treat as game	视为游戏	در نظر گرفتن به‌عنوان بازی
+Исключить	Exclude	排除	نادیده گرفتن
+Автоопределение	Auto-detect	自动检测	تشخیص خودکار
+Разрешён только этот путь. Системные окна, браузеры и Discord остаются исключены	Only this path is allowed. System windows, browsers and Discord remain excluded	仅允许此路径。系统窗口、浏览器和 Discord 仍会被排除	فقط این مسیر مجاز است. پنجره‌های سیستم، مرورگرها و Discord همچنان مستثنا هستند
+кадр/с	fps	帧/秒	فریم بر ثانیه
+Битрейт	Bitrate	比特率	نرخ بیت
+Мбит/с	Mbps	Mbps	Mbps
+Длина клипа	Clip length	片段时长	مدت کلیپ
+Ускоренное кодирование	Faster encoding	快速编码	رمزگذاری سریع‌تر
+120 кадр/с увеличивают нагрузку. Фактическая частота зависит от игры и кодировщика	120 fps increases load. Actual frame rate depends on the game and encoder	120 帧/秒会增加负载。实际帧率取决于游戏和编码器	۱۲۰ فریم در ثانیه بار را بیشتر می‌کند. نرخ واقعی به بازی و رمزگذار بستگی دارد
+Профили игр	Game profiles	游戏配置	پروفایل بازی‌ها
+Настройки для одной игры	Per-game settings	单个游戏的设置	تنظیمات یک بازی
+Выберите игру один раз. VOID запомнит её по пути к программе	Select a game once. VOID remembers the path to its executable	选择一次游戏，VOID 将记住其可执行文件路径	یک بار بازی را انتخاب کنید. مسیر فایل اجرایی آن ذخیره می‌شود
+Достигнут лимит профилей. Удалите ненужные настройки	Profile limit reached. Remove an unused profile	已达到配置数量上限，请移除不用的配置	به سقف تعداد پروفایل‌ها رسیدید. پروفایل اضافی را حذف کنید
+Свои настройки видео	Custom video settings	自定义视频设置	تنظیمات اختصاصی ویدیو
+Сейчас действует Potato Mode. Выключите его, чтобы использовать профиль игры	Potato Mode is on. Turn it off to use game profiles	Potato Mode 已开启。关闭后即可使用游戏配置	حالت Potato Mode روشن است. برای استفاده از پروفایل بازی آن را خاموش کنید
+Применяется при следующем захвате окна игры, в том числе через автоопределение. Для монитора действуют общие настройки	Applies next time the game window is captured, including auto-detection. Monitor capture uses global settings	下次捕获游戏窗口时生效，包括自动检测。捕获显示器时使用全局设置	در ضبط بعدی پنجرهٔ بازی، حتی با تشخیص خودکار، اعمال می‌شود. ضبط نمایشگر از تنظیمات عمومی استفاده می‌کند
+Сбросить профиль игры	Reset game profile	重置游戏配置	بازنشانی پروفایل بازی
+Монитор	Monitor	显示器	نمایشگر
+Окно	Window	窗口	پنجره
+Нет данных	No data	暂无数据	بدون داده
+Тишина	Silent	静音	سکوت
+Высокий уровень	High level	电平高	سطح بالا
+Есть сигнал	Signal detected	有信号	سیگنال موجود
+Связь потеряна	Disconnected	连接中断	ارتباط قطع شد
+Захват остановлен	Capture stopped	捕获已停止	ضبط متوقف شد
+Нет новых кадров	No new frames	无新帧	فریم تازه‌ای نیست
+Кадры поступают	Receiving frames	正在接收帧	دریافت فریم
+Мбит/с · буфер	Mbps · buffer	Mbps · 缓冲区	Mbps · بافر
+кадров · пропуски	frames · dropped	帧 · 丢帧	فریم · از دست رفته
+аудиопакетов	audio packets	个音频包	بستهٔ صدا
+Проверка захвата	Capture check	捕获诊断	بررسی ضبط
+Проверяю	Checking	正在检查	در حال بررسی
+Проверить за 3 секунды	Run 3-second check	检查 3 秒	بررسی ۳ ثانیه‌ای
+Оставьте проверку открытой. Подвигайте мышью и произнесите несколько слов. Проверяются новые кадры и сигнал на входах	Keep this check open. Move the mouse and say a few words to test incoming frames and audio	请保持此页面打开，移动鼠标并说几句话，检查新画面和音频输入	این بخش را باز بگذارید. ماوس را حرکت دهید و چند کلمه بگویید تا فریم‌ها و صدای ورودی بررسی شوند
+Включите повтор или запись для проверки. Здесь можно проверить поступление видео и звука без создания клипа	Turn on replay or start recording to check video and audio without saving a clip	开启回放或开始录制即可检查视频和音频，无需保存片段	برای بررسی تصویر و صدا بدون ذخیرهٔ کلیپ، بازپخش یا ضبط را روشن کنید
+Проверка прервана. Запустите её ещё раз	Check interrupted. Please run it again	检查中断，请重试	بررسی قطع شد. دوباره اجرا کنید
+Сохранить отчёт ZIP	Save ZIP report	保存 ZIP 报告	ذخیرهٔ گزارش ZIP
+Только этот текст. Файлы, пути и звук не включены. Отправки нет	Only the text above. No files, paths or audio are included. Nothing is sent	仅包含上述文字，不含文件、路径或音频。不会发送任何内容	فقط متن بالا ذخیره می‌شود. هیچ فایل، مسیر یا صدایی در آن نیست و چیزی ارسال نمی‌شود
+Автоопределение игры	Auto-detect game	自动检测游戏	تشخیص خودکار بازی
+Включите повтор. VOID дождётся игры и начнёт захват её окна	Enable replay. VOID will wait for a game and capture its window	开启回放后，VOID 将等待游戏启动并捕获其窗口	بازپخش را روشن کنید تا برنامه منتظر بازی بماند و پنجرهٔ آن را ضبط کند
+Нет доступных окон. Обновите список	No windows available. Refresh the list	暂无可用窗口，请刷新列表	پنجره‌ای در دسترس نیست. فهرست را تازه کنید
+Мониторы	Monitors	显示器	نمایشگرها
+Окна	Windows	窗口	پنجره‌ها
+Обновить список окон и устройств	Refresh windows and devices	刷新窗口和设备	تازه‌سازی پنجره‌ها و دستگاه‌ها
+Авто	Auto	自动	خودکار
+Ожидание источника повтора	Waiting for replay source	正在等待回放来源	در انتظار منبع بازپخش
+Выберите окно игры	Select game window	选择游戏窗口	انتخاب پنجرهٔ بازی
+Источник недоступен	Source unavailable	来源不可用	منبع در دسترس نیست
+Источник захвата	Capture source	捕获来源	منبع ضبط
+Ещё	More	更多	بیشتر
+Сохранить клип	Save clip	保存片段	ذخیرهٔ کلیپ
+Дождитесь новых кадров	Wait for new frames	请等待新帧	منتظر فریم‌های جدید بمانید
+Включите мгновенный повтор	Enable instant replay	开启即时回放	بازپخش فوری را روشن کنید
+Только клипы	Clips only	仅录制片段	فقط کلیپ
+Для записи видео выключите Potato Mode в разделе «Видео и повтор»	To record video, turn off Potato Mode under Video & replay	要录制视频，请在视频与即时回放中关闭 Potato Mode	برای ضبط ویدیو حالت Potato Mode را در ویدیو و بازپخش خاموش کنید
+Добавить метку	Add marker	添加标记	افزودن نشان
+Завершить	Stop	停止	توقف
+Начать запись	Start recording	开始录制	شروع ضبط
+Запись видео	Video recording	视频录制	ضبط ویدیو
+Повтор · ожидание	Replay · Standby	回放 · 待机	بازپخش · آماده
+Мгновенный повтор	Instant replay	即时回放	بازپخش فوری
+из	of	共	از
+из %duration% в буфере	of %duration% buffered	/ %duration% 已缓存	از %duration% در بافر
+Выключить повтор	Disable replay	关闭回放	خاموش کردن بازپخش
+Включить повтор	Enable replay	开启回放	روشن کردن بازپخش
+VOID запомнит переключатель и возобновит повтор при следующем запуске	VOID will remember this setting and resume replay on startup	VOID 将记住此设置并在下次启动时恢复回放	این تنظیم ذخیره می‌شود و بازپخش در اجرای بعدی ادامه می‌یابد
+Ждём игру. Когда она откроется, повтор начнётся автоматически	Waiting for a game. Replay will start automatically	等待游戏启动，回放将自动开启	در انتظار بازی. بازپخش خودکار شروع می‌شود
+Ждём прежний источник. Можно выбрать другой или выключить повтор	Waiting for the previous source. Select another or disable replay	正在等待上次的来源。可选择其他来源或关闭回放	در انتظار منبع قبلی. منبع را تغییر دهید یا بازپخش را خاموش کنید
+Повтор ждёт активности и продолжится автоматически	Replay will resume automatically when you return	恢复操作后回放将自动继续	با بازگشت شما بازپخش خودکار ادامه پیدا می‌کند
+Запись на CPU может снизить FPS игры. Клип	CPU recording may reduce game FPS. Clip	CPU 录制可能降低游戏帧率。保存片段	ضبط با پردازنده ممکن است نرخ فریم بازی را کم کند. کلیپ
+Повтор включён. Клавиша %key% сохранит последние %seconds% с игры.	Replay is on. Press %key% to save the last %seconds% seconds of gameplay.	回放已开启。按 %key% 保存最近 %seconds% 秒的游戏画面。	بازپخش روشن است. برای ذخیرهٔ %seconds% ثانیهٔ آخر بازی، %key% را بزنید.
+Повтор кодирует видео в фоне. При 30 кадрах в секунду нагрузка ниже	Replay encodes video in the background. Use 30 fps to reduce load	回放会在后台编码视频。改用 30 帧/秒可降低负载	بازپخش در پس‌زمینه ویدیو را رمزگذاری می‌کند. با ۳۰ فریم در ثانیه فشار کمتر می‌شود
+Вернуть профиль	Restore profile	还原配置	بازگردانی پروفایل
+Экономный · 1080p30	Eco · 1080p30	节能 · 1080p30	اقتصادی · 1080p30
+Обычный · 1080p60	Standard · 1080p60	标准 · 1080p60	معمولی · 1080p60
+Звук Windows	Windows audio	系统声音	صدای ویندوز
++ микрофон	+ mic	+ 麦克风	+ میکروفون
++ чат	+ chat	+ 聊天	+ گفتگو
+Кодировщик пропускал кадры. Если видео дёргается, попробуйте «Лёгкий 60»	The encoder dropped frames. If playback stutters, try “Light 60”	编码器出现丢帧。若播放卡顿，请尝试「轻量 60」	رمزگذار فریم از دست داده است. اگر ویدیو روان نیست حالت «سبک ۶۰»
+Кадры пропущены при смене разрешения. Это возможно при Alt+Tab	Frames dropped during a resolution change. This can happen when using Alt+Tab	切换分辨率时出现丢帧。使用 Alt+Tab 时可能发生这种情况	هنگام تغییر وضوح چند فریم از دست رفت. این اتفاق با Alt+Tab هم ممکن است
+За сеанс пропущено	Dropped this session	本次捕获丢失	افت در این نوبت
+кадров. Смена размера	frames. Resizing	帧。分辨率变化	فریم. تغییر اندازه
+нагрузка на кодировщик	encoder load	编码器负载	بار رمزگذار
+Это не счётчик FPS игры	This is not the game FPS counter	此数字不代表游戏帧率	این عدد نرخ فریم بازی نیست
+На диске осталось менее 2 ГБ	Less than 2 GB of disk space left	剩余磁盘空间不足 2 GB	کمتر از ۲ گیگابایت فضا باقی مانده است
+Начать или завершить запись	Start or stop recording	开始或停止录制	شروع یا توقف ضبط
+Пауза и продолжение	Pause and resume	暂停与继续	مکث و ادامه
+Открыть или закрыть оверлей	Toggle overlay	开关叠加层	باز و بسته کردن پنل
+F12 зарезервирована Windows. Выберите другую клавишу	F12 is reserved by Windows. Select a different key	Windows 已保留 F12，请选择其他按键	کلید F12 برای ویندوز رزرو شده است. کلید دیگری انتخاب کنید
+Эта клавиша недоступна. Выберите другую из списка	Key unavailable. Choose another from the list	此键不可用，请从列表中选择其他键	کلید در دسترس نیست. از فهرست انتخاب کنید
+Уже назначено для действия	Already assigned to	已绑定到	قبلاً اختصاص یافته به
+Выберите действие	Select an action	选择操作	انتخاب عمل
+Глобальные клавиши для окна игры	Global hotkeys for the game window	游戏窗口全局快捷键	میانبرهای سراسری برای پنجرهٔ بازی
+Глобальные клавиши	Global hotkeys	全局快捷键	میانبرهای سراسری
+Для монитора и оверлея всегда действуют во всех окнах	Monitor and overlay shortcuts always work in every window	显示器捕获和叠加层快捷键始终全局生效	میانبرهای نمایشگر و پنل شناور همیشه در همهٔ پنجره‌ها فعال‌اند
+При выбранной игре клавиши записи действуют в любых окнах	With a game selected, recording hotkeys work in all windows	选择游戏后，录制快捷键在所有窗口中生效	با انتخاب بازی، میانبرهای ضبط در همهٔ پنجره‌ها فعال‌اند
+Запись — в выбранной игре. Вызов оверлея работает везде	Recording keys work in the selected game. The overlay shortcut works everywhere	录制快捷键仅在所选游戏中生效，叠加层快捷键全局生效	میانبرهای ضبط در بازی انتخابی و میانبر پنل در همه‌جا فعال‌اند
+Назначения	Bindings	按键绑定	کلیدهای اختصاص‌یافته
+Вернуть сочетания по умолчанию	Reset shortcuts	恢复默认快捷键	بازنشانی میانبرها
+Изменить сочетание	Change shortcut	更改快捷键	تغییر میانبر
+Клавиатура остаётся у игры. Составьте сочетание мышью из списка	The game keeps keyboard focus. Use the mouse to build a shortcut from the list	键盘输入仍由游戏接收。请用鼠标从列表选择组合键	ورودی صفحه‌کلید به بازی می‌رود. با ماوس از فهرست میانبر بسازید
+Выберите сочетание, чтобы записать новое с клавиатуры или составить его из списка	Select a shortcut, then press new keys or pick them from the list	选择要更改的快捷键，然后按下新组合键或从列表中选择	میانبر را انتخاب کنید و کلیدهای جدید را فشار دهید یا از فهرست انتخاب کنید
+Нажмите новое сочетание	Press a new shortcut	请按新的快捷键	میانبر جدید را فشار دهید
+Записать заново	Record again	重新录入	ثبت مجدد
+Клавиша	Key	按键	کلید
+Закрыть	Close	关闭	بستن
+Игра получает ввод с клавиатуры. Выберите клавишу и модификаторы мышью	The game receives keyboard input. Select a key and modifiers with the mouse	游戏仍在接收键盘输入。请用鼠标选择主键和修饰键	بازی ورودی صفحه‌کلید را دریافت می‌کند. کلید و کلیدهای کمکی را با ماوس انتخاب کنید
+Выберите из списка или нажмите клавиши. Enter — сохранить, Esc — отменить	Choose from the list or press keys. Enter to save, Esc to cancel	从列表选择或直接按键。按 Enter 保存，按 Esc 取消	از فهرست انتخاب کنید یا کلیدها را فشار دهید. Enter برای ذخیره و Esc برای لغو
+Сохранить	Save	保存	ذخیره
+Поменять местами	Swap	交换	جابه‌جایی
+Сдвинуть	Shift	挪开	کنار زدن
+Переместить	Move	移动	انتقال
+ГБ/ч	GB/h	GB/小时	GB/h
+Баланс	Balanced	均衡	متعادل
+Качество	Quality	画质	کیفیت
+Лёгкий 60	Light 60	轻量 60	سبک ۶۰
+Только клипы · 8 Мбит/с. Анимации, размытие и автозапись выключены. Нажмите Potato ещё раз для возврата	Clips only · 8 Mbps. Animations, blur and auto-recording are off. Select Potato again to restore settings	仅片段 · 8 Mbps。已关闭动画、模糊和自动录制。再次点击 Potato 即可恢复设置	فقط کلیپ · ۸ مگابیت بر ثانیه. پویانمایی، تاری و ضبط خودکار خاموش‌اند. برای بازگشت دوباره Potato را بزنید
+Баланс · 20 Мбит/с. Качество · 35 Мбит/с. Лёгкий 60 · ускоренное кодирование при 25 Мбит/с	Balanced · 20 Mbps. Quality · 35 Mbps. Light 60 · Faster encoding at 25 Mbps	均衡 · 20 Mbps。画质 · 35 Mbps。轻量 60 · 以 25 Mbps 快速编码	متعادل · ۲۰ مگابیت بر ثانیه. کیفیت · ۳۵ مگابیت بر ثانیه. سبک ۶۰ · رمزگذاری سریع‌تر با ۲۵ مگابیت بر ثانیه
+Параметры видео	Video settings	视频设置	تنظیمات ویدیو
+Разрешение	Resolution	分辨率	وضوح
+Частота кадров	Frame rate	帧率	نرخ فریم
+Битрейт видео	Video bitrate	视频比特率	نرخ بیت ویدیو
+вместо	instead of	替代	به جای
+Битрейт и разрешение сохраняются	Bitrate and resolution stay unchanged	比特率和分辨率保持不变	نرخ بیت و وضوح حفظ می‌شوند
+Для автозаписи видео выберите конкретное окно игры в разделе «Захват»	For auto-recording, select a specific game window under “Capture”	要启用自动录制，请在「捕获」中选择特定游戏窗口	برای ضبط خودکار، در بخش «ضبط» پنجرهٔ بازی مورد نظر را انتخاب کنید
+Начинать запись при запуске %exe%, пока VOID открыт.	Start recording when %exe% launches while VOID is open.	在 VOID 运行时启动 %exe% 即可自动录像。	تا زمانی که VOID باز است، با اجرای %exe% ضبط شروع شود.
+Сначала выберите окно игры в разделе «Захват»	Select a game window first under “Capture”	请先在「捕获」中选择游戏窗口	ابتدا در بخش «ضبط» پنجرهٔ بازی را انتخاب کنید
+Автозапись игры	Auto-record game	自动录制游戏	ضبط خودکار بازی
+Формат файла	File format	文件格式	قالب فایل
+VP9 и Opus. После сохранения VOID конвертирует видео в фоне. Это займёт время и дополнительно нагрузит процессор	VP9 and Opus. VOID converts video in the background after saving. This takes time and uses extra CPU	VP9 和 Opus。保存后 VOID 会在后台转换视频，需要一些时间并额外占用 CPU	پس از ذخیره، ویدیو در پس‌زمینه به VP9 و Opus تبدیل می‌شود. این کار زمان می‌برد و بار پردازنده را بیشتر می‌کند
+Видео H.264 и звук AAC сохраняются без повторного кодирования	H.264 video and AAC audio are saved without re-encoding	直接保存 H.264 视频和 AAC 音频，无需重新编码	ویدیوی H.264 و صدای AAC بدون رمزگذاری مجدد ذخیره می‌شوند
+H.264 и AAC. Быстрое сохранение без конвертации	H.264 and AAC. Fast saving without conversion	H.264 和 AAC。无需转换即可快速保存	ذخیرهٔ سریع H.264 و AAC بدون تبدیل
+Дополнительно · кодировщик и параметры видео	Advanced · Encoder and video settings	高级 · 编码器和视频设置	پیشرفته · رمزگذار و تنظیمات ویدیو
+Стандартные параметры · 1080p60, 20 Мбит/с, 30 с	Restore defaults · 1080p60, 20 Mbps, 30 s	恢复默认值 · 1080p60，20 Mbps，30 秒	تنظیمات پیش‌فرض · 1080p60، ۲۰ مگابیت بر ثانیه، ۳۰ ثانیه
+Также вернёт исходные битрейты звука. Профили игр останутся	Also resets audio bitrates. Game profiles are unchanged	同时重置音频比特率。游戏配置保持不变	نرخ بیت صدا نیز بازنشانی می‌شود. پروفایل بازی‌ها تغییر نمی‌کند
+Длительность клипа	Clip duration	片段时长	مدت کلیپ
+При долгом простое повтор ждёт активности и продолжает работу автоматически. Для следующего клипа нужно до 3 секунд нового видео	After prolonged inactivity, replay waits and resumes automatically. The next clip needs up to 3 seconds of fresh video	长时间无操作时回放会暂停，恢复操作后自动继续。下一段片段需要最多 3 秒的新画面	پس از وقفهٔ طولانی بازپخش خودکار ادامه می‌یابد. کلیپ بعدی تا ۳ ثانیه ویدیوی تازه نیاز دارد
+Рамка захвата	Capture border	捕获边框	کادر ضبط
+Захват без жёлтой рамки	Capture without yellow border	隐藏黄色捕获边框	ضبط بدون کادر زرد
+VOID запрашивает режим без рамки для каждого сеанса. Если Windows требует разрешение, предоставьте его и перезапустите захват	VOID requests borderless capture each session. If Windows asks, grant permission and restart capture	VOID 每次捕获都会请求隐藏边框。如 Windows 提示，请授予权限并重新启动捕获	برنامه در هر نوبت اجازهٔ ضبط بدون کادر می‌خواهد. اگر ویندوز درخواست کرد، اجازه دهید و ضبط را دوباره شروع کنید
+Разрешить	Allow	允许	اجازه دادن
+Изменить	Change	更改	تغییر
+Новая папка применяется со следующего сеанса. Текущий захват продолжит запись в прежнюю папку	The new folder applies next session. Current capture continues in the old folder	新文件夹将在下次捕获时生效。本次录制仍保存到原文件夹	پوشهٔ جدید از نوبت بعد استفاده می‌شود. ضبط کنونی در پوشهٔ قبلی ادامه دارد
+VOID создаёт отдельную папку для каждой игры. Ранее записанные файлы остаются на своих местах	VOID creates a folder for each game. Existing files stay where they are	VOID 会为每款游戏创建单独的文件夹。已有文件保持原位	برنامه برای هر بازی پوشهٔ جداگانه‌ای می‌سازد. فایل‌های قبلی جابه‌جا نمی‌شوند
+Цвет акцента	Accent color	强调色	رنگ تأکیدی
+Окна VOID скрыты при полноэкранном захвате через DXGI и до завершения проверки фильтра	VOID windows stay hidden during fullscreen DXGI capture and until the filter is verified	DXGI 全屏捕获期间及过滤器验证完成前，VOID 窗口保持隐藏	در ضبط تمام‌صفحه با DXGI و تا پایان بررسی فیلتر، پنجره‌های VOID پنهان می‌مانند
+Проверяем видимость окон VOID. В Discord выберите показ всего экрана	Checking VOID window visibility. Share your entire screen in Discord	正在检查 VOID 窗口可见性。请在 Discord 中共享整个屏幕	نمایش پنجره‌های VOID در حال بررسی است. در Discord کل صفحه را به اشتراک بگذارید
+Видны панель, оверлей, плеер и уведомления. В Discord выберите показ всего экрана	Panel, overlay, player and notifications are visible. Share your entire screen in Discord	主面板、叠加层、播放器和通知均可见。请在 Discord 中共享整个屏幕	پنجرهٔ اصلی، پنل شناور، پخش‌کننده و اعلان‌ها دیده می‌شوند. در Discord کل صفحه را به اشتراک بگذارید
+Изменение ещё не применено	Change not yet applied	更改尚未生效	تغییر هنوز اعمال نشده است
+Все окна VOID скрыты на снимках экрана и в трансляциях	All VOID windows are hidden in screenshots and screen shares	截图和共享屏幕时隐藏所有 VOID 窗口	همهٔ پنجره‌های VOID در تصاویر و اشتراک صفحه پنهان‌اند
+Выше	Up	上移	بالا
+Ниже	Down	下移	پایین
+Настроить виджеты	Customize widgets	自定义小组件	تنظیم ابزارک‌ها
+Открыть оверлей	Open overlay	打开叠加层	باز کردن پنل شناور
+В оверлее можно настроить каждый виджет	Customize each widget in the overlay	可在叠加层中单独设置每个小组件	در پنل شناور می‌توانید هر ابزارک را جداگانه تنظیم کنید
+Мини-индикатор	Mini indicator	迷你指示器	نشانگر کوچک
+Показывать состояние захвата в игре	Show capture status in game	在游戏内显示捕获状态	نمایش وضعیت ضبط در بازی
+Слева вверху	Top left	左上	بالا چپ
+Справа вверху	Top right	右上	بالا راست
+Слева внизу	Bottom left	左下	پایین چپ
+Справа внизу	Bottom right	右下	پایین راست
+Непрозрачность	Opacity	不透明度	کدری
+Зелёный — повтор, красный — запись, жёлтый — ожидание, серый — пауза. Черта в центре означает, что микрофон выключен	Green for replay, red for recording, yellow for standby and gray for pause. A dash in the center means the microphone is off	绿色表示回放，红色表示录制，黄色表示等待，灰色表示暂停。中间的横线表示麦克风已关闭	سبز برای بازپخش، قرمز برای ضبط، زرد برای انتظار و خاکستری برای مکث است. خط وسط یعنی میکروفون خاموش است
+Стиль интерфейса	Interface style	界面风格	سبک رابط
+Плотность	Density	界面密度	تراکم
+Компактная	Compact	紧凑	فشرده
+Свободная	Spacious	宽松	باز
+Показывать весь VOID на скриншотах и в Discord	Show all VOID windows in screenshots and Discord	在截图和 Discord 中显示所有 VOID 窗口	نمایش همهٔ پنجره‌های VOID در تصاویر و Discord
+Запускать VOID в трее при входе в Windows	Start VOID in the tray at Windows sign-in	登录 Windows 时在托盘启动 VOID	اجرای VOID در سینی سیستم هنگام ورود به ویندوز
+Уведомления поверх окон	Always-on-top notifications	通知置顶	اعلان روی همهٔ پنجره‌ها
+Проверить	Test	测试	آزمایش
+Показать пробное уведомление	Show test notification	显示测试通知	نمایش اعلان آزمایشی
+Управление захватом	Capture controls	捕获控件	کنترل‌های ضبط
+Первый блок	First section	首个分区	بخش اول
+Расположение кнопок	Button position	按钮位置	جای دکمه‌ها
+Слева	Left	左侧	چپ
+Справа	Right	右侧	راست
+Кнопки повтора	Replay buttons	回放按钮	دکمه‌های بازپخش
+Кнопки записи	Recording buttons	录制按钮	دکمه‌های ضبط
+VOID // REPLAY · Версия	VOID // REPLAY · Version	VOID // REPLAY · 版本	VOID // REPLAY · نسخه
+Установлена через MSI	MSI installation	MSI 安装版	نصب با MSI
+Портативная версия	Portable version	便携版	نسخهٔ قابل حمل
+из файла	from file	从文件	از فایل
+на GitHub	on GitHub	在 GitHub 上	در GitHub
+Проверьте, есть ли новая стабильная версия VOID на GitHub	Check GitHub for a new stable version of VOID	在 GitHub 上检查 VOID 的最新稳定版	نسخهٔ پایدار جدید VOID را در GitHub بررسی کنید
+Проверяем описание выпуска	Checking release details	正在检查版本说明	بررسی اطلاعات نسخه
+В файле нет более новой версии	The file does not contain a newer version	文件中没有更新的版本	فایل نسخهٔ جدیدتری ندارد
+Новых версий нет	Up to date	已是最新版本	به‌روز است
+Версия	Version	版本	نسخه
+Обновление не выполнено	Update failed	更新失败	به‌روزرسانی انجام نشد
+Готова к установке	Ready to install	可安装	آمادهٔ نصب
+Подпись и SHA-256 проверены. После обновления VOID откроется в трее	Signature and SHA-256 verified. VOID will restart in the tray after updating	签名和 SHA-256 验证通过。更新后 VOID 将在托盘重新启动	امضا و SHA-256 تأیید شد. برنامه پس از به‌روزرسانی در سینی سیستم اجرا می‌شود
+Для установки завершите запись и сохранение файлов	Finish recording and saving files before installing	请先结束录制并等待文件保存完成，再安装更新	پیش از نصب، ضبط و ذخیرهٔ فایل‌ها را تمام کنید
+Сохраните нужный момент сейчас. Буфер очистится, затем повтор возобновится на том же источнике	Save any highlights now. The buffer will clear and replay will resume on the same source	请立即保存精彩片段。缓冲区将清空，随后回放会在同一来源上恢复	لحظه‌های دلخواه را اکنون ذخیره کنید. بافر پاک می‌شود و بازپخش از همان منبع ادامه می‌یابد
+Копируем	Copying	正在复制	در حال کپی
+Загружаем	Downloading	正在下载	در حال دانلود
+Проверяем контрольную сумму пакета	Checking package checksum	正在校验安装包	در حال بررسی صحت بسته
+Готовим обновление. Дождитесь перезапуска VOID в трее	Preparing update. Wait for VOID to restart in the tray	正在准备更新。请等待 VOID 在托盘重新启动	در حال آماده‌سازی به‌روزرسانی. منتظر اجرای مجدد VOID در سینی سیستم بمانید
+Отменяем загрузку	Canceling download	正在取消下载	در حال لغو دانلود
+Проверить обновления	Check for updates	检查更新	بررسی به‌روزرسانی
+Подготовить пакет	Prepare package	准备安装包	آماده‌سازی بسته
+Скачать обновление	Download update	下载更新	دانلود به‌روزرسانی
+Установить и перезапустить	Install and restart	安装并重启应用	نصب و اجرای مجدد
+Из файла	From file	从文件	از فایل
+Позже	Later	稍后	بعداً
+Отменить	Cancel	取消	لغو
+Выбрать VoidReplay-update.json рядом с ZIP или MSI	Select VoidReplay-update.json next to the ZIP or MSI	选择与 ZIP 或 MSI 位于同一文件夹的 VoidReplay-update.json	فایل VoidReplay-update.json را کنار ZIP یا MSI انتخاب کنید
+Последняя проверка на GitHub	Last GitHub check	上次检查 GitHub 的时间	آخرین بررسی GitHub
+Проверять раз в сутки	Check daily	每天检查	بررسی روزانه
+VOID отметит новую версию в меню. Скачивание и установку вы запускаете сами	VOID flags new versions in the menu. You choose when to download and install	VOID 会在菜单中提示新版本。下载和安装由你手动启动	نسخهٔ جدید در منو نشان داده می‌شود. زمان دانلود و نصب را شما انتخاب می‌کنید
+Источник обновлений  ·  github.com/kiora12/VoidReplay	Update source  ·  github.com/kiora12/VoidReplay	更新来源  ·  github.com/kiora12/VoidReplay	منبع به‌روزرسانی  ·  github.com/kiora12/VoidReplay
+Клипы, игровые профили и настройки остаются на компьютере	Clips, game profiles and settings stay on your computer	片段、游戏配置和设置将保留在本机	کلیپ‌ها، پروفایل‌های بازی و تنظیمات روی رایانهٔ شما باقی می‌مانند
+Тестовое окно не найдено	Test window not found	找不到测试窗口	پنجرهٔ آزمایش پیدا نشد
+Неизвестный кодировщик для теста	Unknown test encoder	未知测试编码器	رمزگذار آزمایش ناشناخته است
+Кодировщик не удалось запустить	Could not start encoder	编码器启动失败	رمزگذار اجرا نشد
+Выбран	Selected	已选择	انتخاب شده
+но работает	but using	但正在使用	اما در حال استفاده از
+Укажите папку теста	Specify a test folder	请指定测试文件夹	پوشهٔ آزمایش را مشخص کنید
+Для проверки нужна новая пустая папка	The test requires a new, empty folder	测试需要一个新的空文件夹	برای آزمایش یک پوشهٔ خالی جدید لازم است
+Нужен PID fixture.exe	The PID of fixture.exe is required	需要 fixture.exe 的进程 ID	شناسهٔ فرایند fixture.exe لازم است
+Не удалось передать тестовую команду	Could not send test command	无法发送测试命令	ارسال فرمان آزمایش ممکن نشد
+Тест не накопил 10 секунд повтора	Test did not buffer 10 s of replay	测试未能缓存 10 秒回放	در آزمایش ۱۰ ثانیه بازپخش در بافر جمع نشد
+Готово	Done	完成	انجام شد
+файлов	files	个文件	فایل
+Ошибка	Error	错误	خطا
+Укажите одну папку с записями VOID для переноса меток	Specify one VOID recordings folder to migrate metadata	请指定一个 VOID 录像文件夹以迁移元数据	برای انتقال فراداده یک پوشهٔ ضبط VOID انتخاب کنید
+Перенос метаданных завершён	Metadata migration complete	元数据迁移完成	انتقال فراداده انجام شد
+Перенос метаданных	Metadata migration	迁移元数据	انتقال فراداده
+Ошибка запуска	Startup error	启动错误	خطای راه‌اندازی
+Тайм-аут	Timeout	超时	پایان مهلت
+Отказ окна	Window error	窗口错误	خطای پنجره
+Нет тестовой панели	No test panel	找不到测试面板	پنل آزمایش موجود نیست
+Передний план VOID не соответствует режиму	VOID foreground window does not match the mode	VOID 前台窗口与当前模式不符	پنجرهٔ فعال VOID با حالت فعلی سازگار نیست
+Нет тестового сеанса	No test session	没有测试会话	نشست آزمایشی موجود نیست
+Буфер не сохранился на время простоя	Replay buffer was lost during idle time	空闲期间回放缓冲区丢失	بافر بازپخش هنگام بیکاری از دست رفت
+Пропал тестовый сеанс	Test session lost	测试会话丢失	نشست آزمایشی از دست رفت
+Повтор не возобновился за 5 секунд	Replay did not resume within 5 seconds	回放未在 5 秒内恢复	بازپخش ظرف ۵ ثانیه ادامه نیافت
+Временная шкала содержит пропуск	Gap in timeline	时间轴存在间隙	وقفه در خط زمان
+Профиль для клипов запустил запись	Clips-only profile started continuous recording	仅片段配置启动了连续录制	پروفایل فقط کلیپ ضبط پیوسته را آغاز کرد
+Нет профиля захвата	No capture profile	没有捕获配置	پروفایل ضبط وجود ندارد
+Неверные параметры режима для клипов	Invalid clips-only settings	仅片段模式设置无效	تنظیمات حالت فقط کلیپ نامعتبر است
+Профиль живого сеанса изменился во время повтора	Live session profile changed during replay	回放过程中当前会话配置发生变化	پروفایل نشست فعال هنگام بازپخش تغییر کرد
+Клип из сохранённой истории не получен	No clip produced from saved history	未能从已保存的历史记录生成片段	از سابقهٔ ذخیره‌شده کلیپی ساخته نشد
+Недоступно вне тестового профиля	Only available with the test profile	仅适用于测试配置	فقط در پروفایل آزمایش در دسترس است
+Интерфейс преждевременно завершился	UI exited unexpectedly	界面提前退出	رابط زودتر از موعد بسته شد
+UI не был выгружен	UI did not unload	界面未从内存卸载	رابط از حافظه خارج نشد
+Фильтр окон интерфейса не подтверждён	UI window filter was not confirmed	未确认界面窗口过滤器	فیلتر پنجره‌های رابط تأیید نشد
+Процесс интерфейса остался в памяти	UI process stayed in memory	界面进程仍在内存中	فرایند رابط در حافظه ماند
+Потеряны настройки при закрытии интерфейса	Settings lost when closing the UI	关闭界面时设置丢失	تنظیمات هنگام بستن رابط از دست رفت
+Интерфейс сам открылся	UI opened on its own	界面自行打开	رابط خودبه‌خود باز شد
+История прервалась при закрытии интерфейса	Closing the UI interrupted replay history	关闭界面中断了回放历史	بستن رابط سابقهٔ بازپخش را قطع کرد
+Не сохранена общая история повтора	Shared replay history not saved	未保存共享回放历史	سابقهٔ مشترک بازپخش ذخیره نشد
+Повтор включился после ручного выключения	Replay resumed after being turned off manually	手动关闭回放后又自动开启	بازپخش پس از خاموش شدن دستی دوباره فعال شد
+Главная панель появилась при запуске оверлея	Main panel appeared when opening the overlay	打开叠加层时主面板意外显示	هنگام باز کردن پنل شناور، پنجرهٔ اصلی ظاهر شد
+Не удалось запустить утилиту обновления VOID	Could not start the VOID updater	无法启动 VOID 更新程序	به‌روزرسان VOID اجرا نشد
+Нет канала подтверждения MSI	MSI confirmation channel unavailable	MSI 确认通道不可用	کانال تأیید MSI موجود نیست
+Нет родительской папки	Parent folder missing	缺少上级文件夹	پوشهٔ والد وجود ندارد
+Папка обновления уже занята	Update folder already in use	更新文件夹已被占用	پوشهٔ به‌روزرسانی در حال استفاده است
+Не удалось разместить обновление рядом с текущей версией	Could not install the update alongside the current version	无法将更新安装到当前版本旁边	نصب به‌روزرسانی کنار نسخهٔ فعلی ممکن نشد
+Не удалось обновить автозагрузку	Could not update startup settings	无法更新开机启动设置	ویرایش تنظیمات اجرای خودکار ممکن نشد
+Ошибка обновления	Update error	更新错误	خطای به‌روزرسانی
+Нет папки VOID	VOID folder missing	找不到 VOID 文件夹	پوشهٔ VOID وجود ندارد
+Обновление не установлено	Update not installed	更新未安装	به‌روزرسانی نصب نشد
+VOID обновлён до	VOID updated to	VOID 已更新到	برنامه به‌روز شد به نسخهٔ
+Канал обновлений пока не опубликован или недоступен. Повторите проверку позже	Update channel is unpublished or unavailable. Try again later	更新通道尚未发布或暂不可用。请稍后重试	کانال به‌روزرسانی منتشر نشده یا در دسترس نیست. بعداً دوباره بررسی کنید
+В выпуске нет нужного файла. Повторите проверку позже	Required file missing from release. Try again later	版本中缺少所需文件。请稍后重试	فایل لازم در این نسخه نیست. بعداً دوباره امتحان کنید
+Не удалось подключиться к GitHub. Проверьте сеть и повторите попытку	Could not reach GitHub. Check your connection and try again	无法连接 GitHub。请检查网络后重试	اتصال به GitHub برقرار نشد. شبکه را بررسی و دوباره تلاش کنید
+Нужен полный путь к описанию выпуска	Specify the full path to the release manifest	请指定版本清单的完整路径	مسیر کامل فایل مشخصات نسخه را وارد کنید
+Загрузка отменена	Download canceled	下载已取消	دانلود لغو شد
+Истекло время загрузки. Попробуйте ещё раз	Download timed out. Try again	下载超时。请重试	مهلت دانلود تمام شد. دوباره تلاش کنید
+Не удалось прочитать обновление. Повторите попытку	Could not read the update. Try again	无法读取更新。请重试	خواندن به‌روزرسانی ممکن نشد. دوباره تلاش کنید
+Получено больше данных, чем ожидалось. Загрузка прервана	Download exceeded expected size and was stopped	收到的数据超过预期大小，下载已停止	دادهٔ دریافتی بیش از حد انتظار بود و دانلود متوقف شد
+Неверный размер блока	Invalid block size	数据块大小无效	اندازهٔ بلوک نامعتبر است
+Не удалось сохранить пакет. Проверьте свободное место	Could not save the package. Check free disk space	无法保存安装包。请检查可用磁盘空间	بسته ذخیره نشد. فضای آزاد دیسک را بررسی کنید
+Не удалось открыть папку обновлений	Could not open the updates folder	无法打开更新文件夹	پوشهٔ به‌روزرسانی باز نشد
+Недостаточно места для загрузки обновления	Not enough disk space for the update	磁盘可用空间不足，无法下载更新	فضای کافی برای دانلود به‌روزرسانی وجود ندارد
+Не удалось создать файл обновления	Could not create update file	无法创建更新文件	ایجاد فایل به‌روزرسانی ممکن نشد
+Положите	Place	请放置	قرار دهید
+рядом с	next to	在此文件旁	کنار
+Загрузка оборвалась. Получено	Download interrupted. Received	下载中断。已接收	دانلود قطع شد. مقدار دریافت‌شده
+байт	bytes	字节	بایت
+Не найден	Not found	未找到	پیدا نشد
+Восстановите приложение через MSI	Repair the installation using the MSI installer	请使用 MSI 安装程序修复应用	برنامه را با نصب‌کنندهٔ MSI تعمیر کنید
+Эта версия уже установлена	This version is already installed	已安装此版本	این نسخه از قبل نصب شده است
+Неизвестная папка VOID	Unrecognized VOID folder	无法识别 VOID 文件夹	پوشهٔ VOID شناخته نشد
+Обновлять можно только готовую сборку VOID	Only packaged builds of VOID can be updated	仅可更新已打包的 VOID 版本	فقط نسخه‌های بسته‌بندی‌شدهٔ VOID قابل به‌روزرسانی هستند
+Распакуйте VOID в отдельную папку	Extract VOID into its own folder	请将 VOID 解压到单独的文件夹	VOID را در پوشه‌ای جداگانه از حالت فشرده خارج کنید
+Папка	Folder	文件夹	پوشهٔ
+уже существует. Переместите её перед обновлением	already exists. Move it before updating	已存在，请先移走该文件夹再更新	از قبل وجود دارد. پیش از به‌روزرسانی آن را جابه‌جا کنید
+Не удалось подготовить портативную версию	Could not prepare the portable version	无法准备便携版	آماده‌سازی نسخهٔ قابل حمل انجام نشد
+Обновление уже выполняется	An update is already in progress	正在更新中	به‌روزرسانی در حال انجام است
+Не удалось запустить проверку обновлений	Could not start checking for updates	无法开始检查更新	بررسی به‌روزرسانی‌ها آغاز نشد
+Сначала проверьте наличие обновления	Check for updates first	请先检查更新	ابتدا به‌روزرسانی‌ها را بررسی کنید
+Дождитесь завершения текущей операции	Wait for the current operation to finish	请等待当前操作完成	تا پایان عملیات فعلی صبر کنید
+Проверьте версию ещё раз	Check the version again	请重新检查版本	نسخه را دوباره بررسی کنید
+Сначала загрузите обновление	Download the update first	请先下载更新	ابتدا به‌روزرسانی را دانلود کنید
+Обновление VOID	VOID update	VOID 更新	به‌روزرسانی VOID
+Проверка была прервана	The check was interrupted	检查已中断	بررسی متوقف شد
+Не удалось открыть список избранного	Could not open Favorites	无法打开收藏列表	فهرست محبوب‌ها باز نشد
+Список избранного заполнен	Favorites is full	收藏夹已满	فهرست محبوب‌ها پر است
+Нет папки настроек	Settings folder missing	找不到设置文件夹	پوشهٔ تنظیمات پیدا نشد
+Не удалось прочитать избранное. Перемещение отключено	Could not read Favorites. Moving files is disabled	无法读取收藏夹，已禁用文件移动	خواندن محبوب‌ها ممکن نیست. جابه‌جایی فایل‌ها غیرفعال است
+Считаем объём записей VOID	Calculating storage used by VOID recordings	正在计算 VOID 录像文件占用的空间	در حال محاسبهٔ فضای اشغال‌شده توسط ضبط‌های VOID
+Сравниваем файлы одинакового размера	Comparing files of the same size	正在比较大小相同的文件	در حال مقایسهٔ فایل‌های هم‌اندازه
+Применяем изменения	Applying changes	正在应用更改	در حال اعمال تغییرات
+Не удалось запустить операцию	Could not start the operation	无法启动操作	عملیات آغاز نشد
+Проверка прервана	Check interrupted	检查中断	بررسی متوقف شد
+Запись восстановлена	Recording restored	已还原录像文件	ضبط بازیابی شد
+Запись в корзине VOID. Её можно вернуть	Recording moved to VOID Trash. You can restore it	录像文件已移至 VOID 回收站，可随时还原	ضبط به سطل زبالهٔ VOID منتقل شد و قابل بازیابی است
+Обновите список записей	Refresh the recordings list	请刷新录制列表	فهرست ضبط‌ها را تازه کنید
+Перемещение отменено	Move canceled	已取消移动	جابه‌جایی لغو شد
+Недоступное действие	Action unavailable	操作不可用	این کار در دسترس نیست
+Открытие отменено	Opening canceled	已取消打开	باز کردن لغو شد
+Подготовка видео прервана	Video preparation interrupted	视频准备已中断	آماده‌سازی ویدیو متوقف شد
+Нельзя декодировать файл. Проверьте кодек и место для временной копии	Could not decode the file. Check the codec and free space for a temporary copy	无法解码文件，请检查编解码器及临时副本所需的可用空间	رمزگشایی فایل ممکن نیست. کدک و فضای خالی برای نسخهٔ موقت را بررسی کنید
+Windows не открыла исходник. Готовим временную копию	Windows could not open the original. Preparing a temporary copy	Windows 无法打开原文件，正在准备临时副本	ویندوز نتوانست فایل اصلی را باز کند. در حال آماده‌سازی نسخهٔ موقت
+Мало кадров для проверки движения	Too few frames to check motion	帧数不足，无法检查画面运动	تعداد فریم‌ها برای بررسی حرکت کافی نیست
+Нет видеокадров	No video frames	没有视频帧	فریم ویدیویی وجود ندارد
+Нет видеодорожки	No video track	没有视频轨道	مسیر ویدیویی وجود ندارد
+Для проверки нужны метки времени хотя бы двух видеокадров	Timestamps from at least two video frames are required	检查需要至少两帧视频的时间戳	برای بررسی به برچسب زمانی حداقل دو فریم ویدیو نیاز است
+Некорректная длительность видео	Invalid video duration	视频时长无效	مدت ویدیو نامعتبر است
+Некорректные метки времени	Invalid timestamps	时间戳无效	برچسب‌های زمانی نامعتبرند
+Не удалось прочитать метки времени	Could not read timestamps	无法读取时间戳	خواندن برچسب‌های زمانی ممکن نیست
+Не удалось запустить проверку	Could not start the check	无法开始检查	بررسی آغاز نشد
+Дождитесь предыдущей проверки и повторите попытку	Wait for the previous check to finish and try again	请等待上次检查完成后重试	پس از پایان بررسی قبلی دوباره امتحان کنید
+Дождитесь открытия видео	Wait for the video to open	请等待视频打开	صبر کنید تا ویدیو باز شود
+Поставьте видео на паузу	Pause the video	请暂停视频	ویدیو را متوقف کنید
+Плеер ещё завершает работу в своём потоке	The player thread is still shutting down	播放器线程仍在关闭	رشتهٔ پخش‌کننده هنوز در حال بسته شدن است
+Не удалось открыть плеер	Could not open the player	无法打开播放器	پخش‌کننده باز نشد
+Плеер	Player	播放器	پخش‌کننده
+Графическое устройство недоступно	Graphics device unavailable	图形设备不可用	دستگاه گرافیکی در دسترس نیست
+Не указан каталог теста	Test folder not specified	未指定测试目录	پوشهٔ آزمایش مشخص نشده است
+Укажите PID fixture.exe	Specify the PID of fixture.exe	请指定 fixture.exe 的 PID	شناسهٔ فرایند fixture.exe را مشخص کنید
+Укажите тестовый клип	Specify a test clip	请指定测试片段	کلیپ آزمایشی را مشخص کنید
+Нет тестовой папки	Test folder missing	找不到测试文件夹	پوشهٔ آزمایش پیدا نشد
+Локальная запись не найдена в галерее	Local recording not found in the gallery	在媒体库中找不到本地录像文件	ضبط محلی در گالری پیدا نشد
+Окно плеера недоступно	Player window unavailable	播放器窗口不可用	پنجرهٔ پخش‌کننده در دسترس نیست
+Ошибка оверлея	Overlay error	叠加层出错	خطای پنل شناور
+Нет плеера для проверки фрагмента	No player available to check the segment	没有可用于检查片段的播放器	پخش‌کننده‌ای برای بررسی این بخش موجود نیست
+Не виден плеер оверлея	Overlay player is hidden	叠加层播放器不可见	پخش‌کنندهٔ روی بازی دیده نمی‌شود
+Размытие закрывает весь экран	Blur covers the entire screen	模糊效果覆盖整个屏幕	تاری تمام صفحه را پوشانده است
+Проверка клипа	Clip check	片段检查	بررسی کلیپ
+Неполная проверка дорожек	Incomplete track check	音视频轨道检查未完成	بررسی مسیرها کامل نیست
+Проверка изображения	Image check	画面检查	بررسی تصویر
+Не проверены кадры клипа	Clip frames were not checked	未检查片段帧	فریم‌های کلیپ بررسی نشدند
+Плеер был закрыт	The player was closed	播放器已关闭	پخش‌کننده بسته شد
+Для проверки нужен клип с двумя звуковыми дорожками	This check requires a clip with two audio tracks	检查需要包含两条音轨的片段	برای بررسی به کلیپی با دو مسیر صوتی نیاز است
+Сброс после неверной дорожки	Reset after invalid track selection	选择无效音轨后重置	بازنشانی پس از انتخاب مسیر نامعتبر
+Не получен кадр интерфейса	No UI frame received	未收到界面帧	فریمی از رابط کاربری دریافت نشد
+Проверка воспроизведения после перемотки не пройдена	Playback check failed after seeking	跳转后播放检查失败	بررسی پخش پس از جابه‌جایی در ویدیو ناموفق بود
+Плеер недоступен	Player unavailable	播放器不可用	پخش‌کننده در دسترس نیست
+Нет непрерывного воспроизведения со звуком	No continuous playback with sound	无法连续播放音视频	پخش پیوسته همراه با صدا ممکن نیست
+Окна не созданы	Windows were not created	未创建窗口	پنجره‌ها ایجاد نشدند
+В галерее не появилась миниатюра	Thumbnail missing from the gallery	媒体库中未显示缩略图	تصویر بندانگشتی در گالری ظاهر نشد
+Не получена длительность	Duration unavailable	无法获取时长	مدت زمان دریافت نشد
+Повтор остановился	Replay stopped	即时回放已停止	بازپخش متوقف شد
+Не заполнился буфер повтора	The replay buffer did not fill	即时回放缓冲区未填满	بافر بازپخش پر نشد
+Плеер закрыт раньше времени	Player closed too early	播放器提前关闭	پخش‌کننده زودتر از موعد بسته شد
+Плеер не ответил на шаге	Player did not respond at step	播放器在此步骤无响应	پخش‌کننده در این مرحله پاسخی نداد
+Нет истории повтора	No replay history	无回放历史	سابقه‌ای برای بازپخش وجود ندارد
+Плеер не закрылся	Player did not close	播放器未关闭	پخش‌کننده بسته نشد
+Нет выходного сигнала плеера	No output from the player	播放器无输出	پخش‌کننده خروجی ندارد
+Не сохранён тестовый повтор	Test replay was not saved	测试回放未保存	بازپخش آزمایشی ذخیره نشد
+Слишком большой пакет AAC	AAC packet too large	AAC 数据包过大	بستهٔ AAC بیش از حد بزرگ است
+Фоновый процесс не отвечает	Background process is not responding	后台进程无响应	فرایند پس‌زمینه پاسخ نمی‌دهد
+Неверное начало сеанса VOID	Invalid VOID session handshake	VOID 会话初始化无效	شروع نشست VOID نامعتبر است
+Нет соединения с VOID	No connection to VOID	未连接到 VOID	ارتباط با VOID برقرار نیست
+Неверная команда фонового процесса	Invalid background process command	后台进程命令无效	فرمان فرایند پس‌زمینه نامعتبر است
+Отчёт слишком большой	Report too large	报告过大	گزارش بیش از حد بزرگ است
+Ошибка очереди VOID	VOID queue error	VOID 队列错误	خطای صف VOID
+Очередь команд VOID заполнена. Повторите действие	VOID command queue is full. Try again	VOID 命令队列已满，请重试	صف فرمان‌های VOID پر است. دوباره امتحان کنید
+Нет связи между панелью и фоновым процессом VOID	Lost connection between the panel and the VOID background process	面板与 VOID 后台进程的连接已断开	ارتباط پنل با فرایند پس‌زمینهٔ VOID قطع شده است
+Не удалось запустить интерфейс VOID	Could not start the VOID interface	无法启动 VOID 界面	رابط کاربری VOID اجرا نشد
+Нет входящего канала VOID	Missing VOID input channel	缺少 VOID 输入通道	کانال ورودی VOID در دسترس نیست
+Нет исходящего канала VOID	Missing VOID output channel	缺少 VOID 输出通道	کانال خروجی VOID در دسترس نیست
+Интерфейс VOID запускается из трея	Open the VOID interface from the system tray	请从系统托盘打开 VOID 界面	رابط VOID را از سینی سیستم باز کنید
+Не удалось дождаться отправки команд VOID	Timed out waiting for VOID commands to be sent	等待发送 VOID 命令超时	مهلت انتظار برای ارسال فرمان‌های VOID به پایان رسید
+Не удалось отправить команды VOID	Could not send VOID commands	无法发送 VOID 命令	ارسال فرمان‌های VOID ممکن نیست
+Недопустимый размер сообщения VOID	Invalid VOID message size	VOID 消息大小无效	اندازهٔ پیام VOID نامعتبر است
+Слишком большое сообщение VOID	VOID message too large	VOID 消息过大	پیام VOID بیش از حد بزرگ است
+Не удалось установить границы виджетов оверлея после трёх попыток	Could not set overlay widget bounds after three attempts	尝试三次后仍无法设置叠加层组件边界	پس از سه بار تلاش، تعیین محدودهٔ ابزارک‌های پنل شناور ممکن نشد
+Не получается зарегистрировать	Could not register	无法注册	ثبت نشد
+Выберите другую клавишу	Choose another hotkey	请选择其他快捷键	میانبر دیگری انتخاب کنید
+Канал экспорта закрыт	Export channel closed	导出通道已关闭	کانال خروجی بسته شد
+Нет связи с фоновым процессом	No connection to the background process	无法连接到后台进程	ارتباط با فرایند پس‌زمینه برقرار نیست
+Не удалось отправить команду захвата	Could not send capture command	无法发送捕获命令	ارسال فرمان ضبط ممکن نیست
+Сначала включите запись или повтор	Start recording or enable instant replay first	请先开始录像或启用即时回放	ابتدا ضبط یا بازپخش فوری را فعال کنید
+Выберите доступное окно игры	Choose an available game window	请选择可用的游戏窗口	یک پنجرهٔ بازی در دسترس انتخاب کنید
+Не удалось открыть папку записей	Could not open the recordings folder	无法打开录像文件夹	پوشهٔ ضبط‌ها باز نشد
+Не удалось настроить показ окон VOID · панель	Could not configure VOID window visibility · panel	无法设置 VOID 窗口可见性 · 面板	تنظیم نمایش پنجره‌های VOID ممکن نیست · پنل
+оверлей	overlay	游戏叠加层	پنل شناور
+уведомления	notifications	通知	اعلان‌ها
+проверьте защиту подложек	check the backdrop capture protection	请检查背景层的防捕获设置	محافظت از پس‌زمینه در برابر ضبط را بررسی کنید
+Окно оверлея изменилось. Откройте его ещё раз	Overlay window changed. Open it again	叠加层窗口已更改，请重新打开	پنجرهٔ پنل شناور تغییر کرد. دوباره آن را باز کنید
+Не удалось подготовить прозрачный фон оверлея	Could not prepare the transparent overlay background	无法设置叠加层的透明背景	آماده‌سازی پس‌زمینهٔ شفاف پنل شناور ممکن نیست
+Оверлей · во время запуска сменилось активное окно или режим экрана	Overlay · active window or display mode changed during startup	游戏叠加层 · 启动时活动窗口或显示模式发生变化	پنل شناور · پنجرهٔ فعال یا حالت نمایش هنگام راه‌اندازی تغییر کرد
+Оверлей · не удалось подготовить переход в полноэкранной игре	Overlay · could not prepare the transition in a fullscreen game	游戏叠加层 · 无法在全屏游戏中准备切换	پنل شناور · آماده‌سازی تغییر حالت بازی تمام‌صفحه انجام نشد
+Windows не смогла защитить оверлей от записи	Windows could not exclude the overlay from recordings	Windows 无法在录像中排除叠加层	ویندوز نتوانست پنل شناور را از ضبط مستثنی کند
+Оверлей · полноэкранная игра, запущена системная композиция	Overlay · Windows composition enabled for a fullscreen game	游戏叠加层 · 已为全屏游戏启用系统合成	پنل شناور · ترکیب تصویر ویندوز برای بازی تمام‌صفحه فعال شد
+Не удалось подготовить окно оверлея на выбранном мониторе	Could not prepare the overlay window on the selected monitor	无法在所选显示器上准备叠加层窗口	آماده‌سازی پنل شناور روی نمایشگر انتخابی انجام نشد
+Windows не создала окно оверлея. Попробуйте снова	Windows could not create the overlay window. Try again	Windows 无法创建叠加层窗口，请重试	ویندوز نتوانست پنجرهٔ پنل شناور را ایجاد کند. دوباره امتحان کنید
+Не удалось показать значок в трее. VOID свёрнут на панель задач	Could not show the tray icon. VOID was minimized to the taskbar	无法显示托盘图标，VOID 已最小化到任务栏	نمایش نماد سینی سیستم ممکن نبود. VOID به نوار وظیفه منتقل شد
+Папка недоступна	Folder unavailable	文件夹不可用	پوشه در دسترس نیست
+Windows не смогла прочитать путь	Windows could not read the path	Windows 无法读取路径	ویندوز نتوانست مسیر را بخواند
+Новая папка применяется со следующего сеанса	The new folder will be used from the next session	新文件夹将在下次录制时生效	پوشهٔ جدید از نشست بعدی استفاده می‌شود
+Для восстановления остановите захват	Stop capturing before restoring	请先停止捕获再还原	پیش از بازیابی، ضبط را متوقف کنید
+Восстановление уже запущено	Recovery is already in progress	正在恢复中	بازیابی در حال انجام است
+Восстановление завершено	Recovery complete	恢复完成	بازیابی انجام شد
+Уведомления включены	Notifications enabled	通知已开启	اعلان‌ها روشن شدند
+Файл скопирован · вставьте его клавишами Ctrl+V	File copied · press Ctrl+V to paste	文件已复制 · 按 Ctrl+V 粘贴	فایل کپی شد · برای چسباندن Ctrl+V را بزنید
+Сохраняю фрагмент в MP4	Saving selection as MP4	正在将所选片段保存为 MP4	در حال ذخیرهٔ بخش انتخابی با فرمت MP4
+Сохраняю копию	Saving a copy	正在保存副本	در حال ذخیرهٔ یک کپی
+Предыдущая проверка ещё завершается	Previous check is still finishing	上次检查尚未结束	بررسی قبلی هنوز تمام نشده است
+Для проверки микрофона выключите запись и повтор	Stop recording and disable replay to test the microphone	测试麦克风前，请先停止录像并关闭即时回放	برای آزمایش میکروفون، ضبط و بازپخش را غیرفعال کنید
+Сначала включите уведомления	Enable notifications first	请先开启通知	ابتدا اعلان‌ها را فعال کنید
+Не удалось показать уведомление	Could not show notification	无法显示通知	نمایش اعلان ممکن نیست
+Обновление недоступно в режиме проверки	Updates are unavailable in test mode	测试模式下无法更新	به‌روزرسانی در حالت آزمایش در دسترس نیست
+Изменение автозапуска недоступно в тесте	Startup settings cannot be changed during tests	测试期间无法更改开机启动设置	تغییر اجرای خودکار در حالت آزمایش ممکن نیست
+Проверьте папку автозагрузки Windows	Check the Windows Startup folder	请检查 Windows 启动文件夹	پوشهٔ راه‌اندازی ویندوز را بررسی کنید
+VOID будет запускаться в трее при входе в Windows	VOID will start in the system tray when you sign in to Windows	登录 Windows 时，VOID 将在系统托盘中启动	با ورود به ویندوز، VOID در سینی سیستم اجرا می‌شود
+Автозапуск VOID выключен	VOID startup disabled	已关闭 VOID 开机启动	اجرای خودکار VOID غیرفعال شد
+Очередь оверлея заполнена. Повторите действие	Overlay queue is full. Try again	叠加层队列已满，请重试	صف پنل شناور پر است. دوباره امتحان کنید
+Windows разрешила захват без рамки. Перезапустите захват	Windows allowed borderless capture. Restart capture	Windows 已允许无边框捕获，请重新开始捕获	ویندوز اجازهٔ ضبط بدون حاشیه را داد. ضبط را دوباره راه‌اندازی کنید
+Windows не разрешила отключить рамку. Захват продолжит работать	Windows declined to hide the border. Capture will continue	Windows 不允许隐藏边框，捕获将继续	ویندوز اجازهٔ حذف حاشیه را نداد. ضبط ادامه می‌یابد
+Ошибка сохранения	Save failed	保存失败	ذخیره انجام نشد
+Сочетание	Hotkey	快捷键	میانبر
+занято. Измените его в разделе «Клавиши»	is in use. Change it in Hotkeys	已被占用，请在快捷键设置中更改	در حال استفاده است. آن را در بخش میانبرها تغییر دهید
+Ошибка завершения	Shutdown error	退出时出错	خطا هنگام خروج
+VOID · Оверлей	VOID · Overlay	VOID · 游戏叠加层	VOID · پنل شناور
+Нужна папка проверки	Specify a test folder	请指定测试文件夹	پوشهٔ آزمایش را مشخص کنید
+VOID · Проверка интерфейса	VOID · UI test	VOID · 界面测试	VOID · آزمایش رابط کاربری
+Ошибка графического интерфейса	Graphics interface error	图形界面错误	خطای رابط گرافیکی
+Проверка интерфейса не завершилась	UI test did not finish	界面测试未完成	آزمایش رابط کاربری تکمیل نشد
+Быстро	Fast	快速	سریع
+Неверное сочетание клавиш	Invalid hotkey	快捷键无效	میانبر نامعتبر است
+F12 зарезервирована Windows	Windows reserves F12	F12 为 Windows 保留键	کلید F12 برای ویندوز رزرو شده است
+Недоступная клавиша	Key unavailable	按键不可用	کلید در دسترس نیست
+Выберите клавишу	Choose a key	请选择按键	کلیدی انتخاب کنید
+уже назначена	is already assigned	已分配	از قبل اختصاص یافته است
+Ошибка чтения MP4	MP4 read error	读取 MP4 时出错	خطا در خواندن MP4
+Нет полностью записанных фрагментов	No complete segments found	找不到录制完整的片段	هیچ بخش کاملی ضبط نشده است
+Неподдерживаемый профиль видео	Unsupported video profile	不支持此视频配置	نمایهٔ ویدیویی پشتیبانی نمی‌شود
+Выберите формат MP4, MKV, MOV или WebM	Choose MP4, MKV, MOV or WebM	请选择 MP4、MKV、MOV 或 WebM 格式	یکی از فرمت‌های MP4، MKV، MOV یا WebM را انتخاب کنید
+Проверьте длительность клипа	Check the clip duration	请检查片段时长	مدت کلیپ را بررسی کنید
+Проверьте источник звука	Check the audio source	请检查音频来源	منبع صدا را بررسی کنید
+Для монитора выберите звук системы или выключите звук	For monitor capture, choose system audio or turn audio off	捕获显示器时，请选择系统声音或关闭音频	برای ضبط نمایشگر، صدای سیستم را انتخاب یا صدا را خاموش کنید
+Звук Windows уже включает чат	Windows audio already includes chat	系统声音已包含聊天音频	صدای ویندوز از قبل شامل صدای گفت‌وگو است
+Проверьте громкость и битрейт	Check the volume and bitrate	请检查音量和比特率	بلندی صدا و نرخ بیت را بررسی کنید
+Укажите папку сохранения	Specify a save folder	请指定保存文件夹	پوشهٔ ذخیره را مشخص کنید
+Заново выберите окно голосового чата	Select the voice chat window again	请重新选择语音聊天窗口	پنجرهٔ گفت‌وگوی صوتی را دوباره انتخاب کنید
+неизвестный идентификатор дорожки	unknown track ID	未知轨道 ID	شناسهٔ مسیر ناشناخته
+Приложение	App	应用	برنامه
+Рабочий стол	Desktop	桌面	میزکار
+Клип сохранён · до паузы	Clip saved · before pause	已保存暂停前的片段	کلیپ پیش از مکث ذخیره شد
+Клип сохранён	Clip saved	片段已保存	کلیپ ذخیره شد
+Не удалось запустить запись	Could not start recording	无法开始录制	ضبط شروع نشد
+Запись выключена	Recording stopped	录制已停止	ضبط متوقف شد
+Запись прервана. Проверьте незавершённые файлы	Recording interrupted. Check unfinished files	录制中断。请检查未完成的文件	ضبط قطع شد. فایل‌های ناتمام را بررسی کنید
+Запись остановлена. Диск не успевает или файл недоступен	Recording stopped. Disk too slow or file unavailable	录制停止。磁盘过慢或文件不可用	ضبط متوقف شد. دیسک کند یا فایل در دسترس نیست
+Запись включена	Recording started	已开始录制	ضبط شروع شد
+Запись на паузе	Recording paused	录制已暂停	ضبط مکث شد
+Клип не сохранён · повтор выключен	Clip not saved · replay off	片段未保存 · 回放已关闭	کلیپ ذخیره نشد · بازپخش خاموش است
+Повторное нажатие пропущено · осталось	Repeated press ignored · remaining	已忽略重复按键 · 剩余	فشار دوباره نادیده گرفته شد · باقی‌مانده
+Клип не сохранён · буфер ещё не готов	Clip not saved · buffer not ready	片段未保存 · 缓冲区尚未就绪	کلیپ ذخیره نشد · بافر آماده نیست
+Клип не сохранён · ожидаю ключевой кадр	Clip not saved · waiting for a keyframe	片段未保存 · 正在等待关键帧	کلیپ ذخیره نشد · در انتظار فریم کلیدی
+Сохраняются четыре клипа. Подождите завершения	Four clips are being saved. Please wait	正在保存四个片段，请稍候	چهار کلیپ در حال ذخیره است. صبر کنید
+Недостаточно места в буфере для нового запроса	Not enough buffer space for another request	缓冲区空间不足，无法处理新请求	فضای بافر برای درخواست جدید کافی نیست
+Сохраняю клип	Saving clip	正在保存片段	ذخیرهٔ کلیپ
+Видео сохранено	Video saved	视频已保存	ویدیو ذخیره شد
+Не удалось запустить сохранение клипа	Could not start saving clip	无法开始保存片段	ذخیرهٔ کلیپ شروع نشد
+Мгновенный повтор включён	Instant replay enabled	即时回放已开启	بازپخش فوری روشن شد
+Повтор выключен	Replay disabled	回放已关闭	بازپخش خاموش شد
+Запись отменена до первого ключевого кадра	Recording canceled before the first keyframe	已在首个关键帧之前取消录像	ضبط پیش از اولین فریم کلیدی لغو شد
+Запись продолжится со следующего ключевого кадра	Recording will resume at the next keyframe	录像将从下一个关键帧继续	ضبط از فریم کلیدی بعدی ادامه می‌یابد
+Метка добавлена	Marker added	已添加标记	نشانگر اضافه شد
+Не удалось поставить метку	Could not add a marker	无法添加标记	افزودن نشانگر ممکن نیست
+Сначала начните запись	Start recording first	请先开始录像	ابتدا ضبط را شروع کنید
+Повтор · ожидание активности после простоя	Replay · waiting for activity after an idle period	即时回放 · 空闲后正在等待操作	بازپخش · در انتظار فعالیت پس از وقفه
+Захват · ожидание кадров от выбранного источника	Capture · waiting for frames from the selected source	捕获 · 正在等待所选来源的画面	ضبط · در انتظار فریم از منبع انتخابی
+Захват · кадры снова поступают, история сохранена	Capture · frames are arriving again, history retained	捕获 · 已恢复画面，历史记录已保留	ضبط · دریافت فریم از سر گرفته شد و سابقه حفظ شد
+Заняты все поверхности кодировщика · пропущено за сеанс	All encoder surfaces in use · frames dropped this session	所有编码器缓冲表面均被占用 · 本次丢帧数	همهٔ سطح‌های رمزگذار مشغول‌اند · فریم‌های ازدست‌رفته در این نشست
+Аппаратный кодировщик недоступен. VOID использует процессор. Для снижения нагрузки включите Potato Mode	Hardware encoding is unavailable. VOID is using the CPU. Enable Potato Mode to reduce the load	硬件编码器不可用，VOID 正在使用 CPU。启用 Potato Mode 可降低负载	رمزگذار سخت‌افزاری در دسترس نیست. VOID از پردازنده استفاده می‌کند. برای کاهش بار، Potato Mode را فعال کنید
+Микрофон недоступен. Захват продолжается без голоса	Microphone unavailable. Capture continues without voice	麦克风不可用，将继续录制，不含人声	میکروفون در دسترس نیست. ضبط بدون صدای شما ادامه دارد
+Включите микрофон для проверки	Enable the microphone to test it	请先打开麦克风再测试	برای آزمایش، میکروفون را فعال کنید
+Тайм-аут проверки микрофона	Microphone test timed out	麦克风测试超时	مهلت آزمایش میکروفون به پایان رسید
+Сбой ожидания микрофона	Failed while waiting for the microphone	等待麦克风时出错	خطا هنگام انتظار برای میکروفون
+Прослушивание микрофона	Microphone monitoring	麦克风监听	شنیدن صدای میکروفون
+Устройство вывода не отвечает	Output device is not responding	输出设备无响应	دستگاه خروجی پاسخ نمی‌دهد
+Ошибка буфера вывода	Output buffer error	输出缓冲区错误	خطای بافر خروجی
+Нет буфера вывода	No output buffer	无输出缓冲区	بافر خروجی وجود ندارد
+Для звука нужен отдельный поток MTA (HRESULT 0x	Audio requires a dedicated MTA thread (HRESULT 0x	音频需要独立的 MTA 线程 (HRESULT 0x	صدا به یک رشتهٔ جداگانهٔ MTA نیاز دارد (HRESULT 0x
+Не удалось получить устройства звука	Could not get audio devices	无法获取音频设备	دریافت دستگاه‌های صوتی ممکن نیست
+Захват звука процесса недоступен	App audio capture unavailable	应用音频捕获不可用	ضبط صدای برنامه در دسترس نیست
+WASAPI не ответил при включении звука процесса	WASAPI did not respond when enabling app audio	启用应用音频时 WASAPI 无响应	هنگام فعال‌سازی صدای برنامه، WASAPI پاسخ نداد
+Блокировка WASAPI повреждена	WASAPI lock is poisoned	WASAPI 锁状态异常	قفل WASAPI در وضعیت نامعتبر است
+Не удалось получить звук процесса (HRESULT 0x	Could not capture app audio (HRESULT 0x	无法捕获应用音频 (HRESULT 0x	ضبط صدای برنامه ممکن نیست (HRESULT 0x
+WASAPI не вернул аудиоклиент	WASAPI did not return an audio client	WASAPI 未返回音频客户端	WASAPI کلاینت صوتی برنگرداند
+В общий звук Windows уже входит чат. Выберите звук игры	Windows audio already includes chat. Choose game audio	系统声音已包含聊天音频，请选择游戏声音	صدای ویندوز شامل گفت‌وگو هم می‌شود. صدای بازی را انتخاب کنید
+Не удалось сверить процессы игры и чата	Could not compare game and chat processes	无法比对游戏和聊天进程	مقایسهٔ فرایندهای بازی و گفت‌وگو ممکن نیست
+Окно игры или чат уже закрыты. Выберите процессы заново	Game or chat window closed. Select the processes again	游戏或聊天窗口已关闭，请重新选择进程	پنجرهٔ بازی یا گفت‌وگو بسته شد. فرایندها را دوباره انتخاب کنید
+У игры и чата пересекаются процессы. Во избежание эха отключите отдельный чат	Game and chat share processes. Disable separate chat audio to prevent echo	游戏与聊天共用进程，请关闭单独捕获聊天音频以避免回声	بازی و گفت‌وگو فرایند مشترک دارند. برای جلوگیری از پژواک، صدای جداگانهٔ گفت‌وگو را غیرفعال کنید
+Неподдерживаемые параметры устройства звука	Unsupported audio device settings	不支持此音频设备设置	تنظیمات دستگاه صوتی پشتیبانی نمی‌شود
+Неизвестный формат звука WASAPI	Unknown WASAPI audio format	未知 WASAPI 音频格式	فرمت صدای WASAPI ناشناخته است
+Не задан источник звука	No audio source selected	未选择音频来源	منبع صدا انتخاب نشده است
+Нет устройства вывода Windows	No Windows output device	无 Windows 输出设备	ویندوز دستگاه خروجی ندارد
+Выбранный микрофон недоступен	Selected microphone unavailable	所选麦克风不可用	میکروفون انتخابی در دسترس نیست
+Микрофон должен быть устройством ввода	The microphone must be an input device	麦克风必须是输入设备	میکروفون باید دستگاه ورودی باشد
+Не удалось включить устройство звука	Could not enable the audio device	无法启用音频设备	دستگاه صوتی فعال نشد
+Не удалось определить формат звука	Could not detect the audio format	无法识别音频格式	فرمت صدا شناسایی نشد
+Запуск WASAPI	Starting WASAPI	正在启动 WASAPI	در حال راه‌اندازی WASAPI
+Получение аудиопотока	Getting the audio stream	正在获取音频流	در حال دریافت جریان صدا
+Настройка события WASAPI	Setting up the WASAPI event	正在设置 WASAPI 事件	در حال تنظیم رویداد WASAPI
+Пауза WASAPI	Pausing WASAPI	正在暂停 WASAPI	در حال مکث WASAPI
+Очистка буфера WASAPI	Clearing the WASAPI buffer	正在清空 WASAPI 缓冲区	در حال پاک‌سازی بافر WASAPI
+Устройство звука не запустилось. Проверьте доступ и настройки Windows	Audio device failed to start. Check Windows permissions and settings	音频设备启动失败，请检查 Windows 权限和设置	دستگاه صوتی راه‌اندازی نشد. مجوزها و تنظیمات ویندوز را بررسی کنید
+Микрофон отключён или недоступен. Проверьте вход	Microphone disconnected or unavailable. Check your input device	麦克风已断开或不可用，请检查输入设备	میکروفون قطع شده یا در دسترس نیست. ورودی را بررسی کنید
+Ошибка захвата звука. Проверьте источник и перезапустите повтор	Audio capture failed. Check the source and restart replay	音频捕获出错，请检查来源并重新启动即时回放	ضبط صدا ناموفق بود. منبع را بررسی کنید و بازپخش را دوباره راه بیندازید
+WASAPI вернул неверный размер аудиобуфера	WASAPI returned an invalid audio buffer size	WASAPI 返回的音频缓冲区大小无效	اندازهٔ بافر صدای دریافتی از WASAPI نامعتبر است
+Ошибка освобождения аудиобуфера	Could not release the audio buffer	无法释放音频缓冲区	بافر صدا آزاد نشد
+Обнаружен разрыв в звуке. Временная шкала восстановлена	Audio gap detected. Timeline restored	检测到音频中断，时间轴已恢复	وقفه‌ای در صدا شناسایی شد. خط زمانی بازیابی شد
+Микрофон отключён	Microphone disabled	麦克风已关闭	میکروفون غیرفعال شد
+Долгая пауза в захвате звука. Пропущен недоступный участок	Long pause in audio capture. Unavailable section skipped	音频捕获长时间中断，已跳过缺失部分	ضبط صدا وقفهٔ طولانی داشت. از بخش ناموجود گذشتیم
+Сбой ожидания пакетов WASAPI	Failed while waiting for WASAPI packets	等待 WASAPI 数据包时出错	خطا هنگام انتظار برای بسته‌های WASAPI
+VOID//REPLAY · Запуск в трее	VOID//REPLAY · Start in system tray	VOID//REPLAY · 在系统托盘中启动	VOID//REPLAY · اجرا در سینی سیستم
+Автозагрузка VOID	VOID startup	VOID 开机启动	اجرای خودکار VOID
+Не удалось обработать ярлык	Could not process shortcut	无法处理快捷方式	پردازش میان‌بر ممکن نیست
+Папка автозагрузки не найдена	Startup folder not found	找不到启动文件夹	پوشهٔ راه‌اندازی پیدا نشد
+Неизвестный путь автозагрузки	Unknown startup path	未知启动路径	مسیر راه‌اندازی ناشناخته است
+Имя	Name	名称	نام
+занято чужим ярлыком. Файл сохранён без изменений	is used by another shortcut. The file was left unchanged	已被其他快捷方式占用，文件未更改	در اختیار میان‌بر دیگری است. فایل بدون تغییر باقی ماند
+Нет каталога приложения	Application folder missing	找不到应用文件夹	پوشهٔ برنامه پیدا نشد
+Не удалось создать временную папку для ярлыка	Could not create a temporary folder for the shortcut	无法为快捷方式创建临时文件夹	پوشهٔ موقت برای میان‌بر ایجاد نشد
+Проверка ярлыка не пройдена	Shortcut verification failed	快捷方式验证失败	بررسی میان‌بر ناموفق بود
+Автозагрузка	Startup	启动	راه‌اندازی
+Очередь захвата переполнена. Запись остановлена, часть кадров могла потеряться	Capture queue full. Recording stopped and some frames may be missing	捕获队列已满，录像已停止，部分帧可能丢失	صف ضبط پر شد. ضبط متوقف شد و ممکن است تعدادی از فریم‌ها از دست رفته باشند
+Буфер переполнен. Сохранена доступная часть	Buffer full. Saved the available portion	缓冲区已满，已保存可用部分	بافر پر شد. بخش موجود ذخیره شد
+Неверный путь к клипу	Invalid clip path	片段路径无效	مسیر کلیپ نامعتبر است
+Не удалось скопировать файл. Проверьте буфер обмена	Could not copy the file. Check the clipboard	无法复制文件，请检查剪贴板	کپی فایل ممکن نیست. حافظهٔ موقت را بررسی کنید
+Окно или файл недоступны	Window or file unavailable	窗口或文件不可用	پنجره یا فایل در دسترس نیست
+VOID уже запущен. Для обновления сохраните нужные моменты, выберите «Выйти» в трее и снова запустите VOID	VOID is already running. Save your clips, choose Exit in the tray, then start VOID again to update	VOID 正在运行。请先保存片段，在系统托盘中选择退出，再启动 VOID 以更新	VOID از قبل در حال اجراست. برای به‌روزرسانی، کلیپ‌ها را ذخیره کنید، از سینی سیستم خارج شوید و VOID را دوباره اجرا کنید
+Проверка VOID	VOID test	VOID 测试	آزمایش VOID
+Тест	Test	测试	آزمایش
+Завершить запись	Stop recording	停止录制	توقف ضبط
+Открыть VOID//REPLAY	Open VOID//REPLAY	打开 VOID//REPLAY	باز کردن VOID//REPLAY
+Перезапустить панель	Restart panel	重启面板	راه‌اندازی مجدد پنل
+Запись сохранена	Recording saved	录像已保存	ضبط ذخیره شد
+Не удалось	Failed	失败	ناموفق
+Запись прервана	Recording interrupted	录制中断	ضبط قطع شد
+Клип не сохранён	Clip not saved	片段未保存	کلیپ ذخیره نشد
+Окно не принадлежит текущему потоку	Window does not belong to the current thread	窗口不属于当前线程	پنجره متعلق به رشتهٔ فعلی نیست
+Окно управления уже создано	Control window already exists	控制窗口已存在	پنجرهٔ کنترل از قبل ایجاد شده است
+VOID · Уведомление	VOID · Notification	VOID · 通知	VOID · اعلان
+VOID · Пауза записи	VOID · Paused	VOID · 录制暂停	VOID · مکث ضبط
+VOID · Повтор и запись	VOID · Replay and recording	VOID · 回放和录制	VOID · بازپخش و ضبط
+VOID · Запись	VOID · Recording	VOID · 录制	VOID · ضبط
+VOID · Мгновенный повтор	VOID · Instant replay	VOID · 即时回放	VOID · بازپخش فوری
+VOID · Захват выключен	VOID · Capture off	VOID · 捕获已关闭	VOID · ضبط خاموش
+Клип сохранён · 30,0 с	Clip saved · 30.0 s	片段已保存 · 30 秒	کلیپ ذخیره شد · ۳۰ ثانیه
+Поверхность захвата ещё не соответствует новому размеру кадра	Capture surface has not yet resized to the new frame dimensions	捕获表面尚未适配新的帧尺寸	سطح ضبط هنوز با اندازهٔ جدید فریم هماهنگ نشده است
+Ошибка Windows API	Windows API error	Windows API 错误	خطای Windows API
+Ошибка медиа-движка	Media engine error	媒体引擎错误	خطای موتور رسانه
+Операция поддерживается только на Windows	This operation is only available on Windows	仅 Windows 支持此操作	این عملیات فقط در ویندوز پشتیبانی می‌شود
+Папка записей VOID	VOID recordings folder	VOID 录像文件夹	پوشهٔ ضبط‌های VOID
+Выберите VoidReplay-update.json рядом с пакетом обновления	Select VoidReplay-update.json next to the update package	请选择与更新包位于同一文件夹的 VoidReplay-update.json	فایل VoidReplay-update.json را کنار بستهٔ به‌روزرسانی انتخاب کنید
+Описание выпуска VOID	VOID release manifest	VOID 版本清单	مشخصات نسخهٔ VOID
+Ошибка воспроизведения Windows	Windows playback error	Windows 播放错误	خطای پخش ویندوز
+Нет устройства Direct3D	No Direct3D device	无 Direct3D 设备	دستگاه Direct3D یافت نشد
+Нет контекста Direct3D	Missing Direct3D context	缺少 Direct3D 上下文	محیط Direct3D در دسترس نیست
+Не удалось создать текстуру видео	Could not create the video texture	无法创建视频纹理	بافت ویدیو ایجاد نشد
+Неверная ширина строки видео	Invalid video stride	视频行跨度无效	طول سطر ویدیو نامعتبر است
+Неверное имя клипа	Invalid clip name	片段名称无效	نام کلیپ نامعتبر است
+Файл клипа не найден	Clip file not found	找不到片段文件	فایل کلیپ پیدا نشد
+Неверная позиция видео	Invalid playback position	播放位置无效	موقعیت پخش نامعتبر است
+Неверная громкость	Invalid volume	音量无效	بلندی صدا نامعتبر است
+Дорожка недоступна	Track unavailable	轨道不可用	مسیر در دسترس نیست
+Windows не смогла воспроизвести клип. Попробуйте внешний плеер	Windows could not play the clip. Try an external player	Windows 无法播放该片段，请尝试外部播放器	ویندوز نتوانست کلیپ را پخش کند. از یک پخش‌کنندهٔ دیگر استفاده کنید
+Плеер не получил видеокадр за 8 секунд	Player received no video frame in 8 seconds	播放器在 8 秒内未收到视频帧	پخش‌کننده طی ۸ ثانیه هیچ فریم ویدیویی دریافت نکرد
+Нет VOID_TEST_MEDIA	VOID_TEST_MEDIA is not set	未设置 VOID_TEST_MEDIA	متغیر VOID_TEST_MEDIA تنظیم نشده است
+Плеер доступен только на Windows	Player is only available on Windows	播放器仅在 Windows 上可用	پخش‌کننده فقط در ویندوز در دسترس است
+Недопустимое перенаправление обновления VOID	Invalid VOID update redirect	VOID 更新重定向无效	تغییر مسیر به‌روزرسانی VOID نامعتبر است
+Обновления доступны в Windows	Updates are available on Windows	Windows 支持更新	به‌روزرسانی در ویندوز در دسترس است
+Слишком длинная ссылка	URL too long	链接过长	پیوند بیش از حد طولانی است
+Выпуск не опубликован	Release has not been published	此版本尚未发布	نسخه هنوز منتشر نشده است
+GitHub вернул HTTP	GitHub returned HTTP	GitHub 返回的 HTTP 状态码	پاسخ HTTP گیت‌هاب
+Слишком много перенаправлений GitHub	Too many GitHub redirects	GitHub 重定向次数过多	تعداد تغییر مسیرهای گیت‌هاب بیش از حد است
+н/д	N/A	暂无	نامشخص
+Не удалось перечислить адаптеры DXGI	Could not list DXGI adapters	无法列出 DXGI 适配器	فهرست کردن آداپتورهای DXGI ممکن نیست
+Пропущен адаптер DXGI №	Skipped DXGI adapter #	已跳过 DXGI 适配器 #	آداپتور DXGI رد شد، شمارهٔ
+Не выбран монитор для захвата DXGI	No monitor selected for DXGI capture	未选择用于 DXGI 捕获的显示器	نمایشگری برای ضبط DXGI انتخاب نشده است
+Для повёрнутого монитора требуется захват WGC	Rotated monitors require WGC capture	旋转后的显示器需要使用 WGC 捕获	ضبط نمایشگر چرخیده به WGC نیاز دارد
+Выбранный монитор недоступен на этом адаптере DXGI	Selected monitor unavailable on this DXGI adapter	此 DXGI 适配器无法访问所选显示器	نمایشگر انتخابی در این آداپتور DXGI در دسترس نیست
+Недопустимая частота таймера QPC	Invalid QPC timer frequency	QPC 计时器频率无效	بسامد زمان‌سنج QPC نامعتبر است
+Режим монитора несовместим с захватом BGRA через DXGI	Monitor mode incompatible with DXGI BGRA capture	显示器模式与 DXGI 的 BGRA 捕获不兼容	حالت نمایشگر با ضبط BGRA از طریق DXGI سازگار نیست
+Некорректная метка времени кадра DXGI	Invalid DXGI frame timestamp	DXGI 帧时间戳无效	برچسب زمانی فریم DXGI نامعتبر است
+DXGI не вернул текстуру кадра	DXGI did not return a frame texture	DXGI 未返回帧纹理	DXGI بافت فریم را برنگرداند
+Слишком большой кадр DXGI	DXGI frame too large	DXGI 帧过大	فریم DXGI بیش از حد بزرگ است
+Неожиданный формат поверхности рабочего стола DXGI	Unexpected DXGI desktop surface format	DXGI 桌面表面格式异常	فرمت سطح دسکتاپ DXGI غیرمنتظره است
+Не удалось защитить окна VOID после смены режима экрана	Could not exclude VOID windows from capture after the display mode changed	切换显示模式后无法在捕获中排除 VOID 窗口	پس از تغییر حالت نمایش، مستثنی کردن پنجره‌های VOID از ضبط ممکن نشد
+DXGI · полноэкранный захват	DXGI · fullscreen capture	DXGI · 全屏捕获	DXGI · ضبط تمام‌صفحه
+DXGI недоступен	DXGI unavailable	DXGI 不可用	DXGI در دسترس نیست
+возврат к WGC	switching back to WGC	正在切回 WGC	بازگشت به WGC
+WGC · сеанс	WGC · session	WGC · 会话	WGC · نشست
+Разверните окно игры перед началом захвата	Restore the game window before capturing	请在开始捕获前还原游戏窗口	پیش از ضبط، پنجرهٔ بازی را از حالت کوچک‌شده خارج کنید
+сеанс без системной рамки	session without a system border	会话已隐藏系统边框	نشست بدون حاشیهٔ سیستم
+Windows сохранила рамку захвата	Windows kept the capture border	Windows 保留了捕获边框	ویندوز حاشیهٔ ضبط را حفظ کرد
+WGC · обновлён пул кадров	WGC · frame pool refreshed	WGC · 帧池已更新	WGC · مجموعهٔ فریم‌ها به‌روز شد
+Сбой ожидания кадра WGC	Failed while waiting for a WGC frame	等待 WGC 帧时出错	خطا هنگام انتظار برای فریم WGC
+Авто · аппаратные кодировщики недоступны, выбран CPU. Нагрузка на процессор может возрасти	Auto · Hardware encoders unavailable. Using CPU, which may increase processor load	自动 · 硬件编码器不可用，已改用 CPU，处理器负载可能增加	خودکار · رمزگذار سخت‌افزاری در دسترس نیست. استفاده از پردازنده ممکن است بار آن را افزایش دهد
+Кодировщик	Encoder	编码器	رمزگذار
+адаптер захвата D3D11	D3D11 capture adapter	D3D11 捕获适配器	آداپتور ضبط D3D11
+В этой сборке FFmpeg недоступен кодировщик	Encoder unavailable in this FFmpeg build	此 FFmpeg 版本不支持该编码器	رمزگذار در این نسخهٔ FFmpeg موجود نیست
+Не найден графический адаптер для захвата D3D11	No graphics adapter found for D3D11 capture	找不到用于 D3D11 捕获的图形适配器	آداپتور گرافیکی برای ضبط D3D11 پیدا نشد
+Нет подходящего адаптера для	No compatible adapter for	没有适用于该编码器的适配器	آداپتور سازگار پیدا نشد برای
+Проверьте драйвер или выберите «Авто»	Check your driver or select Auto	请检查驱动程序或选择自动	درایور را بررسی یا حالت خودکار را انتخاب کنید
+Не удалось запустить кодирование	Could not start encoding	无法开始编码	رمزگذاری آغاز نشد
+Ошибка защиты окон VOID	Could not protect VOID windows from capture	无法在捕获中排除 VOID 窗口	محافظت پنجره‌های VOID در برابر ضبط انجام نشد
+Предыдущий запрос защиты окон ещё не обработан	Previous window protection request still pending	上一个窗口保护请求仍在等待处理	درخواست قبلی محافظت از پنجره هنوز در انتظار بررسی است
+WGC · окна VOID защищены от захвата до подтверждения фильтра	WGC · VOID windows excluded from capture until the filter is confirmed	WGC · 确认筛选器之前将排除 VOID 窗口	WGC · پنجره‌های VOID تا تأیید فیلتر از ضبط مستثنی شده‌اند
+Не удалось создать устройство D3D11	Could not create D3D11 device	无法创建 D3D11 设备	دستگاه D3D11 ایجاد نشد
+Дисплей работает в HDR. Включите SDR в параметрах экрана и повторите захват	HDR is on. Switch to SDR in display settings and retry capture	显示器已启用 HDR，请在显示设置中切换至 SDR 后重试	نمایشگر در حالت HDR است. در تنظیمات نمایش به SDR تغییر دهید و ضبط را دوباره امتحان کنید
+Драйвер D3D11 не поддерживает BGRA → NV12 BT.709	D3D11 driver does not support BGRA → NV12 BT.709	D3D11 驱动程序不支持 BGRA → NV12 BT.709	درایور D3D11 از تبدیل BGRA به NV12 BT.709 پشتیبانی نمی‌کند
+Пустая выходная текстура NV12	Empty NV12 output texture	NV12 输出纹理为空	بافت خروجی NV12 خالی است
+Неверный слот текстуры NV12	Invalid NV12 texture slot	NV12 纹理槽无效	جایگاه بافت NV12 نامعتبر است
+Видеопроцессор D3D11 не инициализирован	D3D11 video processor not initialized	D3D11 视频处理器尚未初始化	پردازندهٔ ویدیویی D3D11 راه‌اندازی نشده است
+Не удалось получить ID3D11Texture2D	Could not get ID3D11Texture2D	无法获取 ID3D11Texture2D	دریافت ID3D11Texture2D ممکن نیست
+Не создана выходная поверхность NV12	NV12 output surface was not created	未创建 NV12 输出表面	سطح خروجی NV12 ایجاد نشد
+Неподдерживаемый формат текстуры захвата	Unsupported capture texture format	不支持此捕获纹理格式	فرمت بافت ضبط پشتیبانی نمی‌شود
+Нет выходного view NV12	No NV12 output view	缺少 NV12 输出视图	نمای خروجی NV12 موجود نیست
+Не удалось создать текстуру BGRA	Could not create BGRA texture	无法创建 BGRA 纹理	بافت BGRA ایجاد نشد
+Нет входной текстуры BGRA	No BGRA input texture	缺少 BGRA 输入纹理	بافت ورودی BGRA موجود نیست
+Нет доступной поверхности NV12	No NV12 surface available	无可用的 NV12 表面	سطح NV12 در دسترس نیست
+Windows, сборка	Windows build	Windows 内部版本	بیلد ویندوز
+Проверьте выбранное окно, размер видео, частоту и битрейт	Check the selected window, video dimensions, frame rate and bitrate	请检查所选窗口、视频尺寸、帧率和比特率	پنجرهٔ انتخابی، ابعاد ویدیو، نرخ فریم و نرخ بیت را بررسی کنید
+Захват Windows Graphics Capture недоступен. Проверьте параметры конфиденциальности	Windows Graphics Capture unavailable. Check your privacy settings	Windows Graphics Capture 不可用，请检查隐私设置	قابلیت Windows Graphics Capture در دسترس نیست. تنظیمات حریم خصوصی را بررسی کنید
+Выберите доступное окно игры. Для записи экрана выберите монитор явно	Choose an available game window. To record the screen, select a monitor directly	请选择可用的游戏窗口。如需录制屏幕，请直接选择显示器	یک پنجرهٔ بازی در دسترس انتخاب کنید. برای ضبط صفحه، نمایشگر را مستقیماً انتخاب کنید
+Выбранный монитор недоступен	Selected monitor unavailable	所选显示器不可用	نمایشگر انتخابی در دسترس نیست
+Окно игры сменилось. Выберите источник заново	Game window changed. Select the source again	游戏窗口已更改，请重新选择来源	پنجرهٔ بازی تغییر کرد. منبع را دوباره انتخاب کنید
+Запуск захвата отменён	Capture startup canceled	已取消启动捕获	شروع ضبط لغو شد
+Видеоустройство потеряно. Запустите повтор заново	Graphics device lost. Restart replay	图形设备连接已断开，请重新启动即时回放	ارتباط با دستگاه گرافیکی قطع شد. بازپخش را دوباره راه‌اندازی کنید
+Нет видеопакетов. Разверните игру и проверьте захват и кодировщик	No video packets. Restore the game and check capture and encoder settings	未收到视频数据包，请还原游戏窗口并检查捕获和编码器设置	بستهٔ ویدیویی دریافت نشد. پنجرهٔ بازی را بازگردانید و ضبط و رمزگذار را بررسی کنید
+Выбранный монитор отключён. Выберите источник заново	Selected monitor disconnected. Select the source again	所选显示器已断开，请重新选择来源	نمایشگر انتخابی قطع شد. منبع را دوباره انتخاب کنید
+Нет новых кадров при активном вводе, переподключаю монитор	No new frames despite active input. Reconnecting to the monitor	检测到输入但没有新帧，正在重新连接显示器	با وجود فعالیت، فریم تازه‌ای نرسید. در حال اتصال دوباره به نمایشگر
+Не удалось открыть WGC	Could not start WGC	无法启动 WGC	راه‌اندازی WGC ممکن نشد
+пробую DXGI	trying DXGI	正在尝试 DXGI	در حال امتحان DXGI
+Проверка кадров WGC недоступна · пробую DXGI	WGC frame check unavailable · trying DXGI	无法检查 WGC 帧 · 正在尝试 DXGI	بررسی فریم WGC در دسترس نیست · در حال امتحان DXGI
+Смена режима захвата	Changing capture mode	切换捕获模式	تغییر حالت ضبط
+Смена разрешения · пропускаю кадр старого размера	Resolution changed · skipping a frame with the previous size	分辨率已更改 · 正在跳过旧尺寸的帧	وضوح تغییر کرد · فریم با اندازهٔ قبلی رد می‌شود
+Изменение размера кадра	Resizing the frame	调整帧尺寸	تغییر اندازهٔ فریم
+WGC · изображение не меняется · пробую DXGI на том же мониторе	WGC · picture is frozen · trying DXGI on the same monitor	WGC · 画面停滞 · 正在同一显示器上尝试 DXGI	WGC · تصویر ثابت مانده است · در حال امتحان DXGI روی همین نمایشگر
+переключаю захват	switching capture	正在切换捕获	تغییر روش ضبط
+кадр/с, пауз	fps, pauses	帧/秒，暂停次数	فریم در ثانیه، تعداد وقفه
+смен источника	source changes	来源切换次数	تعداد تغییر منبع
+Источник видео закрыт	Video source closed	视频来源已关闭	منبع ویدیو بسته شد
+Разрешение захвата без рамки	Permission for borderless capture	无边框捕获权限	مجوز ضبط بدون حاشیه
+Нельзя использовать ссылку вместо файла MP4	Cannot use a link in place of an MP4 file	无法使用链接代替 MP4 文件	نمی‌توان به‌جای فایل MP4 از پیوند استفاده کرد
+Нужен обычный файл MP4	A regular MP4 file is required	需要普通 MP4 文件	یک فایل عادی MP4 لازم است
+Слишком много блоков MP4	Too many MP4 boxes	MP4 数据块过多	تعداد بلوک‌های MP4 بیش از حد است
+Блок MP4 без явного размера	MP4 box has no explicit size	未明确指定 MP4 数据块大小	اندازهٔ بلوک MP4 مشخص نشده است
+Неверный размер блока MP4	Invalid MP4 box size	MP4 数据块大小无效	اندازهٔ بلوک MP4 نامعتبر است
+Нельзя дописать данные после индекса mfra	Cannot append data after the mfra index	无法在 mfra 索引后追加数据	افزودن داده پس از نمایهٔ mfra ممکن نیست
+Неполный UUID MP4	Incomplete MP4 UUID	MP4 UUID 不完整	شناسهٔ UUID فایل MP4 ناقص است
+В файле уже есть метаданные VOID	File already contains VOID metadata	文件已包含 VOID 元数据	فایل از قبل فرادادهٔ VOID دارد
+Неверный размер метаданных VOID	Invalid VOID metadata size	VOID 元数据大小无效	اندازهٔ فرادادهٔ VOID نامعتبر است
+В MP4 отсутствует ftyp, moov или mdat	MP4 is missing ftyp, moov or mdat	MP4 缺少 ftyp、moov 或 mdat	فایل MP4 فاقد ftyp، moov یا mdat است
+Некорректные метаданные VOID	Invalid VOID metadata	VOID 元数据无效	فرادادهٔ VOID نامعتبر است
+Слишком большой блок метаданных VOID	VOID metadata box too large	VOID 元数据块过大	بلوک فرادادهٔ VOID بیش از حد بزرگ است
+Файл MP4 изменился при проверке	MP4 file changed during verification	验证期间 MP4 文件已更改	فایل MP4 هنگام بررسی تغییر کرد
+Ошибка ввода-вывода	I/O error	输入输出错误	خطای ورودی و خروجی
+Ошибка JSON	JSON error	JSON 错误	خطای JSON
+Ошибка медиаконтейнера	Media container error	媒体容器错误	خطای ظرف رسانه‌ای
+Ошибка платформы	Platform error	平台错误	خطای پلتفرم
+Ошибка разбора MP4	MP4 parsing error	解析 MP4 时出错	خطا در خواندن ساختار MP4
+Не удалось разобрать число	Could not parse number	无法解析数字	خواندن عدد ممکن نیست
+Папка записей недоступна или является ссылкой	Recordings folder is unavailable or is a link	录像文件夹不可用或为链接	پوشهٔ ضبط‌ها در دسترس نیست یا یک پیوند است
+Нет каталога	Folder missing	找不到文件夹	پوشه پیدا نشد
+Запись недоступна или является ссылкой	Recording is unavailable or is a link	录像文件不可用或为链接	فایل ضبط در دسترس نیست یا یک پیوند است
+Запись не принадлежит выбранной папке VOID	Recording is outside the selected VOID folder	录像文件不在所选 VOID 文件夹内	فایل ضبط در پوشهٔ انتخابی VOID نیست
+Недостаточно места для второй копии	Not enough space for a second copy	空间不足，无法保存第二份副本	فضای کافی برای کپی دوم وجود ندارد
+Слишком большой список меток	Marker list too large	标记列表过大	فهرست نشانگرها بیش از حد بزرگ است
+Не удалось проверить метки контейнера	Could not verify container markers	无法验证容器标记	بررسی نشانگرهای ظرف رسانه‌ای ممکن نیست
+Длительность видео изменилась	Video duration changed	视频时长已更改	مدت ویدیو تغییر کرد
+Не удалось подтвердить сохранение видео	Could not confirm the video was saved	无法确认视频是否已保存	تأیید ذخیره شدن ویدیو ممکن نیست
+временная копия осталась на диске	temporary copy remains on disk	临时副本仍保留在磁盘上	نسخهٔ موقت روی دیسک باقی ماند
+MP4 вместо	MP4 instead of	已保存为 MP4，原格式为	فرمت MP4 به‌جای
+Неподдерживаемый тип экспорта	Unsupported export type	不支持此导出类型	نوع خروجی پشتیبانی نمی‌شود
+Не удалось переименовать файл. Исходник сохранён	Could not rename file. Original preserved	无法重命名文件，已保留原文件	نام فایل تغییر نکرد. فایل اصلی حفظ شد
+В файле нет временных меток кадров	File has no frame timestamps	文件缺少帧时间戳	فایل برچسب زمانی فریم‌ها را ندارد
+Недопустимое время кадра	Invalid frame time	帧时间无效	زمان فریم نامعتبر است
+Не удалось определить время кадра	Could not determine frame time	无法确定帧时间	تعیین زمان فریم ممکن نیست
+Недостаточно места в папке записей	Not enough space in the recordings folder	录像文件夹空间不足	فضای پوشهٔ ضبط‌ها کافی نیست
+Нет доступного ключевого кадра	No keyframe available	没有可用的关键帧	فریم کلیدی در دسترس نیست
+Недостаточно места для начала записи	Not enough space to start recording	空间不足，无法开始录像	فضای کافی برای شروع ضبط وجود ندارد
+Мало места	Low disk space	磁盘空间不足	فضای دیسک کم است
+Очередь записи переполнена. Частичный файл оставлен для восстановления	Recording queue full. Partial file kept for recovery	录像队列已满，已保留部分文件以供恢复	صف ضبط پر شد. فایل ناقص برای بازیابی نگه داشته شد
+Некорректное имя записи	Invalid recording name	录像名称无效	نام ضبط نامعتبر است
+Не удалось создать временный файл	Could not create temporary file	无法创建临时文件	فایل موقت ایجاد نشد
+Неизвестный инструмент обработки видео	Unknown video processing tool	未知视频处理工具	ابزار پردازش ویدیو ناشناخته است
+Положите ffmpeg.exe и ffprobe.exe рядом с VoidReplay.exe	Place ffmpeg.exe and ffprobe.exe next to VoidReplay.exe	请将 ffmpeg.exe 和 ffprobe.exe 放在 VoidReplay.exe 所在的文件夹中	فایل‌های ffmpeg.exe و ffprobe.exe را کنار VoidReplay.exe قرار دهید
+Нет файла	File missing	找不到文件	فایل پیدا نشد
+Нет потоков	No streams	无媒体流	جریان رسانه‌ای وجود ندارد
+Видеопоток пуст	Video stream is empty	视频流为空	جریان ویدیو خالی است
+Не все аудиодорожки сохранились	Some audio tracks were not saved	部分音轨未保存	برخی مسیرهای صوتی ذخیره نشدند
+Неверный размер файла меток	Invalid marker file size	标记文件大小无效	اندازهٔ فایل نشانگرها نامعتبر است
+Файл меток изменился при чтении	Marker file changed while being read	读取期间标记文件已更改	فایل نشانگرها هنگام خواندن تغییر کرد
+Проверка встроенных метаданных MP4 не прошла	Embedded MP4 metadata verification failed	内嵌 MP4 元数据验证失败	بررسی فرادادهٔ تعبیه‌شده در MP4 ناموفق بود
+Некорректный путь к файлу	Invalid file path	文件路径无效	مسیر فایل نامعتبر است
+Неверный интервал	Invalid interval	时间区间无效	بازه نامعتبر است
+Нет ключевого кадра до конца фрагмента	No keyframe before the end of the segment	片段结束前没有关键帧	تا انتهای بخش هیچ فریم کلیدی وجود ندارد
+Некорректные параметры предпросмотра	Invalid preview settings	预览设置无效	تنظیمات پیش‌نمایش نامعتبر است
+Не удалось получить кадр предпросмотра	Could not get preview frame	无法获取预览帧	دریافت فریم پیش‌نمایش ممکن نیست
+Выберите обычную папку записей вне корзины VOID	Choose a regular recordings folder outside VOID Trash	请选择 VOID 回收站以外的普通录像文件夹	پوشهٔ ضبطی عادی و خارج از سطل زبالهٔ VOID انتخاب کنید
+Проверка отменена	Check canceled	已取消检查	بررسی لغو شد
+Другая папка	Different folder	其他文件夹	پوشهٔ دیگر
+Доступны только готовые записи VOID со встроенными метками	Only finished VOID recordings with embedded markers are available	仅支持已录制完成并含内嵌标记的 VOID 录像	فقط ضبط‌های کامل VOID با نشانگرهای تعبیه‌شده در دسترس‌اند
+Запись изменилась. Обновите список	Recording changed. Refresh the list	录像文件已更改，请刷新列表	ضبط تغییر کرد. فهرست را تازه کنید
+Избранное защищено. Сначала снимите отметку	Favorites are protected. Remove from Favorites first	收藏的录像受保护，请先取消收藏	موارد محبوب محافظت می‌شوند. ابتدا از محبوب‌ها حذف کنید
+Нет папки	Folder not found	找不到文件夹	پوشه پیدا نشد
+Некорректная подпапка	Invalid subfolder	子文件夹无效	زیرپوشه نامعتبر است
+Нет имени	Name missing	缺少名称	نام وارد نشده است
+В папке уже есть файл с таким именем. Замена отменена	A file with this name already exists. Replacement canceled	文件夹中已存在同名文件，已取消替换	فایلی با این نام در پوشه وجود دارد. جایگزینی لغو شد
+Игра	Game	游戏	بازی
+Метаданные не соответствуют записи VOID	Metadata does not match the VOID recording	元数据与 VOID 录像不符	فراداده با ضبط VOID مطابقت ندارد
+Ожидался обычный доступный для записи файл	Expected a regular writable file	需要可写入的普通文件	یک فایل عادی با امکان نوشتن لازم است
+Копия отличается от исходного видео	Copy differs from the original video	副本与原视频不符	کپی با ویدیوی اصلی تفاوت دارد
+Встроенные метки отличаются от соседнего JSON	Embedded markers differ from the accompanying JSON file	内嵌标记与同名 JSON 文件不符	نشانگرهای داخلی با فایل JSON همراه مطابقت ندارند
+Не удалось полностью скопировать MP4	Could not copy the entire MP4 file	无法完整复制 MP4 文件	کپی کامل فایل MP4 ممکن نشد
+Длительность видео отличается от данных JSON	Video duration differs from the JSON data	视频时长与 JSON 数据不符	مدت ویدیو با داده‌های JSON متفاوت است
+Во время переноса исходные файлы изменились	Source files changed during migration	迁移过程中源文件已更改	فایل‌های اصلی هنگام انتقال تغییر کردند
+Не удалось проверить метаданные после переноса	Could not verify metadata after migration	迁移后无法验证元数据	بررسی فراداده پس از انتقال ممکن نیست
+Перенос пропущен	Migration skipped	已跳过迁移	انتقال انجام نشد
+Перенесено	Migrated	已迁移	منتقل شد
+пропущено	skipped	已跳过	رد شد
+Исходные JSON пропущенных файлов сохранены	Original JSON files retained for skipped items	已保留跳过项目的原始 JSON 文件	فایل‌های JSON اصلی موارد ردشده حفظ شدند
+Не удалось перехватить stdout процесса	Could not capture process stdout	无法获取进程的标准输出	دریافت خروجی استاندارد فرایند ممکن نیست
+Истекло время проверки файла	File check timed out	文件检查超时	مهلت بررسی فایل به پایان رسید
+Поток чтения stdout завершился с ошибкой	Error in the stdout reader thread	标准输出读取线程出错	خطا در رشتهٔ خواندن خروجی استاندارد
+Превышен лимит ответа инструмента обработки видео	Video tool response exceeded the size limit	视频处理工具的响应超出大小限制	پاسخ ابزار پردازش ویدیو از حد مجاز بزرگ‌تر است
+Не удалось прочитать или обработать медиафайл	Could not read or process the media file	无法读取或处理媒体文件	خواندن یا پردازش فایل رسانه‌ای ممکن نیست
+Проверьте границы фрагмента и размер файла	Check the selection and file size	请检查片段范围和文件大小	محدودهٔ انتخابی و اندازهٔ فایل را بررسی کنید
+Укоротите фрагмент или увеличьте лимит размера	Shorten the selection or increase the size limit	请缩短片段或提高大小限制	بخش انتخابی را کوتاه کنید یا حد اندازه را افزایش دهید
+Дождитесь завершения экспорта MP4	Wait for the MP4 export to finish	请等待 MP4 导出完成	تا پایان خروجی گرفتن MP4 صبر کنید
+Фрагмент MP4 сохранён рядом с оригиналом	MP4 segment saved next to the original	MP4 片段已保存在原文件旁	بخش انتخابی با فرمت MP4 کنار فایل اصلی ذخیره شد
+Недопустимая длина фрагмента	Invalid segment length	片段时长无效	طول بخش انتخابی نامعتبر است
+Недостаточно места для экспорта	Not enough space to export	空间不足，无法导出	فضای کافی برای خروجی گرفتن وجود ندارد
+Проверьте путь к клипу	Check the clip path	请检查片段路径	مسیر کلیپ را بررسی کنید
+Неполный фрагмент. Проверьте границы экспорта	Incomplete segment. Check the export range	片段不完整，请检查导出范围	بخش ناقص است. محدودهٔ خروجی را بررسی کنید
+Фрагмент	Segment	片段	بخش
+Не удалось уложиться в лимит. Укоротите фрагмент или увеличьте размер	Size limit exceeded. Shorten the selection or raise the limit	超过大小限制，请缩短片段或提高上限	حجم از حد مجاز بیشتر است. بخش انتخابی را کوتاه کنید یا حد اندازه را افزایش دهید
+Число каналов	Channel count	声道数	تعداد کانال‌ها
+Каналы устройства	Device channels	设备声道	کانال‌های دستگاه
+Преобразование аудиоформата	Converting audio format	转换音频格式	تبدیل فرمت صدا
+Моно в стерео	Mono to stereo	单声道转立体声	تبدیل مونو به استریو
+Запуск преобразования аудио	Starting audio conversion	开始转换音频	شروع تبدیل صدا
+Восстановление аудио	Restoring audio	恢复音频	بازیابی صدا
+Коррекция дрейфа аудио	Correcting audio drift	校正音频漂移	اصلاح ناهماهنگی صدا
+Ошибка пересчёта частоты звука	Audio resampling error	音频重采样错误	خطای نمونه‌برداری مجدد صدا
+В FFmpeg нет кодировщика AAC	FFmpeg has no AAC encoder	FFmpeg 中没有 AAC 编码器	رمزگذار AAC در FFmpeg موجود نیست
+Запуск кодировщика AAC	Starting AAC encoder	启动 AAC 编码器	راه‌اندازی رمزگذار AAC
+Неверная конфигурация AAC-LC	Invalid AAC-LC configuration	AAC-LC 配置无效	پیکربندی AAC-LC نامعتبر است
+Каналы AAC	AAC channels	AAC 声道	کانال‌های AAC
+Выделение аудиобуфера	Allocating audio buffer	分配音频缓冲区	تخصیص بافر صدا
+Подготовка кадров AAC	Preparing AAC frames	准备 AAC 帧	آماده‌سازی فریم‌های AAC
+Кодирование AAC	Encoding AAC	AAC 编码	رمزگذاری AAC
+Получение пакета AAC	Receiving AAC packet	接收 AAC 数据包	دریافت بستهٔ AAC
+Не удалось выделить объект FFmpeg	Could not allocate FFmpeg object	无法为 FFmpeg 对象分配内存	تخصیص حافظه برای شیء FFmpeg ممکن نیست
+Не удалось открыть файл. Проверьте папку и место на диске	Could not open file. Check the folder and free disk space	无法打开文件，请检查文件夹和磁盘可用空间	فایل باز نشد. پوشه و فضای خالی دیسک را بررسی کنید
+Недопустимый путь к файлу	Invalid file path	文件路径无效	مسیر فایل نامعتبر است
+Ошибка настройки дорожки	Track configuration error	轨道配置错误	خطای تنظیم مسیر
+Ошибка записи	Write error	写入错误	خطای نوشتن
+дорожка	track	轨道	مسیر
+мкс	µs	微秒	میکروثانیه
+Не удалось завершить MP4	Could not finalize MP4	无法完成 MP4 封装	تکمیل فایل MP4 ممکن نیست
+Отсутствует видеодорожка	Video track missing	缺少视频轨道	مسیر ویدیو وجود ندارد
+Контекст MP4 закрыт	MP4 context closed	MP4 上下文已关闭	محیط MP4 بسته شد
+Ошибка параметров MP4	Invalid MP4 settings	MP4 参数错误	خطای پارامترهای MP4
+Ошибка заголовка MP4	MP4 header error	MP4 文件头错误	خطای سرآیند MP4
+Выделение буфера видеокадра	Allocating video frame buffer	分配视频帧缓冲区	تخصیص بافر فریم ویدیو
+Подготовка буфера видео	Preparing video buffer	准备视频缓冲区	آماده‌سازی بافر ویدیو
+Чтение кадра D3D11 для кодирования	Reading D3D11 frame for encoding	读取 D3D11 帧以供编码	خواندن فریم D3D11 برای رمزگذاری
+Преобразование NV12 в YUV420P для процессора	Converting NV12 to YUV420P for CPU encoding	为 CPU 编码将 NV12 转换为 YUV420P	تبدیل NV12 به YUV420P برای پردازنده
+Некорректное устройство или профиль видео	Invalid video device or profile	视频设备或配置无效	دستگاه یا نمایهٔ ویدیو نامعتبر است
+В сборке FFmpeg нет нужного кодировщика или поддерживаемого входного формата	This FFmpeg build lacks the required encoder or a supported input format	此 FFmpeg 版本缺少所需的编码器或支持的输入格式	این نسخهٔ FFmpeg فاقد رمزگذار لازم یا فرمت ورودی سازگار است
+Кодировщик не вернул SPS/PPS для H.264	Encoder did not return H.264 SPS/PPS	编码器未返回 H.264 SPS/PPS	رمزگذار مقادیر SPS/PPS را برای H.264 برنگرداند
+Неверный слот поверхности NV12	Invalid NV12 surface slot	NV12 表面槽无效	جایگاه سطح NV12 نامعتبر است
+Ошибка передачи кадра в кодировщик H.264	Could not send frame to H.264 encoder	无法向 H.264 编码器发送帧	ارسال فریم به رمزگذار H.264 ممکن نیست
+Ошибка завершения кодирования H.264	Could not finish H.264 encoding	无法完成 H.264 编码	تکمیل رمزگذاری H.264 ممکن نیست
+Ошибка чтения потока H.264	H.264 stream read error	读取 H.264 视频流时出错	خطای خواندن جریان H.264
+Кодировщик вернул неожиданные временные метки H.264	Encoder returned unexpected H.264 timestamps	编码器返回的 H.264 时间戳异常	رمزگذار برچسب‌های زمانی غیرمنتظره‌ای برای H.264 برگرداند
+Кодировщик не выдаёт пригодные кадры IDR. Попробуйте другой режим	Encoder is not producing usable IDR frames. Try another mode	编码器未生成可用的 IDR 帧，请尝试其他模式	رمزگذار فریم‌های IDR قابل استفاده تولید نمی‌کند. حالت دیگری را امتحان کنید
+Недостаточно памяти для текстур NV12	Not enough memory for NV12 textures	内存不足，无法分配 NV12 纹理	حافظه برای بافت‌های NV12 کافی نیست
+Не удалось запустить NVENC. Проверьте драйвер NVIDIA и другие программы записи	Could not start NVENC. Check the NVIDIA driver and other recording apps	无法启动 NVENC，请检查 NVIDIA 驱动程序和其他录像应用	راه‌اندازی NVENC ممکن نشد. درایور NVIDIA و برنامه‌های ضبط دیگر را بررسی کنید
+Не удалось запустить AMD AMF. Проверьте поддержку H.264 и драйвер AMD Radeon	Could not start AMD AMF. Check H.264 support and the AMD Radeon driver	无法启动 AMD AMF，请检查 H.264 支持和 AMD Radeon 驱动程序	راه‌اندازی AMD AMF ممکن نشد. پشتیبانی از H.264 و درایور AMD Radeon را بررسی کنید
+Не удалось запустить Quick Sync. Проверьте, включена ли графика Intel и установлен ли драйвер	Could not start Quick Sync. Check that Intel graphics is enabled and its driver installed	无法启动 Quick Sync，请确认已启用 Intel 显卡并安装驱动程序	راه‌اندازی Quick Sync ممکن نشد. فعال بودن گرافیک Intel و نصب درایور آن را بررسی کنید
+Не удалось запустить программный кодировщик OpenH264	Could not start the OpenH264 software encoder	无法启动 OpenH264 软件编码器	راه‌اندازی رمزگذار نرم‌افزاری OpenH264 ممکن نشد
+Не выбран кодировщик	No encoder selected	未选择编码器	رمزگذار انتخاب نشده است
+Устройство D3D11 недоступно	D3D11 device unavailable	D3D11 设备不可用	دستگاه D3D11 در دسترس نیست
+Требуется Windows	Windows required	需要 Windows	ویندوز لازم است
+Ошибка настройки устройства FFmpeg D3D11	FFmpeg D3D11 device configuration error	FFmpeg D3D11 设备配置错误	خطای تنظیم دستگاه D3D11 در FFmpeg
+Ошибка настройки пула NV12	NV12 pool configuration error	NV12 缓冲池配置错误	خطای تنظیم مجموعهٔ NV12
+Кодировщик не предоставил параметры FFmpeg	Encoder did not provide FFmpeg parameters	编码器未提供 FFmpeg 参数	رمزگذار پارامترهای FFmpeg را ارائه نکرد
+Параметр H.264	H.264 option	H.264 参数	پارامتر H.264
+Значение H.264	H.264 value	H.264 值	مقدار H.264
+Настройка параметров кодировщика H.264	Configuring H.264 encoder	设置 H.264 编码器参数	تنظیم پارامترهای رمزگذار H.264
+В архиве нет папки выпуска	Archive has no release folder	压缩包中没有版本文件夹	پوشهٔ نسخه در بایگانی موجود نیست
+Недопустимый путь в архиве VOID	Invalid path in VOID archive	VOID 压缩包中的路径无效	مسیر داخل بایگانی VOID نامعتبر است
+Не удалось прочитать архив VOID	Could not read VOID archive	无法读取 VOID 压缩包	خواندن بایگانی VOID ممکن نیست
+Неверное число файлов в архиве	Invalid file count in archive	压缩包中的文件数量无效	تعداد فایل‌های بایگانی نامعتبر است
+Обновление отменено	Update canceled	已取消更新	به‌روزرسانی لغو شد
+Файл в архиве повреждён	Corrupted file in archive	压缩包中的文件已损坏	یکی از فایل‌های بایگانی آسیب دیده است
+В архиве допускаются только обычные файлы	Only regular files are allowed in the archive	压缩包中仅允许普通文件	فقط فایل‌های عادی در بایگانی مجازند
+После распаковки архив превышает 1 ГБ	Extracted archive exceeds 1 GB	解压后大小超过 1 GB	حجم فایل‌ها پس از استخراج بیش از ۱ گیگابایت است
+Нет каталога для распаковки	No folder for extraction	没有可用于解压的文件夹	پوشه‌ای برای استخراج وجود ندارد
+Файл в архиве повторяется или недоступен	Duplicate or inaccessible file in archive	压缩包中的文件重复或无法访问	فایل بایگانی تکراری یا غیرقابل دسترس است
+Размер распакованного файла не совпал	Extracted file size mismatch	解压后的文件大小不符	اندازهٔ فایل استخراج‌شده مطابقت ندارد
+В пакете отсутствует	Missing from package	安装包中缺少	در بسته موجود نیست
+Нет папки поставки	Package folder missing	缺少安装包文件夹	پوشهٔ بسته پیدا نشد
+Обновление уже установлено	Update already installed	已安装此更新	این به‌روزرسانی از قبل نصب شده است
+Нет Windows	Windows not found	找不到 Windows	ویندوز پیدا نشد
+Неверный путь к Windows	Invalid Windows path	Windows 路径无效	مسیر ویندوز نامعتبر است
+Не удалось вызвать установщик Windows	Could not start Windows Installer	无法启动 Windows 安装程序	نصب‌کنندهٔ ویندوز اجرا نشد
+Установщик Windows завершился с кодом	Windows Installer exited with code	Windows 安装程序退出代码	کد خروج نصب‌کنندهٔ ویندوز
+Нет подтверждения обновления	Update not confirmed	尚未确认更新	به‌روزرسانی تأیید نشده است
+Нет папки установщика	Installer folder missing	找不到安装程序文件夹	پوشهٔ نصب‌کننده پیدا نشد
+Запуск этого обновления недоступен	This update cannot be started	无法启动此更新	اجرای این به‌روزرسانی ممکن نیست
+Для проверки укажите --verify и путь к описанию выпуска	To verify, specify --verify and the release manifest path	验证时请指定 --verify 和版本清单路径	برای بررسی، گزینهٔ --verify و مسیر فهرست مشخصات نسخه را وارد کنید
+Недопустимый размер обновления	Invalid update size	更新大小无效	اندازهٔ به‌روزرسانی نامعتبر است
+Нет корректной контрольной суммы SHA-256	No valid SHA-256 checksum	缺少有效的 SHA-256 校验和	مقدار معتبر SHA-256 وجود ندارد
+Размер пакета не совпадает с подписанным описанием	Package size differs from the signed manifest	安装包大小与已签名的清单不符	اندازهٔ بسته با فهرست امضاشده مطابقت ندارد
+Контрольная сумма SHA-256 не совпала. Загрузите пакет заново	SHA-256 checksum mismatch. Download the package again	SHA-256 校验和不符，请重新下载安装包	مقدار SHA-256 مطابقت ندارد. بسته را دوباره دانلود کنید
+Некорректный размер блока	Invalid block size	数据块大小无效	اندازهٔ بلوک نامعتبر است
+Описание выпуска слишком велико	Release manifest too large	版本清单过大	فهرست مشخصات نسخه بیش از حد بزرگ است
+Неполный номер версии	Incomplete version number	版本号不完整	شمارهٔ نسخه ناقص است
+Неверный номер версии	Invalid version number	版本号无效	شمارهٔ نسخه نامعتبر است
+Неверный формат описания VOID	Invalid VOID manifest format	VOID 清单格式无效	فرمت فهرست مشخصات VOID نامعتبر است
+Открытый ключ VOID повреждён	VOID public key is corrupted	VOID 公钥已损坏	کلید عمومی VOID آسیب دیده است
+Описание выпуска повреждено	Release manifest is corrupted	版本清单已损坏	فهرست مشخصات نسخه آسیب دیده است
+Подпись повреждена	Corrupted signature	签名已损坏	امضا آسیب دیده است
+Подпись издателя VOID не подтверждена. Установка отменена	Could not verify the VOID publisher signature. Installation canceled	无法验证 VOID 发布者签名，已取消安装	امضای ناشر VOID تأیید نشد. نصب لغو شد
+Описание выпуска не поддерживается	Unsupported release manifest	不支持此版本清单	فهرست مشخصات نسخه پشتیبانی نمی‌شود
+Пакет не подходит для VOID	Package is not compatible with VOID	安装包与 VOID 不兼容	بسته با VOID سازگار نیست
+Ошибка версии выпуска	Release version error	发行版本错误	خطای شمارهٔ نسخه
+Некорректное описание изменений	Invalid release notes	版本说明无效	توضیحات تغییرات نامعتبر است
+Нет папки приложений пользователя	User applications folder missing	找不到用户应用文件夹	پوشهٔ برنامه‌های کاربر پیدا نشد
+Нет папки данных пользователя	User data folder missing	找不到用户数据文件夹	پوشهٔ داده‌های کاربر پیدا نشد
+Файл обновления не найден	Update file not found	找不到更新文件	فایل به‌روزرسانی پیدا نشد
+Вместо пакета обнаружена папка или ссылка	Found a folder or link instead of a package	应为安装包，却发现文件夹或链接	به‌جای بسته، پوشه یا پیوند پیدا شد
+Ссылки в пакете не поддерживаются	Links are not supported in the package	安装包不支持链接	پیوند در بسته پشتیبانی نمی‌شود
+Не удалось открыть пакет обновления	Could not open update package	无法打开更新包	بستهٔ به‌روزرسانی باز نشد
+Нужен обычный файл	A regular file is required	需要普通文件	یک فایل عادی لازم است
+Неизвестный путь для обновления	Unknown update path	未知更新路径	مسیر به‌روزرسانی ناشناخته است
+Не удалось выделить временную папку	Could not allocate a temporary folder	无法分配临时文件夹	تخصیص پوشهٔ موقت ممکن نیست
+Не удалось создать папку обновления. Проверьте права и свободное место	Could not create update folder. Check permissions and free space	无法创建更新文件夹，请检查权限和可用空间	پوشهٔ به‌روزرسانی ایجاد نشد. مجوزها و فضای خالی را بررسی کنید
+Неверная папка VOID	Invalid VOID folder	VOID 文件夹无效	پوشهٔ VOID نامعتبر است
+Не удалось запустить VOID в трее	Could not start VOID in the system tray	无法在系统托盘中启动 VOID	اجرای VOID در سینی سیستم ممکن نیست
+Панель оверлея	Overlay bar	叠加工具栏	نوار شناور
+Клипы	Clips	片段	کلیپ‌ها
+Параметры	Settings	参数	تنظیمات
+Остановить запись	Stop recording	停止录制	توقف ضبط
+Записать видео	Record video	录制视频	ضبط ویدیو
+Оформление всех виджетов	Style all widgets	设置所有小组件的外观	ظاهر همهٔ ابزارک‌ها
+Настройки, горячие клавиши и галерея	Settings, hotkeys and gallery	设置、快捷键和媒体库	تنظیمات، میانبرها و گالری
+Закрыть оверлей · Esc	Close overlay · Esc	关闭叠加层 · Esc	بستن پنل · Esc
+Выкл.	Off	关	خاموش
+Профиль	Profile	配置	پروفایل
+Режим	Mode	模式	حالت
+Лёгкий	Light	轻量	سبک
+Обычный	Standard	标准	معمولی
+Буфер повтора	Replay buffer	回放缓存	بافر بازپخش
+Были пропуски	Dropped frames	有丢帧	افت فریم
+Работает	Active	运行中	فعال
+Свободно на диске	Free disk space	可用磁盘空间	فضای آزاد دیسک
+Ожидание источника	Waiting for source	等待来源	در انتظار منبع
+Ожидание игры	Waiting for game	等待游戏	در انتظار بازی
+Повтор	Replay	回放	بازپخش
+Микшер и устройства	Mixer and devices	混音器与设备	میکسر و دستگاه‌ها
+Сохранённых клипов пока нет	No clips saved yet	暂无已保存的片段	هنوز کلیپی ذخیره نشده است
+Включите повтор и нажмите %key%	Enable replay and press %key%	开启回放并按 %key%	بازپخش را فعال کنید و %key% را بزنید
+Вся галерея	View gallery	查看媒体库	نمایش گالری
+Перетащить виджет	Drag widget	拖动小组件	کشیدن ابزارک
+Настроить виджет	Customize widget	设置小组件	تنظیم ابزارک
+Открепить	Unpin	取消固定	برداشتن سنجاق
+Закрепить	Pin	固定	سنجاق کردن
+Скрыть виджет	Hide widget	隐藏小组件	پنهان کردن ابزارک
+Вернуться к виджетам · Esc	Back to widgets · Esc	返回小组件 · Esc	بازگشت به ابزارک‌ها · Esc
+Как в приложении	Match app	与应用一致	مانند برنامه
+Тема	Theme	主题	پوسته
+Настроить оверлей	Customize overlay	自定义叠加层	تنظیم پنل شناور
+Все виджеты и панель	All widgets and toolbar	所有小组件和工具栏	همهٔ ابزارک‌ها و نوار
+Показать все	Show all	全部显示	نمایش همه
+Скрыть все	Hide all	全部隐藏	پنهان کردن همه
+Общие тема и акцент применяются и в приложении	Shared theme and accent also apply to the app	统一主题和强调色也将应用于主窗口	پوسته و رنگ مشترک در برنامه نیز اعمال می‌شوند
+Размытие только под виджетами	Blur behind widgets only	仅模糊小组件背景	تاری فقط پشت ابزارک‌ها
+Анимация появления	Opening animation	入场动画	پویانمایی ورود
+Клики между виджетами передаются игре	Clicks between widgets go to the game	点击小组件之间的空白处可操作游戏	کلیک بین ابزارک‌ها به بازی منتقل می‌شود
+Чтобы кликать по игре, установите затемнение на 0	Set dimming to 0 to click through to the game	将游戏调暗程度设为 0 即可点击游戏	برای کلیک در بازی تیرگی را روی صفر بگذارید
+Расположение	Position	位置	جایگاه
+Снизу	Bottom	底部	پایین
+Сверху	Top	顶部	بالا
+Показывать	Show	显示	نمایش
+Показывать VOID на скриншотах и в Discord	Show VOID in screenshots and Discord	在截图和 Discord 中显示 VOID	نمایش VOID در تصاویر و Discord
+Окна VOID скрыты от захвата экрана	VOID windows are hidden from screen capture	屏幕捕获时隐藏 VOID 窗口	پنجره‌های VOID هنگام ضبط صفحه پنهان هستند
+Окна VOID видны при демонстрации всего экрана	VOID windows are visible when sharing the entire screen	共享整个屏幕时可见 VOID 窗口	هنگام اشتراک کل صفحه پنجره‌های VOID دیده می‌شوند
+При полноэкранном захвате DXGI и до проверки фильтра окна VOID скрыты	VOID windows are hidden in fullscreen DXGI capture and until the filter is verified	DXGI 全屏捕获期间及过滤器验证前隐藏 VOID 窗口	هنگام ضبط تمام‌صفحه با DXGI و تا بررسی فیلتر پنجره‌ها پنهان می‌مانند
+Разные материалы	Mixed materials	混合材质	جنس‌های متفاوت
+Матовый	Matte	磨砂	مات
+Акцент	Accent	强调色	رنگ تأکیدی
+Масштаб	Scale	缩放	مقیاس
+Затемнение игры	Game dimming	调暗游戏	تیرگی بازی
+Ниже 85% для панели и 79% для виджетов системное размытие убирается, чтобы фон оставался прозрачным	System blur turns off below 85% for the bar and 79% for widgets to keep the background transparent	工具栏低于 85% 或小组件低于 79% 时关闭系统模糊以保持背景透明	برای شفاف ماندن پس‌زمینه، تاری سیستم زیر ۸۵٪ برای نوار و زیر ۷۹٪ برای ابزارک‌ها خاموش می‌شود
+Разные	Mixed	混合	متفاوت
+У виджетов разные значения. Нажмите на шкалу, чтобы задать общее	Widgets have different values. Click the slider to set a common value	小组件数值不同。点击滑块统一设置	مقدار ابزارک‌ها متفاوت است. برای یکسان‌سازی روی نوار کلیک کنید
+Раскладка	Layout	布局	چیدمان
+Только панель с быстрыми действиями	Quick actions bar only	仅显示快捷操作栏	فقط نوار دسترسی سریع
+Изменения сохраняются автоматически	Changes are saved automatically	更改自动保存	تغییرات خودکار ذخیره می‌شوند
+Сбросить раскладку	Reset layout	重置布局	بازنشانی چیدمان
+Сбросить панель	Reset bar	重置工具栏	بازنشانی نوار
+Сбросить виджет	Reset widget	重置小组件	بازنشانی ابزارک
+Не удалось закрыть панель штатно	Could not close the panel normally	无法正常关闭面板	بستن عادی پنل ممکن نشد
+Профиль не прочитан	Could not read the profile	无法读取配置	خواندن نمایه ممکن نیست
+Чтобы сменить источник, сначала выключите повтор и запись	Stop replay and recording before switching sources	切换来源前，请先关闭回放并停止录像	پیش از تغییر منبع، بازپخش و ضبط را متوقف کنید
+Дождитесь начала захвата перед сменой источника	Wait for capture to start before switching sources	请等待捕获开始后再切换来源	پیش از تغییر منبع منتظر شروع ضبط بمانید
+Для автозаписи нужно выбрать окно игры с доступным путём	For automatic recording, select a game window with an accessible executable path	自动录像需要选择可访问程序路径的游戏窗口	برای ضبط خودکار، پنجرهٔ بازی با مسیر اجرایی قابل دسترس را انتخاب کنید
+Не удалось подтвердить защиту уведомлений при смене захвата	Could not verify notification exclusion while switching capture	切换捕获时无法确认是否已排除通知	هنگام تغییر ضبط، تأیید مستثنی شدن اعلان‌ها ممکن نشد
+Не удалось запросить защиту окон VOID	Could not request exclusion of VOID windows from capture	无法请求在捕获中排除 VOID 窗口	درخواست مستثنی کردن پنجره‌های VOID از ضبط ناموفق بود
+Оверлей · Windows не разрешила передачу фокуса	Overlay · Windows blocked the focus change	游戏叠加层 · Windows 阻止了焦点切换	پنل شناور · ویندوز اجازهٔ انتقال تمرکز را نداد
+Интерфейс закрылся. Откройте его снова через трей	Interface closed. Reopen it from the system tray	界面已关闭，请从系统托盘重新打开	رابط بسته شد. آن را دوباره از سینی سیستم باز کنید
+В режиме «Только клипы» запись видео отключена	Video recording is off in Clips only mode	仅片段模式下已禁用录像	در حالت «فقط کلیپ» ضبط ویدیو غیرفعال است
+Настройка повтора не сохранена	Could not save your replay preference	无法保存即时回放设置	تنظیم بازپخش ذخیره نشد
+Источник не удалось запомнить. При следующем запуске выберите его вручную	Could not save the source. Select it manually next time you start VOID	无法记住所选来源，请在下次启动时手动选择	منبع ذخیره نشد. در اجرای بعدی آن را دستی انتخاب کنید
+VOID завершает работу	VOID is closing	VOID 正在退出	VOID در حال بسته شدن است
+Дождитесь завершения установки обновления	Wait for the update to finish installing	请等待更新安装完成	تا پایان نصب به‌روزرسانی صبر کنید
+Клип не сохранён · ожидание кадров от источника	Clip not saved · waiting for frames from the source	片段未保存 · 正在等待来源提供画面	کلیپ ذخیره نشد · در انتظار فریم از منبع
+Ожидание источника повтора отменено	Stopped waiting for a replay source	已取消等待回放来源	انتظار برای منبع بازپخش لغو شد
+Захват уже запускается	Capture is already starting	捕获正在启动	ضبط در حال شروع است
+Не удалось исключить уведомления	Could not exclude notifications	无法排除通知	مستثنی کردن اعلان‌ها ممکن نشد
+Для записи видео дождитесь запуска повтора или отмените ожидание	To record video, wait for replay to start or cancel the wait	如需录像，请等待回放启动或取消等待	برای ضبط ویدیو منتظر شروع بازپخش بمانید یا انتظار را لغو کنید
+Не найдена игра для записи. Выберите окно вручную	No game found to record. Choose a window manually	找不到可录制的游戏，请手动选择窗口	بازی برای ضبط پیدا نشد. پنجره را دستی انتخاب کنید
+Повтор включится, когда появится окно игры	Replay will start when the game window appears	游戏窗口出现后将启动即时回放	با ظاهر شدن پنجرهٔ بازی، بازپخش شروع می‌شود
+Автоопределение доступно только для игр	Auto-detection is only available for games	仅支持自动检测游戏	شناسایی خودکار فقط برای بازی‌ها در دسترس است
+Источник повтора изменился. Выберите его заново	Replay source changed. Select it again	回放来源已更改，请重新选择	منبع بازپخش تغییر کرد. آن را دوباره انتخاب کنید
+Не удалось защитить уведомления	Could not hide notifications from capture	无法在捕获中隐藏通知	پنهان کردن اعلان‌ها در ضبط ممکن نشد
+Настройки не сохранены	Settings not saved	设置未保存	تنظیمات ذخیره نشد
+Не удалось подтвердить защиту окон VOID. Захват не начат	Could not confirm VOID windows were excluded. Capture did not start	无法确认已排除 VOID 窗口，未开始捕获	مستثنی شدن پنجره‌های VOID تأیید نشد. ضبط آغاز نشد
+Не удалось возобновить повтор	Could not resume replay	无法恢复即时回放	ادامهٔ بازپخش ممکن نشد
+У игры несколько окон. Выберите нужное и начните запись вручную	The game has multiple windows. Select one and start recording manually	游戏有多个窗口，请选择所需的窗口并手动开始录像	بازی چند پنجره دارد. یکی را انتخاب کنید و ضبط را دستی شروع کنید
+Обновления недоступны в этом режиме	Updates are unavailable in this mode	当前模式下无法更新	به‌روزرسانی در این حالت در دسترس نیست
+Неверный список окон VOID	Invalid VOID window list	VOID 窗口列表无效	فهرست پنجره‌های VOID نامعتبر است
+Остановите запись и дождитесь завершения экспорта	Stop recording and wait for export to finish	请停止录像并等待导出完成	ضبط را متوقف کنید و منتظر پایان خروجی گرفتن بمانید
+Истекло время запуска панели VOID	VOID panel startup timed out	VOID 面板启动超时	مهلت شروع پنل VOID به پایان رسید
+Завершите запись и дождитесь сохранения файлов перед обновлением	Stop recording and wait for files to finish saving before updating	更新前请停止录像并等待文件保存完成	پیش از به‌روزرسانی، ضبط را متوقف کنید و منتظر ذخیره شدن فایل‌ها بمانید
+Доступна версия VOID	New VOID version	有新版本 VOID	نسخهٔ جدید VOID
+Откройте «Обновления»	Open Updates	请打开更新	بخش به‌روزرسانی را باز کنید
+Ошибка экспорта	Export failed	导出失败	خروجی گرفتن ناموفق بود
+фоновый процесс pid	background process PID	后台进程 PID	شناسهٔ فرایند پس‌زمینه
+Автозапуск VOID перенесён на новую портативную версию	VOID startup now uses the new portable version	VOID 开机启动已切换至新版便携版	اجرای خودکار VOID به نسخهٔ قابل حمل جدید منتقل شد
+Не удалось обновить ярлык автозапуска	Could not update the startup shortcut	无法更新启动快捷方式	میان‌بر اجرای خودکار به‌روز نشد
+VOID · фоновый процесс завершён	VOID · background process stopped	VOID · 后台进程已停止	VOID · فرایند پس‌زمینه پایان یافت

@@ -3,16 +3,22 @@ use std::path::{Path, PathBuf};
 use void_core::WindowHandle;
 
 #[must_use]
-pub fn pick(owner: WindowHandle, start: &Path) -> Option<PathBuf> {
-    let dialog = rfd::FileDialog::new().set_title("Папка записей VOID").set_directory(start);
+pub fn pick(owner: WindowHandle, start: &Path, lang: &str) -> Option<PathBuf> {
+    let language = void_core::locale::Language::from_code(lang);
+    let dialog = rfd::FileDialog::new()
+        .set_title(language.text("Папка записей VOID").as_ref())
+        .set_directory(start);
     owned_dialog(owner, dialog)?.pick_folder()
 }
 
 #[must_use]
-pub fn pick_update(owner: WindowHandle) -> Option<PathBuf> {
+pub fn pick_update(owner: WindowHandle, lang: &str) -> Option<PathBuf> {
+    let language = void_core::locale::Language::from_code(lang);
     let dialog = rfd::FileDialog::new()
-        .set_title("Выберите VoidReplay-update.json рядом с пакетом обновления")
-        .add_filter("Описание выпуска VOID", &["json"]);
+        .set_title(
+            language.text("Выберите VoidReplay-update.json рядом с пакетом обновления").as_ref(),
+        )
+        .add_filter(language.text("Описание выпуска VOID").as_ref(), &["json"]);
     owned_dialog(owner, dialog)?.pick_file()
 }
 

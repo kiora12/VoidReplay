@@ -1,4 +1,5 @@
 //! The saved preference, local candidates and the running encoder are distinct.
+use crate::locale::tr;
 use egui::{Align2, Rect, RichText, Role, Sense, Stroke, StrokeKind, Ui, WidgetInfo, vec2};
 use void_core::{Encoder, Settings};
 
@@ -76,11 +77,14 @@ pub(super) fn home_badge(ui: &Ui, at: egui::Pos2, c: Colors, state: &UiState) ->
     );
     label(ui, bounds.center(), Align2::CENTER_CENTER, &caption, 13., true, color);
     response
-        .on_hover_text(if state.status.active {
-            "Текущий кодировщик · Открыть настройки видео"
-        } else {
-            "Выбор кодировщика · Проверка при запуске захвата"
-        })
+        .on_hover_text(tr(
+            ui,
+            if state.status.active {
+                "Текущий кодировщик · Открыть настройки видео"
+            } else {
+                "Выбор кодировщика · Проверка при запуске захвата"
+            },
+        ))
         .clicked()
 }
 
@@ -161,7 +165,7 @@ fn tile(
         ui.painter().circle_filled(bounds.right_top() + vec2(-10., 10.), 3., c.accent);
     }
     let response = response.on_hover_ui(|ui| {
-        ui.label(tooltip(encoder, enabled, state.encoders.is_empty()));
+        ui.label(tr(ui, tooltip(encoder, enabled, state.encoders.is_empty())));
     });
     enabled && response.clicked() && !selected
 }
@@ -182,7 +186,11 @@ fn guidance(ui: &mut Ui, c: Colors, state: &UiState, encoder: Encoder) {
             _ => format!("{} · Если {} не запустится, VOID сообщит об ошибке. Для автоматического перехода на CPU выберите «Авто».", provider(encoder), encoder.label()),
         }
     };
-    ui.label(RichText::new(text).size(13.).color(if warning { cpu_warning(c) } else { c.sub }));
+    ui.label(RichText::new(tr(ui, text)).size(13.).color(if warning {
+        cpu_warning(c)
+    } else {
+        c.sub
+    }));
 }
 
 pub(super) fn picker(ui: &mut Ui, c: Colors, state: &UiState, cfg: &mut Settings) -> bool {

@@ -14,7 +14,8 @@ NAME = f"VoidReplay-{VERSION}"
 SOURCE = (
     ".cargo/config.toml", ".gitignore", "Cargo.toml", "Cargo.lock", "README.md", "TESTS.md",
     "THIRD-PARTY.md", "VERSIONING.md", "clippy.toml", "deny.toml", "rustfmt.toml", "build.ps1",
-    "crates/*/Cargo.toml", "crates/*/build.rs", "crates/*/src/**/*.rs",
+    "crates/*/Cargo.toml", "crates/*/build.rs", "crates/*/src/**/*.rs", "crates/core/src/strings.tsv",
+    "assets/*", "dox/*.md", ".github/*.md", "crates/ui/fonts/*",
     "crates/media-ffmpeg/wrapper.h", "crates/updates/src/publisher.b64",
     "installer/README.md", "installer/VoidReplay.ico", "installer/build-icon.ps1",
     "installer/build-msi.py", "installer/package.py", "installer/sign-update.ps1",
@@ -24,7 +25,8 @@ PAYLOAD = (
     "VoidReplay.exe", "VoidUpdate.exe", "ffmpeg.exe", "ffprobe.exe", "avcodec-*.dll",
     "avdevice-*.dll", "avfilter-*.dll", "avformat-*.dll", "avutil-*.dll", "swresample-*.dll",
     "swscale-*.dll", "msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll", "README.md",
-    "TESTS.md", "THIRD-PARTY.md", "VERSIONING.md", "licenses/**/*",
+    "TESTS.md", "THIRD-PARTY.md", "VERSIONING.md", "licenses/**/*", "dox/*.md",
+    "assets/widgets-*.svg", "assets/widgets-*.png",
 )
 
 

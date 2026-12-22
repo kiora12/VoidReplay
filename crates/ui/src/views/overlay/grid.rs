@@ -312,8 +312,11 @@ impl Drag {
             } else {
                 "Переместить"
             };
-            let text =
-                paint.layout_no_wrap(caption.into(), egui::FontId::proportional(14.), C::WHITE);
+            let text = paint.layout_no_wrap(
+                crate::locale::display(ctx, caption),
+                egui::FontId::proportional(14.),
+                C::WHITE,
+            );
             let pill = Rect::from_center_size(area.center(), text.size() + vec2(24., 12.));
             if area.contains_rect(pill) {
                 paint.rect_filled(pill, 15, C::from_black_alpha(212));

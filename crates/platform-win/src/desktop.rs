@@ -30,7 +30,7 @@ mod imp {
         time::{Duration, Instant},
     };
 
-    use void_core::{HotkeyCode, ProcessId, Source, WindowHandle};
+    use void_core::{HotkeyCode, ProcessId, Source, WindowHandle, locale::Language};
     use windows::{
         Win32::{
             Foundation::{
@@ -47,16 +47,16 @@ mod imp {
                 Gdi::{
                     BeginPaint, ClientToScreen, CombineRgn, CreateFontW, CreateRectRgn,
                     CreateRoundRectRgn, DC_BRUSH, DT_EDITCONTROL, DT_END_ELLIPSIS, DT_NOPREFIX,
-                    DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK, DeleteObject, DrawTextW, Ellipse,
-                    EndPaint, EnumDisplayMonitors, EqualRgn, FONT_CHARSET, FONT_CLIP_PRECISION,
-                    FONT_OUTPUT_PRECISION, FONT_QUALITY, FillRect, GdiFlush, GetClipBox, GetDC,
-                    GetMonitorInfoW, GetPixel, GetStockObject, GetTextExtentPoint32W, GetWindowRgn,
-                    HBRUSH, HDC, HMONITOR, HRGN, IntersectRect, MONITOR_DEFAULTTONEAREST,
-                    MONITOR_DEFAULTTONULL, MONITORINFO, MONITORINFOEXW, MonitorFromWindow,
-                    NULL_PEN, NULLREGION, OffsetRgn, PAINTSTRUCT, Polygon, PtInRegion,
-                    RDW_INVALIDATE, RDW_UPDATENOW, RGN_ERROR, RGN_OR, RedrawWindow, ReleaseDC,
-                    RoundRect, SelectObject, SetBkMode, SetDCBrushColor, SetTextColor,
-                    SetWindowRgn, TRANSPARENT,
+                    DT_RIGHT, DT_RTLREADING, DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK, DeleteObject,
+                    DrawTextW, Ellipse, EndPaint, EnumDisplayMonitors, EqualRgn, FONT_CHARSET,
+                    FONT_CLIP_PRECISION, FONT_OUTPUT_PRECISION, FONT_QUALITY, FillRect, GdiFlush,
+                    GetClipBox, GetDC, GetMonitorInfoW, GetPixel, GetStockObject,
+                    GetTextExtentPoint32W, GetWindowRgn, HBRUSH, HDC, HMONITOR, HRGN,
+                    IntersectRect, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL, MONITORINFO,
+                    MONITORINFOEXW, MonitorFromWindow, NULL_PEN, NULLREGION, OffsetRgn,
+                    PAINTSTRUCT, Polygon, PtInRegion, RDW_INVALIDATE, RDW_UPDATENOW, RGN_ERROR,
+                    RGN_OR, RedrawWindow, ReleaseDC, RoundRect, SelectObject, SetBkMode,
+                    SetDCBrushColor, SetTextColor, SetWindowRgn, TRANSPARENT,
                 },
             },
             Storage::FileSystem::{GetDiskFreeSpaceExW, MoveFileW},
@@ -91,14 +91,14 @@ mod imp {
                     GetForegroundWindow, GetWindow, GetWindowDisplayAffinity, GetWindowLongPtrW,
                     GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, HTTRANSPARENT,
                     HWND_TOPMOST, IDI_APPLICATION, IsChild, IsIconic, IsWindowVisible, KillTimer,
-                    LWA_ALPHA, LoadIconW, MA_NOACTIVATE, MB_ICONINFORMATION, MB_OK, MF_SEPARATOR,
-                    MF_STRING, MSG, MWMO_INPUTAVAILABLE, MessageBoxW, MsgWaitForMultipleObjectsEx,
-                    PM_REMOVE, PeekMessageW, PostMessageW, QS_ALLINPUT, RegisterClassW,
-                    RegisterWindowMessageW, SW_HIDE, SWP_FRAMECHANGED, SWP_NOACTIVATE,
-                    SWP_NOCOPYBITS, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER,
-                    SWP_SHOWWINDOW, SetForegroundWindow, SetLayeredWindowAttributes, SetTimer,
-                    SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos, ShowWindow,
-                    TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage,
+                    LWA_ALPHA, LoadIconW, MA_NOACTIVATE, MB_ICONINFORMATION, MB_OK, MB_RIGHT,
+                    MB_RTLREADING, MF_SEPARATOR, MF_STRING, MSG, MWMO_INPUTAVAILABLE, MessageBoxW,
+                    MsgWaitForMultipleObjectsEx, PM_REMOVE, PeekMessageW, PostMessageW,
+                    QS_ALLINPUT, RegisterClassW, RegisterWindowMessageW, SW_HIDE, SWP_FRAMECHANGED,
+                    SWP_NOACTIVATE, SWP_NOCOPYBITS, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE,
+                    SWP_NOZORDER, SWP_SHOWWINDOW, SetForegroundWindow, SetLayeredWindowAttributes,
+                    SetTimer, SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos,
+                    ShowWindow, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage,
                     WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WM_APP, WM_ERASEBKGND, WM_HOTKEY,
                     WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_NCHITTEST, WM_NULL, WM_PAINT, WM_QUIT,
                     WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_EX_APPWINDOW, WS_EX_LAYERED,
@@ -161,17 +161,17 @@ mod imp {
 
     impl SingleInstanceGuard {
         #[must_use]
-        pub fn acquire(open_overlay: bool) -> Option<Self> {
-            Self::claim(Some(open_overlay))
+        pub fn acquire(open_overlay: bool, language: impl FnOnce() -> Language) -> Option<Self> {
+            Self::claim(Some(open_overlay), language)
         }
 
         /// A duplicate --tray launch must leave the existing UI and focus alone.
         #[must_use]
         pub fn acquire_silent() -> Option<Self> {
-            Self::claim(None)
+            Self::claim(None, Language::default)
         }
 
-        fn claim(request: Option<bool>) -> Option<Self> {
+        fn claim(request: Option<bool>, language: impl FnOnce() -> Language) -> Option<Self> {
             // Share the mutex with earlier 0.1 releases. Only the background
             // process takes it, and only matching host versions accept messages.
             // SAFETY: creates a named session-local mutex with no security descriptor.
@@ -204,16 +204,18 @@ mod imp {
                         )
                     };
                 } else {
-                    // SAFETY: displays an informational message box on startup conflict.
+                    // This is the only case where a secondary instance needs the profile.
+                    let language = language();
+                    let message = wide(&language.text(
+                        "VOID уже запущен. Для обновления сохраните нужные моменты, выберите «Выйти» в трее и снова запустите VOID.",
+                    ));
+                    let mut flags = MB_OK | MB_ICONINFORMATION;
+                    if language.rtl() {
+                        flags |= MB_RTLREADING | MB_RIGHT;
+                    }
+                    // SAFETY: the terminated message remains alive until the dialog closes.
                     unsafe {
-                        MessageBoxW(
-                            None,
-                            w!(
-                                "VOID уже запущен. Для обновления сохраните нужные моменты, выберите «Выйти» в трее и снова запустите VOID."
-                            ),
-                            w!("VOID//REPLAY"),
-                            MB_OK | MB_ICONINFORMATION,
-                        );
+                        MessageBoxW(None, PCWSTR(message.as_ptr()), w!("VOID//REPLAY"), flags);
                     };
                 }
                 drop(owned);
@@ -294,6 +296,7 @@ mod imp {
         ni: NOTIFYICONDATAW,
         custom_icon: bool,
         state: i32,
+        language: Language,
         taskbar_msg: u32,
         diagnostic: bool,
         frontend: bool,
@@ -529,9 +532,9 @@ mod imp {
                     push_action(st, 6);
                 } else if !st.diagnostic && event == WM_RBUTTONUP {
                     // TrackPopupMenu runs a nested message loop, including timers and repaints.
-                    let mode = st.state;
+                    let (mode, language) = (st.state, st.language);
                     drop(guard);
-                    if let Some(action) = show_tray_menu(mode, hwnd)
+                    if let Some(action) = show_tray_menu(mode, hwnd, language)
                         && let Ok(mut state) = cell.try_borrow_mut()
                         && let Some(current) = state.as_mut().filter(|s| s.host == hwnd)
                     {
@@ -551,10 +554,9 @@ mod imp {
                 }
             }
             if st.toast == Some(hwnd) && msg == WM_PAINT {
-                let notice = st.notice.clone();
-                let dot = st.dot;
+                let (notice, language, dot) = (st.notice.clone(), st.language, st.dot);
                 drop(guard);
-                dot.map_or_else(|| paint_toast(hwnd, &notice), |value| value.paint(hwnd));
+                dot.map_or_else(|| paint_toast(hwnd, &notice, language), |value| value.paint(hwnd));
                 return Some(LRESULT(0));
             }
             None
@@ -592,7 +594,7 @@ mod imp {
 
         fn wake() {
             let free = DESKTOP.with(|cell| cell.try_borrow_mut().is_ok());
-            set_tray_mode(0); // unchanged state avoids Shell_NotifyIcon
+            set_tray_mode(0, Language::Russian); // unchanged state avoids Shell_NotifyIcon
             let action = poll_action().map(|(index, _)| index);
             EVENTS.with(|log| log.borrow_mut().push((free, action)));
         }
@@ -601,7 +603,7 @@ mod imp {
             if DESKTOP.with(|cell| cell.try_borrow_mut().is_ok()) {
                 ENTERED.set(ENTERED.get() + 1);
             }
-            set_tray_mode(0);
+            set_tray_mode(0, Language::Russian);
             dispatch(TRAY_CALLBACK_MSG, 1, WM_LBUTTONUP);
             dispatch(ACTIVATE_EXISTING_MSG, 0, 0); // coalesce duplicate show
             dispatch(WM_TIMER, HOST_TIMER_ID, 0);
@@ -618,7 +620,7 @@ mod imp {
             let desktop = DesktopGuard::init(WindowHandle(0), false, || {})?;
             assert!(desktop.ensure_tray());
             for mode in [0, 1, 2, 3, 6, 0] {
-                set_tray_mode(mode);
+                set_tray_mode(mode, Language::Russian);
                 assert!(desktop.ensure_tray());
             }
             let ni = DESKTOP.with(|cell| cell.borrow().as_ref().map(|st| st.ni));
@@ -836,7 +838,7 @@ mod imp {
             let desktop = DesktopGuard::background(true)?;
             assert!(!desktop.ensure_tray());
             assert!(!foreground());
-            set_tray_mode(1);
+            set_tray_mode(1, Language::Russian);
             set_ui_overlay(WindowHandle(0));
             assert!(DESKTOP.with(|cell| cell.borrow().as_ref().is_some_and(|st| {
                 st.panel.0.is_null()
@@ -864,7 +866,7 @@ mod imp {
             let desktop = DesktopGuard::frontend(main.handle(), wake)?;
             assert!(!desktop.ensure_tray());
             assert_eq!(capture_windows(), [] as [WindowHandle; 0]);
-            set_tray_mode(1);
+            set_tray_mode(1, Language::Russian);
             assert!(!show_notice("Тест"));
             assert!(DESKTOP.with(|cell| cell.borrow().as_ref().is_some_and(|st| {
                 st.panel == main.0
@@ -928,6 +930,7 @@ mod imp {
                     ni: NOTIFYICONDATAW::default(),
                     custom_icon: false,
                     state: 0,
+                    language: Language::Russian,
                     taskbar_msg: 0,
                     diagnostic: false,
                     frontend: false,
@@ -992,7 +995,7 @@ mod imp {
         }
     }
 
-    fn show_tray_menu(mode: i32, hwnd: HWND) -> Option<i32> {
+    fn show_tray_menu(mode: i32, hwnd: HWND, language: Language) -> Option<i32> {
         #[cfg(test)]
         if hwnd.0.is_null() {
             return tray_regression::nested();
@@ -1001,46 +1004,48 @@ mod imp {
         let Ok(menu) = (unsafe { CreatePopupMenu() }) else {
             return None;
         };
-        let record_label = if (mode & 2) != 0 {
-            w!("Завершить запись")
+        let record = if mode & 2 != 0 {
+            "Завершить запись"
         } else {
-            w!("Начать запись")
+            "Начать запись"
         };
-        let replay_label = if (mode & 1) != 0 {
-            w!("Выключить повтор")
+        let replay = if mode & 1 != 0 {
+            "Выключить повтор"
         } else {
-            w!("Включить повтор")
+            "Включить повтор"
         };
-        // SAFETY: appends static menu items to `menu`.
-        let _ = unsafe { AppendMenuW(menu, MF_STRING, 7, w!("Открыть VOID//REPLAY")) };
-        // SAFETY: same as above.
-        let _ = unsafe { AppendMenuW(menu, MF_STRING, 5, w!("Оверлей")) };
-        // SAFETY: same as above.
-        let _ = unsafe {
-            AppendMenuW(menu, MF_STRING, 10, w!("Перезапустить панель"))
-        };
-        // SAFETY: separator entry.
-        let _ = unsafe { AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null()) };
-        // SAFETY: same as above.
-        let _ = unsafe { AppendMenuW(menu, MF_STRING, 1, w!("Сохранить клип")) };
-        // SAFETY: same as above.
-        let _ = unsafe { AppendMenuW(menu, MF_STRING, 2, record_label) };
-        // SAFETY: same as above.
-        let _ = unsafe { AppendMenuW(menu, MF_STRING, 9, replay_label) };
-        // SAFETY: separator entry.
-        let _ = unsafe { AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null()) };
-        // SAFETY: same as above.
-        let _ = unsafe { AppendMenuW(menu, MF_STRING, 8, w!("Выйти")) };
+        for (command, label) in [
+            (7, "Открыть VOID//REPLAY"),
+            (5, "Оверлей"),
+            (10, "Перезапустить панель"),
+            (0, ""),
+            (1, "Сохранить клип"),
+            (2, record),
+            (9, replay),
+            (0, ""),
+            (8, "Выйти"),
+        ] {
+            if command == 0 {
+                // SAFETY: a separator has no associated text.
+                let _ = unsafe { AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null()) };
+            } else {
+                let caption = wide(&language.text(label));
+                // SAFETY: AppendMenuW copies this null-terminated string before returning.
+                let _ = unsafe { AppendMenuW(menu, MF_STRING, command, PCWSTR(caption.as_ptr())) };
+            }
+        }
 
         let mut pt = POINT::default();
         // SAFETY: retrieves current cursor screen coordinates.
         let _ = unsafe { GetCursorPos(&raw mut pt) };
         // SAFETY: required by Win32 before `TrackPopupMenu` on tray hosts.
         let _ = unsafe { SetForegroundWindow(hwnd) };
+        let mut flags = TPM_RETURNCMD | TPM_RIGHTBUTTON;
+        if language.rtl() {
+            flags |= windows::Win32::UI::WindowsAndMessaging::TPM_LAYOUTRTL;
+        }
         // SAFETY: displays modal popup menu synchronously on the UI thread.
-        let choice = unsafe {
-            TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, Some(0), hwnd, None)
-        };
+        let choice = unsafe { TrackPopupMenu(menu, flags, pt.x, pt.y, Some(0), hwnd, None) };
         // SAFETY: required by Win32 to dismiss stray tray menus cleanly.
         let _ = unsafe { PostMessageW(Some(hwnd), WM_NULL, WPARAM(0), LPARAM(0)) };
         // SAFETY: destroys menu created above.
@@ -1057,7 +1062,7 @@ mod imp {
         unsafe { SetDCBrushColor(dc, color) };
     }
 
-    fn paint_icon(dc: HDC, scale: &impl Fn(i32) -> i32, text: &str) -> COLORREF {
+    fn paint_icon(dc: HDC, scale: &impl Fn(i32) -> i32, text: &str, offset: i32) -> COLORREF {
         let saved = ["Клип сохранён", "Запись сохранена", "Видео сохранено"]
             .iter()
             .any(|&p| text.starts_with(p));
@@ -1077,12 +1082,20 @@ mod imp {
         let tile = |l, t, r, b, radius| {
             // SAFETY: valid drawing context and positive logical coordinates.
             let _ = unsafe {
-                RoundRect(dc, scale(l), scale(t), scale(r), scale(b), scale(radius), scale(radius))
+                RoundRect(
+                    dc,
+                    offset + scale(l),
+                    scale(t),
+                    offset + scale(r),
+                    scale(b),
+                    scale(radius),
+                    scale(radius),
+                )
             };
         };
         let glyph = |path: &[(i32, i32)]| {
             let points: Vec<_> =
-                path.iter().map(|&(x, y)| POINT { x: scale(x), y: scale(y) }).collect();
+                path.iter().map(|&(x, y)| POINT { x: offset + scale(x), y: scale(y) }).collect();
             // SAFETY: GDI reads the slice synchronously on this paint pass.
             let _ = unsafe { Polygon(dc, &points) };
         };
@@ -1091,7 +1104,9 @@ mod imp {
         tint(dc, accent);
         if recording {
             // SAFETY: valid DC and logical circle coordinates.
-            let _ = unsafe { Ellipse(dc, scale(29), scale(30), scale(49), scale(50)) };
+            let _ = unsafe {
+                Ellipse(dc, offset + scale(29), scale(30), offset + scale(49), scale(50))
+            };
         } else if text.starts_with("Запись выключена") {
             tile(31, 32, 47, 48, 7);
         } else if text.starts_with("Запись на паузе") {
@@ -1171,7 +1186,7 @@ mod imp {
         result
     }
 
-    fn paint_toast(hwnd: HWND, text: &str) {
+    fn paint_toast(hwnd: HWND, text: &str, language: Language) {
         let mut ps = PAINTSTRUCT::default();
         // SAFETY: called only for WM_PAINT on our own notification window.
         let dc = unsafe { BeginPaint(hwnd, &raw mut ps) };
@@ -1207,7 +1222,11 @@ mod imp {
         let _ = unsafe {
             RoundRect(dc, side, side, rect.right - side, rect.bottom - side, scale(32), scale(32))
         };
-        let accent = paint_icon(dc, &scale, text);
+        let offset = if language.rtl() { rect.right - scale(78) } else { 0 };
+        let accent = paint_icon(dc, &scale, text, offset);
+        // Keep the original event for the icon. Windows shapes the translated text itself.
+        let localized = language.text(text);
+        let text = localized.as_ref();
         // SAFETY: restore original GDI pen.
         unsafe { SelectObject(dc, old_pen) };
         // SAFETY: restore original GDI brush.
@@ -1216,13 +1235,14 @@ mod imp {
         unsafe { SetBkMode(dc, TRANSPARENT) };
         let label = |line: &mut [u16], top, bottom, color, flags| {
             let mut area = RECT {
-                left: scale(78),
+                left: scale(if language.rtl() { 16 } else { 78 }),
                 top: scale(top),
-                right: rect.right - scale(16),
+                right: rect.right - scale(if language.rtl() { 78 } else { 16 }),
                 bottom: scale(bottom),
             };
             // SAFETY: drawing state belongs to the current paint DC.
             unsafe { SetTextColor(dc, color) };
+            let flags = if language.rtl() { flags | DT_RIGHT | DT_RTLREADING } else { flags };
             // SAFETY: DrawTextW gets a bounded UTF-16 slice and local rectangle.
             unsafe { DrawTextW(dc, line, &raw mut area, flags | DT_NOPREFIX | DT_END_ELLIPSIS) };
         };
@@ -1474,6 +1494,7 @@ mod imp {
                     toast,
                     ni,
                     state: -1,
+                    language: Language::Russian,
                     taskbar_msg,
                     diagnostic,
                     wake_ui,
@@ -1800,6 +1821,13 @@ mod imp {
         found: Option<WindowHandle>,
     }
 
+    // The title of the existing viewport can still be in the previous language
+    // until winit processes the next frame. Compare exact, NUL-terminated titles.
+    static OVERLAY_TITLES: std::sync::LazyLock<[Vec<u16>; Language::OPTIONS.len()]> =
+        std::sync::LazyLock::new(|| {
+            Language::OPTIONS.map(|(code, _)| wide(&Language::from_code(code).overlay_title()))
+        });
+
     unsafe extern "system" fn match_overlay(hwnd: HWND, data: LPARAM) -> BOOL {
         // SAFETY: EnumThreadWindows receives an exclusive pointer to this
         // stack value; the synchronous callback does not retain it.
@@ -1810,7 +1838,7 @@ mod imp {
         let mut text = [0_u16; 64];
         // SAFETY: the binding passes the capacity of this UTF-16 buffer.
         let length = unsafe { GetWindowTextW(hwnd, &mut text) };
-        if length > 0 && from_wide_nul(&text) == "VOID · Оверлей" {
+        if length > 0 && OVERLAY_TITLES.iter().any(|title| text.starts_with(title)) {
             query.found = Some(WindowHandle(hwnd.0 as usize));
             return BOOL(0);
         }
@@ -2592,16 +2620,21 @@ mod imp {
         }
     }
 
-    pub(super) fn set_tray_mode(mode: i32) {
+    pub(super) fn set_tray_mode(mode: i32, language: Language) {
         DESKTOP.with(|cell| {
             let Ok(mut guard) = cell.try_borrow_mut() else { return };
             let Some(st) = guard.as_mut() else {
                 return;
             };
-            if st.diagnostic || st.frontend || st.state == mode {
+            if st.diagnostic || st.frontend {
+                st.language = language;
+                return;
+            }
+            if st.state == mode && st.language == language {
                 return;
             }
             st.state = mode;
+            st.language = language;
             sync_bindings(st);
             let mut pixels = [0_u32; 32 * 32];
             let mask = [0_u8; 128];
@@ -2657,7 +2690,7 @@ mod imp {
                 } else {
                     "VOID · Захват выключен"
                 };
-                copy_wide_fixed(&mut st.ni.szTip, tip);
+                copy_wide_fixed(&mut st.ni.szTip, &language.text(tip));
                 let ni = st.ni;
                 drop(guard);
                 let _ = refresh_icon(&ni);
@@ -3320,7 +3353,10 @@ mod imp {
 
     impl SingleInstanceGuard {
         #[must_use]
-        pub const fn acquire(_open_overlay: bool) -> Option<Self> {
+        pub fn acquire(
+            _open_overlay: bool,
+            _language: impl FnOnce() -> void_core::locale::Language,
+        ) -> Option<Self> {
             Some(Self)
         }
 
@@ -3484,7 +3520,7 @@ mod imp {
     pub const fn hide_notice() {}
     pub const fn set_indicator(_: u8, _: u8, _: u8, _: WindowHandle, _: bool) {}
 
-    pub(super) const fn set_tray_mode(_mode: i32) {}
+    pub(super) const fn set_tray_mode(_mode: i32, _language: void_core::locale::Language) {}
 
     pub(super) const fn show_notice(_text: &str) -> bool {
         false
@@ -3571,8 +3607,8 @@ pub fn set_hide_from_capture(hidden: bool) {
 }
 
 #[allow(clippy::missing_const_for_fn)]
-pub fn set_tray_mode(mode: i32) {
-    imp::set_tray_mode(mode);
+pub fn set_tray_mode(mode: i32, language: &str) {
+    imp::set_tray_mode(mode, void_core::locale::Language::from_code(language));
 }
 
 #[must_use]

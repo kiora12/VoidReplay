@@ -96,7 +96,7 @@ pub(super) enum Request {
     Trim(PathBuf, f64, f64),
     Share(PathBuf, f64, f64, void_core::export::Edit),
     Recover,
-    Checked(bool, bool),
+    Checked(bool, bool, String),
     Closing,
     Quit,
 }
@@ -471,7 +471,11 @@ impl Host {
             if rebind {
                 self.keys(&self.settings, false)?;
             }
-            if folder || rebind || self.settings.auto != prev.auto {
+            if folder
+                || rebind
+                || self.settings.auto != prev.auto
+                || self.settings.language != prev.language
+            {
                 self.persist()?;
             } else {
                 self.save_at = Some(Instant::now() + Duration::from_millis(220));
@@ -961,7 +965,7 @@ impl Host {
         let mode = i32::from(self.status.replay || self.replay.waiting)
             + 2 * i32::from(self.status.recording)
             + 4 * i32::from(self.status.paused);
-        win::set_tray_mode(mode);
+        win::set_tray_mode(mode, &self.settings.language);
         let current = self.live.as_ref().unwrap_or(&self.settings);
         let dot = if !self.settings.indicator || self.diagnostic || mode == 0 {
             0
@@ -1181,8 +1185,9 @@ impl Host {
                 })?;
                 self.exporting = true;
             }
-            Request::Checked(overlay, hidden) => {
+            Request::Checked(overlay, hidden, language) => {
                 if self.diagnostic {
+                    ensure!(language == self.settings.language, "UI language differs from host");
                     self.checked = Some((overlay, hidden));
                 }
             }
@@ -1350,7 +1355,13 @@ pub(super) fn run(args: &[String]) -> Result<()> {
         let guard = if tray {
             SingleInstanceGuard::acquire_silent()
         } else {
-            SingleInstanceGuard::acquire(overlay)
+            SingleInstanceGuard::acquire(overlay, || {
+                fs::read(config_path())
+                    .ok()
+                    .and_then(|bytes| Settings::from_profile(&bytes).ok())
+                    .map(|(cfg, _)| void_core::locale::Language::from_code(&cfg.language))
+                    .unwrap_or_default()
+            })
         };
         if guard.is_none() {
             return Ok(());
@@ -1361,6 +1372,7 @@ pub(super) fn run(args: &[String]) -> Result<()> {
     let _runtime = win::video::recorder_runtime()?;
     let desktop = DesktopGuard::background(diagnostic)?;
     let mut host = Host::new(desktop, diagnostic);
+    win::set_tray_mode(0, &host.settings.language);
     host.skip_running_game = tray && args.get(2).is_some_and(|s| s == "--after-update");
     log(&format!(
         "VOID {} · фоновый процесс pid={}",

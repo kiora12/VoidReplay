@@ -74,6 +74,10 @@ impl Check {
                 if overlay
                     && (win::find_overlay().is_none()
                         || elapsed < Duration::from_millis(450)
+                        // A visible HWND can still be waiting for its first deferred
+                        // paint. Require a successful SetWindowRgn for this opening.
+                        // The stage timeout above still fails a missing first frame.
+                        || app.overlay_view.lock().is_ok_and(|v| v.active && v.changes == 0)
                         || app.settings.share_overlay != app.sharing_active)
                 {
                     return;

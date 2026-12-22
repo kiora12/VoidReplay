@@ -4,6 +4,7 @@ use super::{
     Action, Align2, Colors, Kind, RED, Rect, Sense, Ui, UiCommand, UiState, card, clipped,
     format_bytes, label, vec2,
 };
+use crate::locale::tr;
 use std::{
     path::Path,
     sync::{Arc, Weak},
@@ -49,11 +50,7 @@ fn favorite_button(ui: &Ui, r: Rect, c: Colors, selected: bool) -> bool {
     Action::new("", "favorite")
         .kind(if selected { Kind::Tinted } else { Kind::Ghost })
         .draw(ui, r, c, "only-favorites")
-        .on_hover_text(if selected {
-            "Все записи"
-        } else {
-            "Только избранное"
-        })
+        .on_hover_text(tr(ui, if selected { "Все записи" } else { "Только избранное" }))
         .clicked()
 }
 
@@ -84,7 +81,7 @@ impl StoragePanel {
         let favorites =
             Rect::from_center_size(manage.left_center() - vec2(23., 0.), vec2(34., 28.));
         let path = Rect::from_min_max(row.min, favorites.left_bottom() - vec2(5., 0.));
-        clipped(ui, path, &state.settings.dir, 12.5, false, c.sub);
+        crate::design::clipped_raw(ui, path, &state.settings.dir, 12.5, false, c.sub);
         ui.interact(path, ui.make_persistent_id("folder-hint"), Sense::hover())
             .on_hover_text(&state.settings.dir);
         if favorite_button(ui, favorites, c, self.favorites) {
@@ -94,11 +91,14 @@ impl StoragePanel {
         if Action::new("Хранилище", "disk")
             .kind(if low { Kind::Danger } else { Kind::Tinted })
             .draw(ui, manage, c, "storage")
-            .on_hover_text(if low {
-                "Мало места на диске"
-            } else {
-                "Размер записей VOID, дубликаты и корзина"
-            })
+            .on_hover_text(tr(
+                ui,
+                if low {
+                    "Мало места на диске"
+                } else {
+                    "Размер записей VOID, дубликаты и корзина"
+                },
+            ))
             .clicked()
         {
             self.showing = true;
@@ -107,7 +107,7 @@ impl StoragePanel {
             commands.push(UiCommand::Library(Task::Analyze));
         }
         if !state.storage.message.is_empty() && !state.storage.working {
-            ui.colored_label(RED, &state.storage.message);
+            ui.colored_label(RED, tr(ui, &state.storage.message));
         }
     }
 
@@ -141,10 +141,10 @@ impl StoragePanel {
                 c.fg,
             );
             ui.horizontal_wrapped(|ui| {
-                ui.label("Лимит, ГБ");
+                ui.label(tr(ui, "Лимит, ГБ"));
                 ui.add(egui::DragValue::new(&mut self.limit).range(0..=16384));
                 let changed = self.limit != state.storage.preferences.limit_gb;
-                let save = egui::Button::new("Применить");
+                let save = egui::Button::new(tr(ui, "Применить"));
                 if ui.add_enabled(changed && !state.storage.working, save).clicked() {
                     out.push(UiCommand::Library(Task::SetLimit(self.limit)));
                 }
@@ -152,13 +152,13 @@ impl StoragePanel {
                 if bytes != 0 && list.bytes > bytes {
                     ui.colored_label(
                         RED,
-                        format!("Сверх лимита {}", format_bytes(list.bytes - bytes)),
+                        tr(ui, format!("Сверх лимита {}", format_bytes(list.bytes - bytes))),
                     );
                 } else {
-                    ui.weak("0 отключает лимит");
+                    ui.weak(tr(ui, "0 отключает лимит"));
                 }
             });
-            ui.weak("Лимит служит подсказкой. VOID ничего не удаляет автоматически.");
+            ui.weak(tr(ui, "Лимит служит подсказкой. VOID ничего не удаляет автоматически."));
         });
     }
 
@@ -170,17 +170,17 @@ impl StoragePanel {
                 (Filter::Duplicates, "Дубликаты"),
                 (Filter::Trash, "Корзина"),
             ] {
-                if ui.selectable_value(&mut self.filter, filter, title).changed() {
+                if ui.selectable_value(&mut self.filter, filter, tr(ui, title)).changed() {
                     self.cached = Weak::new();
                     self.confirm = None;
                 }
             }
         });
         if self.filter == Filter::Trash {
-            ui.weak(format!(
+            ui.weak(tr(ui,format!(
                 "В корзине VOID {}. Она хранится на этом диске. Чтобы освободить место, удалите ненужные файлы в Проводнике.",
                 format_bytes(list.trash_bytes)
-            ));
+            )));
         }
     }
 
@@ -228,10 +228,10 @@ impl StoragePanel {
             return;
         }
         if !storage.message.is_empty() {
-            ui.colored_label(c.accent, &storage.message);
+            ui.colored_label(c.accent, tr(ui, &storage.message));
         }
         if storage.working {
-            ui.weak("Вернитесь к клипам, чтобы остановить проверку.");
+            ui.weak(tr(ui, "Вернитесь к клипам, чтобы остановить проверку."));
             return;
         }
         let Some(list) =
@@ -249,9 +249,10 @@ impl StoragePanel {
         self.summary(ui, state, list, c, out);
         self.filters(ui, list);
         if self.filter == Filter::Duplicates && !list.verified {
-            ui.weak(
+            ui.weak(tr(
+                ui,
                 "Проверка сравнит записи одинакового размера по байтам. Избранное будет защищено.",
-            );
+            ));
             let check = bar(ui, 36.);
             if Action::new("Найти точные копии", "refresh")
                 .kind(Kind::Tinted)
@@ -264,12 +265,17 @@ impl StoragePanel {
         }
         self.refresh(list, &storage.preferences);
         if self.rows.is_empty() {
-            ui.weak(match self.filter {
-                Filter::All => "Записей VOID со встроенными метками нет. Сторонние файлы защищены.",
-                Filter::Old => "Нет записей старше 30 дней вне избранного.",
-                Filter::Duplicates => "Лишних точных копий нет.",
-                Filter::Trash => "Корзина VOID пуста.",
-            });
+            ui.weak(tr(
+                ui,
+                match self.filter {
+                    Filter::All => {
+                        "Записей VOID со встроенными метками нет. Сторонние файлы защищены."
+                    }
+                    Filter::Old => "Нет записей старше 30 дней вне избранного.",
+                    Filter::Duplicates => "Лишних точных копий нет.",
+                    Filter::Trash => "Корзина VOID пуста.",
+                },
+            ));
             return;
         }
         let restoring = self.filter == Filter::Trash;
@@ -328,11 +334,18 @@ impl StoragePanel {
         let date =
             chrono::DateTime::<chrono::Local>::from(entry.modified).format("%d.%m.%Y").to_string();
         let detail_text = entry.duplicate_of.as_ref().map_or_else(
-            || format!("{date} · {}", format_bytes(entry.bytes)),
-            |other| format!("{} · Копия {}", format_bytes(entry.bytes), other.display()),
+            || format!("{date} · {}", tr(ui, format_bytes(entry.bytes))),
+            |other| {
+                format!(
+                    "{} · {} {}",
+                    tr(ui, format_bytes(entry.bytes)),
+                    tr(ui, "Копия"),
+                    other.display()
+                )
+            },
         );
-        clipped(ui, title, &name, 13., true, c.fg);
-        clipped(ui, detail, &detail_text, 12., false, c.sub);
+        crate::design::clipped_raw(ui, title, &name, 13., true, c.fg);
+        crate::design::clipped_raw(ui, detail, &detail_text, 12., false, c.sub);
         ui.interact(
             title.union(detail),
             ui.make_persistent_id(("shelf", &entry.relative)),

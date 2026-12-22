@@ -1,5 +1,6 @@
 //! The same update controls run in the settings panel and on the overlay.
 use super::quality::{hint, row};
+use crate::locale::tr;
 use crate::{
     UiCommand, UiState,
     design::{Action, Kind, card, clipped, logo, toggle},
@@ -60,16 +61,19 @@ fn status(ui: &mut Ui, c: Colors, state: &UiState) {
         Phase::Current => {
             ui.colored_label(
                 c.accent,
-                if v.local {
-                    "В файле нет более новой версии"
-                } else {
-                    "Новых версий нет"
-                },
+                tr(
+                    ui,
+                    if v.local {
+                        "В файле нет более новой версии"
+                    } else {
+                        "Новых версий нет"
+                    },
+                ),
             );
             hint(ui, c, &format!("Версия {source}  ·  {}", v.version));
         }
         Phase::Failed(reason) => {
-            ui.colored_label(c.fg, "Обновление не выполнено");
+            ui.colored_label(c.fg, tr(ui, "Обновление не выполнено"));
             hint(ui, c, reason);
         }
         Phase::Available | Phase::Ready => {
@@ -80,7 +84,7 @@ fn status(ui: &mut Ui, c: Colors, state: &UiState) {
                 "Доступна версия"
             };
             ui.label(
-                RichText::new(format!("{verb} {}  ·  {}", v.version, format_bytes(v.size)))
+                RichText::new(tr(ui, format!("{verb} {}  ·  {}", v.version, format_bytes(v.size))))
                     .size(17.)
                     .strong()
                     .color(c.accent),
@@ -91,16 +95,16 @@ fn status(ui: &mut Ui, c: Colors, state: &UiState) {
                 if state.status.recording || state.status.paused || state.exporting {
                     ui.colored_label(
                         c.accent,
-                        "Для установки завершите запись и сохранение файлов.",
+                        tr(ui, "Для установки завершите запись и сохранение файлов."),
                     );
                 } else if state.status.replay {
-                    ui.colored_label(c.accent, "Сохраните нужный момент сейчас. Буфер очистится, затем повтор возобновится на том же источнике.");
+                    ui.colored_label(c.accent, tr(ui,"Сохраните нужный момент сейчас. Буфер очистится, затем повтор возобновится на том же источнике."));
                 }
             }
         }
         Phase::Downloading(bytes) => {
             let verb = if v.local { "Копируем" } else { "Загружаем" };
-            ui.colored_label(c.fg, format!("{verb} VOID {}…", v.version));
+            ui.colored_label(c.fg, tr(ui, format!("{verb} VOID {}…", v.version)));
             progress(ui, c, *bytes, v.size);
         }
         Phase::Verifying => hint(ui, c, "Проверяем контрольную сумму пакета…"),
@@ -168,7 +172,9 @@ fn controls(ui: &mut Ui, c: Colors, state: &UiState, commands: &mut Vec<UiComman
         "update-secondary",
     );
     if local {
-        if response.on_hover_text("Выбрать VoidReplay-update.json рядом с ZIP или MSI").clicked()
+        if response
+            .on_hover_text(tr(ui, "Выбрать VoidReplay-update.json рядом с ZIP или MSI"))
+            .clicked()
         {
             commands.push(UiCommand::PickUpdate);
         }
@@ -193,7 +199,9 @@ pub(crate) fn render(ui: &mut Ui, state: &UiState, c: Colors, commands: &mut Vec
             ui,
             44.,
             |ui| {
-                ui.label(RichText::new("Проверять раз в сутки").size(15.).strong().color(c.fg));
+                ui.label(
+                    RichText::new(tr(ui, "Проверять раз в сутки")).size(15.).strong().color(c.fg),
+                );
                 hint(
                     ui,
                     c,

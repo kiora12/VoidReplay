@@ -103,14 +103,26 @@ pub fn panel_clear_color(name: &str) -> [f32; 4] {
 }
 
 pub fn windows_fonts(ctx: &Context) {
-    let Some(dir) = std::env::var_os("WINDIR") else { return };
+    ctx.add_plugin(crate::locale::Localize::default());
     let mut fonts = egui::FontDefinitions::default();
+    let dir = std::env::var_os("WINDIR").map(|d| std::path::PathBuf::from(d).join("Fonts"));
+    // The Windows Chinese language pack is optional. Bundle only the
+    // characters used by VOID and the common GB 2312 level-one characters.
+    let chinese = "VoidSC";
+    fonts.font_data.insert(
+        chinese.into(),
+        egui::FontData::from_static(include_bytes!("../fonts/VoidSC.ttf")).into(),
+    );
     for (file, family) in
         [("segoeui.ttf", FontFamily::Proportional), ("seguisb.ttf", FontFamily::Monospace)]
     {
-        if let Ok(data) = std::fs::read(std::path::PathBuf::from(&dir).join("Fonts").join(file)) {
-            fonts.font_data.insert(file.to_owned(), egui::FontData::from_owned(data).into());
-            fonts.families.entry(family).or_default().insert(0, file.to_owned());
+        let fallbacks = fonts.families.entry(family).or_default();
+        fallbacks.push(chinese.into());
+        if let Some(dir) = &dir
+            && let Ok(data) = std::fs::read(dir.join(file))
+        {
+            fonts.font_data.insert(file.into(), egui::FontData::from_owned(data).into());
+            fallbacks.insert(0, file.into());
         }
     }
     ctx.set_fonts(fonts);

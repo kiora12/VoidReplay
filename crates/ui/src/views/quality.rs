@@ -2,6 +2,7 @@
 //! approval of the executable used for automatic recording.
 
 use super::encoder;
+use crate::locale::tr;
 use egui::{
     Align, Button, ComboBox, Label, Layout, RichText, Slider, Stroke, TextWrapMode, Ui, vec2,
 };
@@ -16,11 +17,11 @@ use crate::{
 };
 
 pub(super) fn title(ui: &mut Ui, text: &str) {
-    ui.label(RichText::new(text).monospace().size(16.0));
+    ui.label(RichText::new(tr(ui, text)).monospace().size(16.0));
 }
 
 pub(super) fn hint(ui: &mut Ui, c: Colors, text: &str) {
-    ui.label(RichText::new(text).size(13.).color(c.sub));
+    ui.label(RichText::new(tr(ui, text)).size(13.).color(c.sub));
 }
 
 pub(super) fn choice(
@@ -32,7 +33,7 @@ pub(super) fn choice(
     height: f32,
 ) -> bool {
     let color = if selected { c.accent } else { c.fg };
-    let mut b = Button::new(RichText::new(text).monospace().size(14.).color(color))
+    let mut b = Button::new(RichText::new(tr(ui, text)).monospace().size(14.).color(color))
         .min_size(vec2(width, height))
         .corner_radius(11);
     if selected {
@@ -120,7 +121,8 @@ pub(super) fn range<N: egui::emath::Numeric + std::fmt::Display>(
         .inner;
     ui.add_sized(
         [label_width, 22.],
-        Label::new(RichText::new(format!("{value}{unit}")).color(c.accent)).halign(Align::Max),
+        Label::new(RichText::new(tr(ui, format!("{value}{unit}"))).color(c.accent))
+            .halign(Align::Max),
     );
     changed
 }
@@ -215,7 +217,7 @@ fn video_controls(ui: &mut Ui, c: Colors, cfg: &mut Settings, changed: &mut bool
             ui,
             w,
             |ui| {
-                ui.label(RichText::new("Разрешение").monospace());
+                ui.label(RichText::new(tr(ui, "Разрешение")).monospace());
             },
             |ui| {
                 field(ui, c, "resolution", &format!("{} × {}", cfg.width, cfg.height), |ui| {
@@ -234,13 +236,13 @@ fn video_controls(ui: &mut Ui, c: Colors, cfg: &mut Settings, changed: &mut bool
             ui,
             w,
             |ui| {
-                ui.label(RichText::new("Частота кадров").monospace());
+                ui.label(RichText::new(tr(ui, "Частота кадров")).monospace());
             },
             |ui| {
-                field(ui, c, "fps", &format!("{} кадр/с", cfg.fps), |ui| {
+                field(ui, c, "fps", &tr(ui, format!("{} кадр/с", cfg.fps)), |ui| {
                     for fps in [120, 60, 30] {
                         *changed |= ui
-                            .selectable_value(&mut cfg.fps, fps, format!("{fps} кадр/с"))
+                            .selectable_value(&mut cfg.fps, fps, tr(ui, format!("{fps} кадр/с")))
                             .changed();
                     }
                 });
@@ -251,7 +253,7 @@ fn video_controls(ui: &mut Ui, c: Colors, cfg: &mut Settings, changed: &mut bool
             ui,
             ui.available_width() * 0.55,
             |ui| {
-                ui.label(RichText::new("Битрейт видео").monospace());
+                ui.label(RichText::new(tr(ui, "Битрейт видео")).monospace());
             },
             |ui| {
                 *changed |= range(ui, c, &mut cfg.mbps, 5..=80, " Мбит/с", 85.);
@@ -262,7 +264,7 @@ fn video_controls(ui: &mut Ui, c: Colors, cfg: &mut Settings, changed: &mut bool
             ui,
             43.,
             |ui| {
-                ui.label(RichText::new("Ускоренное кодирование").monospace());
+                ui.label(RichText::new(tr(ui, "Ускоренное кодирование")).monospace());
                 hint(
                     ui,
                     c,
@@ -287,7 +289,7 @@ fn video_controls(ui: &mut Ui, c: Colors, cfg: &mut Settings, changed: &mut bool
             "Для автозаписи видео выберите конкретное окно игры в разделе «Захват».".into()
         } else if enabled {
             let exe = app.map_or(&cfg.auto_exe, |s| &s.exe);
-            format!("Начинать запись при запуске {exe}, пока VOID открыт.")
+            tr(ui, "Начинать запись при запуске %exe%, пока VOID открыт.").replace("%exe%", exe)
         } else {
             "Сначала выберите окно игры в разделе «Захват».".into()
         };
@@ -295,7 +297,7 @@ fn video_controls(ui: &mut Ui, c: Colors, cfg: &mut Settings, changed: &mut bool
             ui,
             43.,
             |ui| {
-                ui.label(RichText::new("Автозапись игры").monospace());
+                ui.label(RichText::new(tr(ui, "Автозапись игры")).monospace());
                 hint(ui, c, &auto);
             },
             |ui| {
@@ -338,15 +340,18 @@ fn format_choice(ui: &mut Ui, c: Colors, cfg: &mut Settings) -> bool {
 
 fn advanced(ui: &mut Ui, state: &UiState, c: Colors, cfg: &mut Settings, changed: &mut bool) {
     ui.add_space(5.);
-    egui::CollapsingHeader::new("Дополнительно · кодировщик и параметры видео")
+    egui::CollapsingHeader::new(tr(ui, "Дополнительно · кодировщик и параметры видео"))
         .id_salt("advanced-video")
         .show_unindented(ui, |ui| {
             *changed |= encoder::picker(ui, c, state, cfg);
             if !cfg.potato {
                 video_controls(ui, c, cfg, changed, state);
                 if ui
-                    .button("Стандартные параметры · 1080p60, 20 Мбит/с, 30 с")
-                    .on_hover_text("Также вернёт исходные битрейты звука. Профили игр останутся.")
+                    .button(tr(ui, "Стандартные параметры · 1080p60, 20 Мбит/с, 30 с"))
+                    .on_hover_text(tr(
+                        ui,
+                        "Также вернёт исходные битрейты звука. Профили игр останутся.",
+                    ))
                     .clicked()
                 {
                     profile(cfg);
@@ -371,7 +376,7 @@ pub fn render(ui: &mut Ui, state: &UiState, commands: &mut Vec<UiCommand>) {
             ui,
             ui.available_width() * 0.55,
             |ui| {
-                ui.label(RichText::new("Длительность клипа").monospace());
+                ui.label(RichText::new(tr(ui, "Длительность клипа")).monospace());
             },
             |ui| {
                 changed |= range(ui, c, &mut cfg.before, 1..=90, " с", 61.);
@@ -390,7 +395,7 @@ pub fn render(ui: &mut Ui, state: &UiState, commands: &mut Vec<UiCommand>) {
             ui,
             128.,
             |ui| {
-                ui.label("Захват без жёлтой рамки");
+                ui.label(tr(ui, "Захват без жёлтой рамки"));
                 hint(
                     ui,
                     c,
@@ -417,6 +422,9 @@ pub fn render(ui: &mut Ui, state: &UiState, commands: &mut Vec<UiCommand>) {
             |ui| {
                 ui.add(Label::new(&cfg.dir).truncate()).on_hover_text(&cfg.dir);
                 let mut space = per_hour(&cfg.effective_capture());
+                if crate::locale::language(ui.ctx()) != void_core::locale::Language::Russian {
+                    space = space.replace(',', ".");
+                }
                 if let Some(free) = state.free_bytes {
                     space.push_str(" · Свободно ");
                     space.push_str(&format_bytes(free));

@@ -1,6 +1,7 @@
 //! Native mixer for the combined AAC track and optional separate tracks.
 
 use super::quality::{choice, field, hint, range, row, title};
+use crate::locale::tr;
 use crate::{
     UiCommand, UiState,
     design::{card, toggle},
@@ -65,7 +66,7 @@ fn presets(ui: &mut Ui, c: Colors, cfg: &mut Settings) -> bool {
             ui,
             43.,
             |ui| {
-                ui.label(RichText::new("Раздельные дорожки").monospace());
+                ui.label(RichText::new(tr(ui, "Раздельные дорожки")).monospace());
                 hint(ui, c, description);
             },
             |ui| {
@@ -95,10 +96,10 @@ fn audio_source(ui: &mut Ui, c: Colors, cfg: &mut Settings, monitor: bool) -> bo
         .find(|(id, _)| *id == cfg.audio)
         .map_or("Выберите источник", |(_, text)| *text);
     let mut changed = false;
-    field(ui, c, "mix-source", selected, |ui| {
+    field(ui, c, "mix-source", &tr(ui, selected), |ui| {
         for (id, text) in modes {
             ui.add_enabled_ui(!monitor || id != "game", |ui| {
-                if ui.selectable_label(cfg.audio == id, text).clicked() {
+                if ui.selectable_label(cfg.audio == id, tr(ui, text)).clicked() {
                     route(cfg, id);
                     changed = true;
                 }
@@ -111,17 +112,17 @@ fn audio_source(ui: &mut Ui, c: Colors, cfg: &mut Settings, monitor: bool) -> bo
 fn mic_source(ui: &mut Ui, c: Colors, cfg: &mut Settings, state: &UiState) -> bool {
     let mut changed = false;
     let selected = if cfg.mic.is_empty() {
-        "Выключен"
+        tr(ui, "Выключен")
     } else {
         state
             .mics
             .iter()
             .find(|m| m.id == cfg.mic)
-            .map_or("Устройство недоступно", |m| m.name.as_str())
+            .map_or_else(|| tr(ui, "Устройство недоступно"), |m| m.name.clone())
     };
     ui.add_enabled_ui(cfg.audio != "off", |ui| {
-        field(ui, c, "mic-source", selected, |ui| {
-            if ui.selectable_label(cfg.mic.is_empty(), "Выключен").clicked() {
+        field(ui, c, "mic-source", &selected, |ui| {
+            if ui.selectable_label(cfg.mic.is_empty(), tr(ui, "Выключен")).clicked() {
                 cfg.mic.clear();
                 changed = true;
             }
@@ -143,17 +144,17 @@ fn mic_source(ui: &mut Ui, c: Colors, cfg: &mut Settings, state: &UiState) -> bo
 fn chat_source(ui: &mut Ui, c: Colors, cfg: &mut Settings, state: &UiState, game_pid: u32) -> bool {
     let mut changed = false;
     let selected = if cfg.chat == 0 {
-        "Выключен"
+        tr(ui, "Выключен")
     } else {
         state
             .sources
             .iter()
             .find(|s| s.pid == cfg.chat && !s.monitor && s.pid != game_pid)
-            .map_or("Процесс недоступен", |s| s.name.as_str())
+            .map_or_else(|| tr(ui, "Процесс недоступен"), |s| s.name.clone())
     };
     ui.add_enabled_ui(cfg.audio == "game", |ui| {
-        field(ui, c, "chat-source", selected, |ui| {
-            changed |= ui.selectable_value(&mut cfg.chat, 0, "Выключен").changed();
+        field(ui, c, "chat-source", &selected, |ui| {
+            changed |= ui.selectable_value(&mut cfg.chat, 0, tr(ui, "Выключен")).changed();
             let mut seen = HashSet::from([0, game_pid]);
             for src in &state.sources {
                 if !src.monitor && seen.insert(src.pid) {
@@ -183,7 +184,7 @@ fn meter(ui: &mut Ui, c: Colors, percent: i32) {
         fill.set_width(r.width() * f32::from(value) / 100.);
         ui.painter().rect_filled(fill, 2., color);
     }
-    response.on_hover_text(format!("Пиковый уровень {value}%"));
+    response.on_hover_text(tr(ui, format!("Пиковый уровень {value}%")));
 }
 
 fn channel(ui: &mut Ui, c: Colors, cfg: &mut Settings, i: usize, enabled: bool, peak: i32) -> bool {
@@ -201,10 +202,11 @@ fn channel(ui: &mut Ui, c: Colors, cfg: &mut Settings, i: usize, enabled: bool, 
                 changed |= range(ui, c, volume, 0..=150, "%", 48.);
             });
             if use_rate && let Some(rate) = cfg.bitrates.get_mut(i) {
-                field(ui, c, "rate", &format!("{rate} кбит/с"), |ui| {
+                field(ui, c, "rate", &tr(ui, format!("{rate} кбит/с")), |ui| {
                     for value in RATES {
-                        changed |=
-                            ui.selectable_value(rate, value, format!("{value} кбит/с")).changed();
+                        changed |= ui
+                            .selectable_value(rate, value, tr(ui, format!("{value} кбит/с")))
+                            .changed();
                     }
                 });
             }
@@ -221,7 +223,7 @@ fn mute_row(ui: &mut Ui, c: Colors, state: &UiState, cfg: &mut Settings, input: 
         ui,
         43.,
         |ui| {
-            ui.label("Заглушить на всех дорожках");
+            ui.label(tr(ui, "Заглушить на всех дорожках"));
         },
         |ui| {
             changed = toggle(ui, &mut fx.muted, c.accent);
@@ -243,12 +245,15 @@ fn mute_row(ui: &mut Ui, c: Colors, state: &UiState, cfg: &mut Settings, input: 
     } else if state.status.mic_lost {
         ui.colored_label(
             theme::RED,
-            "Вход недоступен. Проверьте устройство и перезапустите захват.",
+            tr(ui, "Вход недоступен. Проверьте устройство и перезапустите захват."),
         );
     } else if state.live.as_ref().is_some_and(|live| !cfg.live_mic_enabled(live)) {
         hint(ui, c, "Чтобы включить выбранный микрофон, перезапустите захват.");
     } else if input >= 100 {
-        ui.colored_label(theme::RED, "Вход перегружен. Уменьшите усиление микрофона в Windows.");
+        ui.colored_label(
+            theme::RED,
+            tr(ui, "Вход перегружен. Уменьшите усиление микрофона в Windows."),
+        );
     }
     changed
 }
@@ -258,7 +263,7 @@ fn option(ui: &mut Ui, c: Colors, name: &str, detail: &str, enabled: &mut bool) 
         ui,
         43.,
         |ui| {
-            ui.label(RichText::new(name).monospace());
+            ui.label(RichText::new(tr(ui, name)).monospace());
             hint(ui, c, detail);
         },
         |ui| {
@@ -290,16 +295,19 @@ fn test_controls(
     );
     match &state.mic_test {
         Some(MicTestStatus::Listening { input }) => {
-            ui.colored_label(c.accent, "Слушаю микрофон…");
+            ui.colored_label(c.accent, tr(ui, "Слушаю микрофон…"));
             meter(ui, c, *input);
         }
         Some(MicTestStatus::Playback { .. }) => {
-            ui.colored_label(c.accent, "Воспроизведение…");
+            ui.colored_label(c.accent, tr(ui, "Воспроизведение…"));
         }
         Some(MicTestStatus::Done { input, output }) => {
-            ui.label(format!("Пик на входе {input}%  ·  После обработки {output}%"));
+            ui.label(tr(ui, format!("Пик на входе {input}%  ·  После обработки {output}%")));
             if *input >= 100 {
-                ui.colored_label(theme::RED, "Пик достиг 100%. Уменьшите усиление в Windows.");
+                ui.colored_label(
+                    theme::RED,
+                    tr(ui, "Пик достиг 100%. Уменьшите усиление в Windows."),
+                );
             } else if *input == 0 {
                 hint(ui, c, "Сигнал слишком тихий. Проверьте устройство и громкость входа.");
             } else if *output == 0 {
@@ -307,7 +315,7 @@ fn test_controls(
             }
         }
         Some(MicTestStatus::Failed(message)) => {
-            ui.colored_label(theme::RED, message);
+            ui.colored_label(theme::RED, tr(ui, message));
         }
         None => {}
     }
@@ -366,7 +374,7 @@ fn processing(
                 range(ui, c, &mut fx.ceiling_db, -12..=-1, " дБ", 67.);
             });
         }
-        if fx.active() && ui.small_button("Сбросить фильтры").clicked() {
+        if fx.active() && ui.small_button(tr(ui, "Сбросить фильтры")).clicked() {
             fx = MicProcessing { muted: fx.muted, ..MicProcessing::default() };
         }
         ui.separator();
@@ -414,7 +422,7 @@ pub fn render(ui: &mut Ui, state: &UiState, commands: &mut Vec<UiCommand>) {
                         ui.horizontal(|ui| {
                             let (r, _) = ui.allocate_exact_size(vec2(20., 20.), Sense::hover());
                             icon(ui.painter(), r.center(), glyph, 18., c.sub);
-                            ui.label(RichText::new(name).monospace());
+                            ui.label(RichText::new(tr(ui, name)).monospace());
                         });
                     },
                     |ui| {

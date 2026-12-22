@@ -1,4 +1,5 @@
 //! Capture dashboard and shared capture controls for the overlay.
+use crate::locale::tr;
 use crate::{
     Tab, UiCommand, UiState, VoidUi,
     design::{self, Action, Kind, label},
@@ -29,8 +30,8 @@ pub(super) fn selected_source(state: &UiState) -> Option<&Source> {
 fn source_menu(ui: &mut Ui, app: &mut VoidUi, state: &UiState, out: &mut Vec<UiCommand>) {
     let automatic = state.settings.source == Settings::AUTO_GAME;
     if ui
-        .selectable_label(automatic, AUTO_LABEL)
-        .on_hover_text("Включите повтор. VOID дождётся игры и начнёт захват её окна.")
+        .selectable_label(automatic, tr(ui, AUTO_LABEL))
+        .on_hover_text(tr(ui, "Включите повтор. VOID дождётся игры и начнёт захват её окна."))
         .clicked()
     {
         let mut cfg = state.settings.clone();
@@ -45,18 +46,17 @@ fn source_menu(ui: &mut Ui, app: &mut VoidUi, state: &UiState, out: &mut Vec<UiC
     }
     ui.separator();
     if state.sources.is_empty() {
-        ui.weak("Нет доступных окон. Обновите список.");
+        ui.weak(tr(ui, "Нет доступных окон. Обновите список."));
     }
     for monitor in [false, true] {
         if state.sources.iter().any(|config| config.monitor == monitor) {
-            ui.small(if monitor { "Мониторы" } else { "Окна" });
+            ui.small(tr(ui, if monitor { "Мониторы" } else { "Окна" }));
         }
         for src in state.sources.iter().filter(|config| config.monitor == monitor) {
+            let title = if monitor { tr(ui, &src.name) } else { src.name.clone() };
             if ui
-                .add(
-                    egui::Button::selectable(src.id == state.settings.source, &src.name).truncate(),
-                )
-                .on_hover_text(&src.name)
+                .add(egui::Button::selectable(src.id == state.settings.source, &title).truncate())
+                .on_hover_text(title)
                 .clicked()
             {
                 if monitor {
@@ -91,7 +91,7 @@ pub(crate) fn source(
     );
     if Action::new("", "refresh")
         .draw(ui, right, c, "refresh")
-        .on_hover_text("Обновить список окон и устройств")
+        .on_hover_text(tr(ui, "Обновить список окон и устройств"))
         .clicked()
     {
         out.push(UiCommand::Refresh);
@@ -102,7 +102,7 @@ pub(crate) fn source(
     let selected = selected_source(state);
     let auto_name;
     let name = if state.settings.source == Settings::AUTO_GAME {
-        auto_name = selected.map(|game| format!("Авто · {}", game.name));
+        auto_name = selected.map(|game| format!("{} · {}", tr(ui, "Авто"), game.name));
         auto_name.as_deref().unwrap_or(AUTO_LABEL)
     } else if let Some(src) = selected {
         &src.name
@@ -144,7 +144,9 @@ pub(crate) fn source(
         );
         name_box = name_box.translate(vec2(0., 8.));
     }
-    design::clipped(ui, name_box, name, if compact { 13. } else { 16. }, true, fg);
+    let paint =
+        if selected.is_some_and(|s| !s.monitor) { design::clipped_raw } else { design::clipped };
+    paint(ui, name_box, name, if compact { 13. } else { 16. }, true, fg);
     egui::Popup::menu(&resp).width(area.width().max(320.)).show(|ui| {
         ui.set_max_width(area.width().max(320.));
         egui::ScrollArea::vertical()
@@ -220,11 +222,14 @@ pub(crate) fn clip_action(ui: &Ui, r: Rect, c: Colors, state: &UiState, out: &mu
         out.push(UiCommand::Capture(Cmd::Clip));
     }
     if !ready {
-        resp.on_hover_text(if state.status.replay {
-            "Дождитесь новых кадров"
-        } else {
-            "Включите мгновенный повтор"
-        });
+        resp.on_hover_text(tr(
+            ui,
+            if state.status.replay {
+                "Дождитесь новых кадров"
+            } else {
+                "Включите мгновенный повтор"
+            },
+        ));
     }
 }
 
@@ -241,7 +246,10 @@ pub(crate) fn record_actions(
         Action::new("Только клипы", "replay")
             .kind(Kind::Disabled)
             .draw(ui, bounds, c, "potato-only")
-            .on_hover_text("Для записи видео выключите Potato Mode в разделе «Видео и повтор».");
+            .on_hover_text(tr(
+                ui,
+                "Для записи видео выключите Potato Mode в разделе «Видео и повтор».",
+            ));
         return;
     }
     let mut button = bounds;
@@ -275,7 +283,7 @@ pub(crate) fn record_actions(
             if Action::new("", glyph)
                 .kind(if allowed { Kind::Normal } else { Kind::Disabled })
                 .draw(ui, side, c, glyph)
-                .on_hover_text(format!("{desc} · {key}"))
+                .on_hover_text(tr(ui, format!("{desc} · {key}")))
                 .clicked()
                 && allowed
             {
@@ -406,7 +414,7 @@ pub fn render(
                 ui,
                 pos2(timer.right() + 12., pos.y + 11.),
                 Align2::LEFT_CENTER,
-                &format!("из {duration} в буфере"),
+                &tr(ui, "из %duration% в буфере").replace("%duration%", &duration),
                 14.,
                 false,
                 c.sub,
@@ -447,7 +455,10 @@ pub fn render(
             )
             .kind(if on { Kind::Normal } else { Kind::Primary })
             .draw(ui, primary_button, c, "replay")
-            .on_hover_text("VOID запомнит переключатель и возобновит повтор при следующем запуске.")
+            .on_hover_text(tr(
+                ui,
+                "VOID запомнит переключатель и возобновит повтор при следующем запуске.",
+            ))
             .clicked()
             {
                 out.push(UiCommand::Capture(Cmd::Replay));
@@ -462,10 +473,9 @@ pub fn render(
             } else if on && super::encoder::cpu_fallback(state) {
                 format!("Запись на CPU может снизить FPS игры. Клип · {}", settings.keys[0])
             } else if on {
-                format!(
-                    "Повтор включён. Клавиша {} сохранит последние {} с игры.",
-                    settings.keys[0], cfg.before
-                )
+                tr(ui, "Повтор включён. Клавиша %key% сохранит последние %seconds% с игры.")
+                    .replace("%seconds%", &cfg.before.to_string())
+                    .replace("%key%", &settings.keys[0])
             } else {
                 "Повтор кодирует видео в фоне. При 30 кадрах в секунду нагрузка ниже.".to_owned()
             };
@@ -543,7 +553,7 @@ pub fn render(
     if Action::new(&audio, "wave")
         .kind(Kind::Ghost)
         .draw(ui, box3, c, "mixer")
-        .on_hover_text(&audio)
+        .on_hover_text(tr(ui, &audio))
         .clicked()
     {
         app.tab = Tab::Audio;
@@ -556,11 +566,11 @@ pub fn render(
         } else {
             "Кадры пропущены при смене разрешения. Это возможно при Alt+Tab."
         };
-        ui.colored_label(c.sub,text)
-            .on_hover_text(format!("За сеанс пропущено {} кадров. Смена размера — {}, нагрузка на кодировщик — {}. Это не счётчик FPS игры.",st.drops,st.resize_drops,busy));
+        ui.colored_label(c.sub,tr(ui,text))
+            .on_hover_text(tr(ui,format!("За сеанс пропущено {} кадров. Смена размера — {}, нагрузка на кодировщик — {}. Это не счётчик FPS игры.",st.drops,st.resize_drops,busy)));
     }
     if state.free_bytes.is_some_and(|b| b < 2_147_483_648) {
-        ui.colored_label(RED, "На диске осталось менее 2 ГБ.");
+        ui.colored_label(RED, tr(ui, "На диске осталось менее 2 ГБ."));
     }
 }
 

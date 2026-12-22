@@ -1,5 +1,6 @@
 //! Appearance preferences for the native panel. All controls commit through
 //! `UpdateSettings`; only the host knows whether display sharing took effect.
+use crate::locale::tr;
 use egui::{
     Align, Align2, Color32 as C, ComboBox, Layout, Rect, RichText, Sense, Stroke, StrokeKind, Ui,
     UiBuilder, pos2, vec2,
@@ -112,7 +113,7 @@ fn accents(ui: &mut Ui, c: Colors, value: &mut String) -> bool {
     for (i, &(id, title, color)) in (0_u16..).zip(ACCENTS.iter().rev()) {
         let center = r.right_center() - vec2(f32::from(i).mul_add(39., 18.), 0.);
         let bounds = Rect::from_center_size(center, vec2(36., 36.));
-        let response = hit(ui, bounds, ("swatch", id), true).on_hover_text(title);
+        let response = hit(ui, bounds, ("swatch", id), true).on_hover_text(tr(ui, title));
         let active = theme::accent_color(value) == color;
         let edge = if c.fg == INK { theme::mix(color, INK, 0.38) } else { color };
         ui.painter().circle(center, 13., color, Stroke::new(1., c.line));
@@ -138,26 +139,30 @@ fn right_edge(ui: &mut Ui, r: Rect, width: f32, title: &str) -> Ui {
     )
 }
 
-fn select(
+fn select<const N: usize>(
     ui: &mut Ui,
     c: Colors,
     title: &str,
     value: &mut String,
-    options: [(&str, &str); 2],
+    options: [(&str, &str); N],
 ) -> bool {
     let r = row(ui, 38.);
     label(ui, r.left_center(), Align2::LEFT_CENTER, title, 14., true, c.fg);
     let width = (r.width() * 0.4).clamp(206., 265.);
     let mut field = right_edge(ui, r, width, title);
     field.spacing_mut().interact_size.y = 37.;
-    let selected = options.iter().find(|(id, _)| value == *id).unwrap_or(&options[0]).1;
+    let selected = options
+        .iter()
+        .find(|(id, _)| value == *id)
+        .or_else(|| options.first())
+        .map_or("", |(_, title)| *title);
     let mut changed = false;
     ComboBox::from_id_salt("choice")
         .width(width)
-        .selected_text(RichText::new(selected).size(14.))
+        .selected_text(RichText::new(tr(ui, selected)).size(14.))
         .show_ui(&mut field, |ui| {
             for (id, text) in options {
-                if ui.selectable_label(value == id, text).clicked() && value != id {
+                if ui.selectable_label(value == id, tr(ui, text)).clicked() && value != id {
                     id.clone_into(value);
                     changed = true;
                 }
@@ -197,7 +202,7 @@ fn share_hint(ui: &mut Ui, c: Colors, state: &UiState, requested: bool) {
         (false, true, _) => ("Изменение ещё не применено.", c.accent),
         (false, false, _) => ("Все окна VOID скрыты на снимках экрана и в трансляциях.", c.sub),
     };
-    ui.add(egui::Label::new(RichText::new(text).size(13.).color(color)).wrap());
+    ui.add(egui::Label::new(RichText::new(tr(ui, text)).size(13.).color(color)).wrap());
 }
 
 const REPLAY: [(&str, &str); 2] = [("replay", "Включить повтор"), ("clip", "Сохранить клип")];
@@ -240,7 +245,7 @@ fn group<const N: usize>(
             );
             icon(ui.painter(), b.center(), glyph, 16., fg);
             if let Some(other) = other
-                && response.on_hover_text(hint).clicked()
+                && response.on_hover_text(tr(ui, hint)).clicked()
             {
                 moved = Some((index, other));
             }
@@ -265,7 +270,7 @@ fn widget_button(
         .key(keys.last().map_or("", String::as_str))
         .kind(Kind::Tinted)
         .draw(ui, button, c, "style-overlay")
-        .on_hover_text("В оверлее можно настроить каждый виджет")
+        .on_hover_text(tr(ui, "В оверлее можно настроить каждый виджет"))
         .clicked()
     {
         commands.push(UiCommand::SetOverlay(true));
@@ -290,13 +295,13 @@ fn indicator(ui: &mut Ui, c: Colors, cfg: &mut void_core::Settings) -> bool {
                         .selectable_value(
                             &mut cfg.indicator_corner,
                             u8::try_from(corner).unwrap_or(1),
-                            name,
+                            tr(ui, name),
                         )
                         .changed();
                 }
             });
             ui.horizontal(|ui| {
-                ui.label("Непрозрачность");
+                ui.label(tr(ui, "Непрозрачность"));
                 changed |= ui
                     .add(egui::Slider::new(&mut cfg.indicator_opacity, 20..=100).suffix("%"))
                     .changed();
@@ -316,6 +321,9 @@ pub fn render(ui: &mut Ui, state: &UiState, commands: &mut Vec<UiCommand>) {
     let c = theme::colors(&cfg.theme, &cfg.accent);
     heading(ui, "Стиль интерфейса", c);
     let mut changed = themes(ui, c, &mut cfg.theme, &cfg.accent);
+    ui.add_space(8.);
+    changed |=
+        select(ui, c, "Язык / Language", &mut cfg.language, void_core::locale::Language::OPTIONS);
     ui.add_space(6.);
     card(ui, c, |ui| {
         ui.spacing_mut().item_spacing.y = 10.;
@@ -353,7 +361,7 @@ pub fn render(ui: &mut Ui, state: &UiState, commands: &mut Vec<UiCommand>) {
         if Action::new("Проверить", "bell")
             .kind(kind)
             .draw(ui, test, c, "test-notice")
-            .on_hover_text("Показать пробное уведомление")
+            .on_hover_text(tr(ui, "Показать пробное уведомление"))
             .clicked()
             && cfg.notifications
         {
@@ -393,7 +401,7 @@ pub fn render(ui: &mut Ui, state: &UiState, commands: &mut Vec<UiCommand>) {
     changed |= indicator(ui, c, &mut cfg);
     divider(ui, c);
     ui.label(
-        RichText::new(concat!("VOID // REPLAY · Версия ", env!("CARGO_PKG_VERSION")))
+        RichText::new(tr(ui, concat!("VOID // REPLAY · Версия ", env!("CARGO_PKG_VERSION"))))
             .size(13.)
             .color(c.sub),
     );

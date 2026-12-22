@@ -188,9 +188,19 @@ try {
     foreach ($name in 'msvcp140.dll','vcruntime140.dll','vcruntime140_1.dll') {
         Copy-Item -LiteralPath (Join-Path $crt $name) -Destination $destination -Force
     }
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'crates/ui/fonts/OFL.txt') -Destination (Join-Path $notices 'VoidSC-OFL.txt') -Force
     Copy-Item -LiteralPath (Join-Path $ffRoot 'LICENSE.txt') -Destination (Join-Path $notices 'FFmpeg-LICENSE.txt') -Force
     foreach ($doc in 'README.md','TESTS.md','VERSIONING.md','THIRD-PARTY.md') {
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot $doc) -Destination $destination -Force
+    }
+    foreach ($subdir in 'dox','assets') {
+        [void][IO.Directory]::CreateDirectory((Join-Path $destination $subdir))
+    }
+    foreach ($code in 'ru','en','zh-CN','fa') {
+        $ext = if ($code -eq 'ru') { 'png' } else { 'svg' }
+        foreach ($item in "dox/$code.md","assets/widgets-$code.$ext") {
+            Copy-Item -LiteralPath (Join-Path $PSScriptRoot $item) -Destination (Join-Path $destination $item) -Force
+        }
     }
     Copy-VoidCrateNotices $notices
     $version = & (Join-Path $destination 'ffmpeg.exe') -version

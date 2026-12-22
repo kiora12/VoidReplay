@@ -214,6 +214,7 @@ impl VoidApp {
                 }
                 Ok(Event::CheckLastEdit) if client.diagnostic => {
                     let mut cfg = self.settings.clone();
+                    "fa".clone_into(&mut cfg.language);
                     if let Some(key) = cfg.keys.last_mut() {
                         *key = "Alt+V".into();
                     }
@@ -225,6 +226,7 @@ impl VoidApp {
                     client.send(Request::Checked(
                         win::find_overlay().is_some(),
                         win::desktop::panel_hidden(),
+                        self.settings.language.clone(),
                     ))?;
                 }
                 Ok(Event::CheckClip) if client.diagnostic => {

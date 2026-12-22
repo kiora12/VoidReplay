@@ -17,9 +17,14 @@ pub(crate) fn label(
     color: C,
 ) -> Rect {
     let font = if strong { FontId::monospace(size) } else { FontId::proportional(size) };
-    ui.painter().text(at, anchor, text, font, color)
+    ui.painter().text(at, anchor, crate::locale::display(ui.ctx(), text), font, color)
 }
 pub(crate) fn clipped(ui: &Ui, rect: Rect, text: &str, size: f32, strong: bool, color: C) {
+    clipped_raw(ui, rect, &crate::locale::language(ui.ctx()).text(text), size, strong, color);
+}
+
+/// Paths, file titles and source names are user data, not translation keys.
+pub(crate) fn clipped_raw(ui: &Ui, rect: Rect, text: &str, size: f32, strong: bool, color: C) {
     let font = if strong { FontId::monospace(size) } else { FontId::proportional(size) };
     let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font, color);
     job.wrap.max_rows = 1;
@@ -154,7 +159,7 @@ impl<'a> Action<'a> {
             26.
         };
         let w = |text: &str, font: FontId| {
-            ui.painter().layout_no_wrap(text.to_owned(), font, fg).size().x
+            ui.painter().layout_no_wrap(crate::locale::display(ui.ctx(), text), font, fg).size().x
         };
         let text = w(self.name, FontId::monospace(size));
         let mut kw =

@@ -276,7 +276,18 @@ impl VoidApp {
         let (remote, state) =
             bootstrap.map_or((None, None), |(client, state, _)| (Some(client), Some(state)));
         let settings = state.as_ref().map_or_else(
-            || Settings::with_default_dir(data_dir().join("clips").to_string_lossy().into_owned()),
+            || {
+                let mut cfg = Settings::with_default_dir(
+                    data_dir().join("clips").to_string_lossy().into_owned(),
+                );
+                if diagnostic.is_some()
+                    && let Ok(code) = std::env::var("VOID_TEST_LANGUAGE")
+                    && void_core::locale::Language::OPTIONS.iter().any(|&(id, _)| id == code)
+                {
+                    cfg.language = code;
+                }
+                cfg
+            },
             |snap| snap.settings.clone(),
         );
         let (tx, results) = bounded(128);
@@ -933,7 +944,9 @@ impl VoidApp {
             }
             UiCommand::PickFolder => {
                 let owner = if self.overlay { self.overlay_window } else { self.panel };
-                if let Some(dir) = win::folder::pick(owner, Path::new(&self.settings.dir)) {
+                if let Some(dir) =
+                    win::folder::pick(owner, Path::new(&self.settings.dir), &self.settings.language)
+                {
                     self.choose_root(&dir)?;
                 }
             }
@@ -941,7 +954,7 @@ impl VoidApp {
                 let client =
                     self.remote.as_ref().context("Обновление недоступно в режиме проверки")?;
                 let owner = if self.overlay { self.overlay_window } else { self.panel };
-                if let Some(path) = win::folder::pick_update(owner) {
+                if let Some(path) = win::folder::pick_update(owner, &self.settings.language) {
                     client.send(Request::Update(void_core::updates::Action::Local(path)))?;
                 }
             }
@@ -1079,7 +1092,7 @@ impl VoidApp {
         let mode = i32::from(self.status.replay)
             + 2 * i32::from(self.status.recording)
             + 4 * i32::from(self.status.paused);
-        win::set_tray_mode(mode);
+        win::set_tray_mode(mode, &self.settings.language);
         self.poll_tray_actions(ctx);
         if let Err(err) = self.sync_sharing() {
             self.message = err.to_string();
@@ -1334,7 +1347,9 @@ impl eframe::App for VoidApp {
         let thumbs = Arc::downgrade(&self.thumbs);
         let render_state = self.render_state.clone();
         let builder = egui::ViewportBuilder::default()
-            .with_title("VOID · Оверлей")
+            .with_title(
+                void_core::locale::Language::from_code(&self.settings.language).overlay_title(),
+            )
             .with_transparent(true)
             .with_decorations(false)
             .with_resizable(false)
