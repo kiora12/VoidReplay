@@ -54,6 +54,8 @@ pub struct Settings {
     pub potato: bool,
     pub before: i64,
     pub notifications: bool,
+    /// Only an explicit opt-in permits periodic requests to GitHub.
+    pub check_updates: bool,
     pub dir: String,
     pub keys: [String; 5],
     pub global: bool,
@@ -105,6 +107,7 @@ impl Settings {
             potato: false,
             before: 30,
             notifications: true,
+            check_updates: false,
             dir,
             keys: ["PgDn", "F9", "Shift+F9", "F10", "Ctrl+Alt+V"].map(String::from),
             global: false,

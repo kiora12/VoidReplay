@@ -2,6 +2,13 @@
 /dist/
 /build/
 /deps/
+*.dpapi
+*.pfx
+*.p12
+*.key
+*.pem
+*.pk8
+*.pkcs8
 *.partial.mp4
 *.pdb
 *.obj

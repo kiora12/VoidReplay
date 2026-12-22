@@ -5,6 +5,18 @@ use void_core::WindowHandle;
 #[must_use]
 pub fn pick(owner: WindowHandle, start: &Path) -> Option<PathBuf> {
     let dialog = rfd::FileDialog::new().set_title("Папка записей VOID").set_directory(start);
+    owned_dialog(owner, dialog)?.pick_folder()
+}
+
+#[must_use]
+pub fn pick_update(owner: WindowHandle) -> Option<PathBuf> {
+    let dialog = rfd::FileDialog::new()
+        .set_title("Выберите VoidReplay-update.json рядом с пакетом обновления")
+        .add_filter("Описание выпуска VOID", &["json"]);
+    owned_dialog(owner, dialog)?.pick_file()
+}
+
+fn owned_dialog(owner: WindowHandle, dialog: rfd::FileDialog) -> Option<rfd::FileDialog> {
     #[cfg(windows)]
     {
         use raw_window_handle::{
@@ -37,11 +49,11 @@ pub fn pick(owner: WindowHandle, start: &Path) -> Option<PathBuf> {
         if thread != unsafe { GetCurrentThreadId() } {
             return None;
         }
-        dialog.set_parent(&Parent(raw)).pick_folder()
+        Some(dialog.set_parent(&Parent(raw)))
     }
     #[cfg(not(windows))]
     {
         let _ = owner;
-        dialog.pick_folder()
+        Some(dialog)
     }
 }

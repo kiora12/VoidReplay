@@ -147,6 +147,7 @@ impl VoidApp {
             self.settings = state.settings;
         }
         self.message = state.message;
+        self.update = state.update;
         self.status = state.status;
         // An opening viewport already gets a source scan from new() or
         // set_visible(). Do not immediately enqueue a second enumeration.

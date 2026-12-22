@@ -310,9 +310,8 @@ pub fn render(ui_state: &mut VoidUi, ui: &mut Ui, state: &UiState, commands: &mu
     ui.add_space(4.);
     Frame::new()
         .fill(c.card)
-        .stroke(Stroke::new(1., c.line))
         .corner_radius(c.radius)
-        .inner_margin(egui::Margin::symmetric(24, 0))
+        .inner_margin(egui::Margin::symmetric(25, 1))
         .show(ui, |ui| {
             for (idx, (action, current)) in ACTIONS.iter().zip(&cfg.keys).enumerate() {
                 let (row, _) =

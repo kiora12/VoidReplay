@@ -224,6 +224,7 @@ struct VoidApp {
     filter_windows: Vec<WindowHandle>,
     border_permission: Option<Receiver<bool>>,
     autostart: bool,
+    update: void_core::updates::View,
     partials: Vec<PathBuf>,
     session: Option<Session>,
     status: Status,
@@ -292,6 +293,7 @@ impl VoidApp {
             filter_windows: Vec::new(),
             border_permission: None,
             autostart: TEST_DATA.get().is_none() && win::autostart::get().unwrap_or(false),
+            update: void_core::updates::View::default(),
             partials: Vec::new(),
             session: None,
             status: Status::default(),
@@ -849,6 +851,7 @@ impl VoidApp {
         let Some(client) = &self.remote else { return Ok(false) };
         let request = match cmd {
             UiCommand::TestNotice => Request::Message("Уведомления включены".into()),
+            UiCommand::Update(action) => Request::Update(action.clone()),
             UiCommand::ShareClip { path, start, end, edit } => {
                 Request::Share(path.clone(), *start, *end, *edit)
             }
@@ -932,6 +935,14 @@ impl VoidApp {
                 let owner = if self.overlay { self.overlay_window } else { self.panel };
                 if let Some(dir) = win::folder::pick(owner, Path::new(&self.settings.dir)) {
                     self.choose_root(&dir)?;
+                }
+            }
+            UiCommand::PickUpdate => {
+                let client =
+                    self.remote.as_ref().context("Обновление недоступно в режиме проверки")?;
+                let owner = if self.overlay { self.overlay_window } else { self.panel };
+                if let Some(path) = win::folder::pick_update(owner) {
+                    client.send(Request::Update(void_core::updates::Action::Local(path)))?;
                 }
             }
             UiCommand::Thumbnail(path) => {
@@ -1206,6 +1217,7 @@ impl VoidApp {
             exporting: self.exporting,
             sharing_active: self.sharing_active,
             autostart: self.autostart,
+            update: self.update.clone(),
             playback: self.playback(),
         }
     }

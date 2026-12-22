@@ -189,7 +189,7 @@ def build(payload, target, work):
             shutil.copyfile(path, source)
         entries.append((str(source), key))
         add("File", (key, "c"+folders[rel.parent], f"F{i:06}|{path.name}",
-                     path.stat().st_size, VERSION + ".0" if key == "VoidExe" else None, None, 512, i))
+                     path.stat().st_size, VERSION + ".0" if rel.as_posix() in ("VoidReplay.exe", "VoidUpdate.exe") else None, None, 512, i))
     wizard(db)
     steps = {"InstallValidate","InstallInitialize","CostInitialize","FileCost","CostFinalize",
              "ProcessComponents","RemoveFiles","RemoveShortcuts","InstallFiles","CreateShortcuts",
@@ -215,10 +215,11 @@ if __name__ == "__main__":
     parser.add_argument("out", type=Path)
     args = parser.parse_args()
     base = args.dist.resolve()
-    for file in ("VoidReplay.exe", "ffmpeg.exe", "ffprobe.exe", "THIRD-PARTY.md", "licenses"):
+    for file in ("VoidReplay.exe", "VoidUpdate.exe", "ffmpeg.exe", "ffprobe.exe", "THIRD-PARTY.md", "licenses"):
         if not (base / file).exists():
             raise SystemExit("Missing " + file)
     verify_executable(base / "VoidReplay.exe")
+    verify_executable(base / "VoidUpdate.exe")
     if args.out.exists() or args.out.resolve().is_relative_to(base):
         raise SystemExit("Choose a new MSI path outside dist")
     with tempfile.TemporaryDirectory() as work:

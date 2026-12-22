@@ -6,7 +6,7 @@ use crate::{
     icons::icon,
     theme::{Colors, RED, colors},
 };
-use egui::{Align2, Color32 as C, Rect, Sense, Shape, Stroke, Ui, pos2, vec2};
+use egui::{Align2, Color32 as C, Rect, Sense, Shape, Ui, pos2, vec2};
 use void_core::{CaptureCommand as Cmd, Settings, Source};
 
 const AUTO_LABEL: &str = "Автоопределение игры";
@@ -115,13 +115,7 @@ pub(crate) fn source(
     };
     let glyph = area.left_center() + vec2(17., 0.);
     if compact {
-        ui.painter().rect(
-            area,
-            10,
-            C::from_black_alpha(28),
-            Stroke::new(1., c.line),
-            egui::StrokeKind::Inside,
-        );
+        ui.painter().rect_filled(area, 10, C::from_black_alpha(34));
     } else {
         ui.painter().rect_filled(
             Rect::from_center_size(glyph, vec2(36., 36.)),

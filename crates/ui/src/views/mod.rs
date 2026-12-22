@@ -13,3 +13,4 @@ pub mod hotkeys;
 pub mod overlay;
 pub mod quality;
 pub mod style;
+pub mod updates;

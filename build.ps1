@@ -12,7 +12,8 @@ $env:CARGO_TARGET_DIR = 'D:\Build\void-target'
 [CmdletBinding()]
 param(
     [ValidateNotNullOrEmpty()][string]$OutDir = (Join-Path $PSScriptRoot 'dist'),
-    [switch]$SkipBuild
+    [switch]$SkipBuild,
+    [switch]$RemapPaths
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -22,6 +23,7 @@ $sha = 'A0191B4FEFE52E6F80478B59A81C04FF00EFF0A61533211DF8BC9FABE6E84088'
 $destination = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutDir)
 $originalFF = $env:FFMPEG_DIR
 $originalTarget = $env:CARGO_TARGET_DIR
+$originalFlags = $env:CARGO_ENCODED_RUSTFLAGS
 $ffRoot = if ($originalFF) { $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($originalFF) }
           else { Join-Path $PSScriptRoot 'deps\ffmpeg' }
 $target = if ($originalTarget) { $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($originalTarget) }
@@ -140,10 +142,24 @@ try {
     $bin = Join-Path $ffRoot 'bin'
     $release = Join-Path $target 'release'
     $app = Join-Path $release 'void-replay.exe'
+    $updater = Join-Path $release 'void-updates.exe'
     $crt = Find-VoidCrt
+    if ($RemapPaths -and $SkipBuild) { throw 'Замена путей требует новой компиляции. Уберите -SkipBuild.' }
+    if ($RemapPaths) {
+        # Encoded flags keep paths with spaces intact. rustc uses the last matching prefix.
+        $flags = @()
+        if ($originalFlags) { $flags += $originalFlags }
+        elseif ($env:RUSTFLAGS) { $flags += $env:RUSTFLAGS.Trim() -split '\s+' }
+        $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE '.cargo' }
+        $flags += "--remap-path-prefix=$env:USERPROFILE=profile"
+        $flags += "--remap-path-prefix=$cargoHome=cargo"
+        $flags += "--remap-path-prefix=$PSScriptRoot=VoidReplay"
+        $flags += "--remap-path-prefix=$target=target"
+        $env:CARGO_ENCODED_RUSTFLAGS = $flags -join [char]31
+    }
     if (!$SkipBuild) {
         Write-Host 'Собираю VoidReplay в режиме Release…'
-        & cargo build --release --locked
+        & cargo build --release --locked -p void-replay -p void-updates
         if ($LASTEXITCODE -ne 0) { throw "Ошибка cargo build, код $LASTEXITCODE." }
     }
     if (!(Test-Path -LiteralPath $app -PathType Leaf)) { throw "Нет файла $app. Сначала выполните сборку без -SkipBuild." }
@@ -151,6 +167,10 @@ try {
     $manifest = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'Cargo.toml'))
     $expected = [regex]::Match($manifest, '(?ms)^\[workspace\.package\]\s*(?:[^\[]*?)^version\s*=\s*"(\d+\.\d+\.\d+)"').Groups[1].Value
     $info = [Diagnostics.FileVersionInfo]::GetVersionInfo($app)
+    $upInfo = [Diagnostics.FileVersionInfo]::GetVersionInfo($updater)
+    if ($upInfo.ProductVersion -ne $expected -or $upInfo.FileVersion -ne $expected) {
+        throw "Версия VoidUpdate.exe не совпадает с Cargo.toml ($expected). Повторите сборку без -SkipBuild."
+    }
     if (!$expected -or $info.ProductVersion -ne $expected -or $info.FileVersion -ne $expected) {
         throw "Версия EXE ($($info.ProductVersion)) не совпадает с Cargo.toml ($expected). Повторите сборку без -SkipBuild."
     }
@@ -158,6 +178,7 @@ try {
     $notices = Join-Path $destination 'licenses'
     [void][IO.Directory]::CreateDirectory($notices)
     Copy-Item -LiteralPath $app -Destination (Join-Path $destination 'VoidReplay.exe') -Force
+    Copy-Item -LiteralPath $updater -Destination (Join-Path $destination 'VoidUpdate.exe') -Force
     foreach ($file in (Get-ChildItem -LiteralPath $bin -File -Filter '*.dll')) {
         Copy-Item -LiteralPath $file.FullName -Destination $destination -Force
     }
@@ -181,5 +202,6 @@ try {
 } finally {
     $env:FFMPEG_DIR = $originalFF
     $env:CARGO_TARGET_DIR = $originalTarget
+    $env:CARGO_ENCODED_RUSTFLAGS = $originalFlags
     Pop-Location
 }

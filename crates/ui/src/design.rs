@@ -29,15 +29,10 @@ pub(crate) fn clipped(ui: &Ui, rect: Rect, text: &str, size: f32, strong: bool, 
     ui.painter().galley(rect.left_center() - vec2(0., g.size().y / 2.), g, color);
 }
 pub(crate) fn card(ui: &mut Ui, c: Colors, body: impl FnOnce(&mut Ui)) {
-    Frame::new()
-        .fill(c.card)
-        .stroke(Stroke::new(1., c.line))
-        .corner_radius(c.radius)
-        .inner_margin(18)
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            body(ui);
-        });
+    Frame::new().fill(c.card).corner_radius(c.radius).inner_margin(19).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        body(ui);
+    });
 }
 pub(crate) fn toggle(ui: &mut Ui, on: &mut bool, accent: C) -> bool {
     let (r, mut resp) = ui.allocate_exact_size(vec2(42., 24.), Sense::click());
@@ -73,7 +68,7 @@ pub(crate) fn logo(ui: &Ui, r: Rect, c: Colors) {
     }
 }
 pub(crate) fn shell(ui: &Ui, r: Rect, c: Colors) {
-    ui.painter().rect(r, c.radius, c.card, Stroke::new(1., c.line), StrokeKind::Inside);
+    ui.painter().rect_filled(r, c.radius, c.card);
 }
 pub(crate) fn hit(
     ui: &Ui,
@@ -133,19 +128,13 @@ impl<'a> Action<'a> {
     ) -> Response {
         let enabled = !matches!(self.kind, Kind::Disabled);
         let resp = hit(ui, r, id, enabled);
-        let (mut bg, fg, line) = match self.kind {
-            Kind::Primary => (c.accent, if c.fg == INK { C::WHITE } else { INK }, C::TRANSPARENT),
-            Kind::Danger => (
-                super::theme::RED.gamma_multiply(0.12),
-                super::theme::RED,
-                super::theme::RED.gamma_multiply(0.22),
-            ),
-            Kind::Ghost => (C::TRANSPARENT, c.sub, C::TRANSPARENT),
-            Kind::Tinted => (c.accent.gamma_multiply(0.1), c.accent, c.accent.gamma_multiply(0.18)),
-            Kind::Disabled => {
-                (c.fg.gamma_multiply(0.025), c.sub.gamma_multiply(0.63), c.fg.gamma_multiply(0.045))
-            }
-            Kind::Normal => (c.fg.gamma_multiply(0.05), c.fg, c.line),
+        let (mut bg, fg) = match self.kind {
+            Kind::Primary => (c.accent, if c.fg == INK { C::WHITE } else { INK }),
+            Kind::Danger => (super::theme::RED.gamma_multiply(0.12), super::theme::RED),
+            Kind::Ghost => (C::TRANSPARENT, c.sub),
+            Kind::Tinted => (c.accent.gamma_multiply(0.13), c.accent),
+            Kind::Disabled => (c.fg.gamma_multiply(0.025), c.sub.gamma_multiply(0.63)),
+            Kind::Normal => (c.fg.gamma_multiply(0.07), c.fg),
         };
         if resp.hovered() && enabled {
             bg = if matches!(self.kind, Kind::Primary) {
@@ -155,7 +144,7 @@ impl<'a> Action<'a> {
             };
         }
         let rr = if resp.is_pointer_button_down_on() && enabled { r.shrink(1.) } else { r };
-        ui.painter().rect(rr, 11, bg, Stroke::new(1., line), StrokeKind::Inside);
+        ui.painter().rect_filled(rr, 11, bg);
         let size = (r.height() * 0.36).clamp(12., 14.);
         let gap = if self.icon.is_empty() {
             0.
@@ -216,27 +205,66 @@ pub(crate) fn meter(ui: &Ui, r: Rect, ratio: f32, n: u16, active: C, empty: C) {
     }
 }
 pub(crate) fn glass(ui: &Ui, bounds: Rect, from: C, to: C, radius: u8) {
+    gradient(ui, bounds, from, to, radius, 1., 1.);
+}
+
+/// The native blur lives inside the rounded panel. Blend from solid glass
+/// to the chosen opacity only where that backing surface is present.
+pub(crate) fn backed_glass(ui: &Ui, bounds: Rect, from: C, to: C, opacity: f32, scale: f32) {
+    gradient(ui, bounds, from, to, 22, opacity, scale);
+}
+
+fn gradient(ui: &Ui, bounds: Rect, from: C, to: C, radius: u8, opacity: f32, scale: f32) {
+    const STEPS: u8 = 12;
+    if !bounds.is_positive() {
+        return;
+    }
     let mut mesh = egui::Mesh::default();
     let rad = f32::from(radius).min(bounds.height() / 2.).min(bounds.width() / 2.);
+    // The mesh has no egui shape antialiasing. Fade the fill itself across
+    // one physical pixel at the edge, without adding a separate rim color.
+    let pixels = (ui.ctx().pixels_per_point() * scale).max(0.1);
+    let aa = (0.5 / pixels).min(rad);
+    // Pane::position in platform-win insets its rectangle by ceil(0.3 * radius).
+    // Allow two physical pixels for the independent HRGN and DPI rounding.
+    let inset = (((rad * pixels).round() * 0.3).ceil() + 2.) / pixels;
+    let covered = opacity < 1. && inset < rad;
+    let stride = if covered { 4_u32 } else { 2 };
     let rad2 = vec2(rad, rad);
     let inner = bounds.shrink2(rad2);
-    mesh.colored_vertex(bounds.center(), mix(from, to, 0.5));
+    mesh.colored_vertex(bounds.center(), mix(from, to, 0.5).gamma_multiply(opacity));
     for (i, corner) in (0_u8..).zip([
         inner.right_bottom(),
         inner.left_bottom(),
         inner.left_top(),
         inner.right_top(),
     ]) {
-        for j in 0_u8..=12 {
-            let angle = (f32::from(i) + f32::from(j) / 12.) * std::f32::consts::FRAC_PI_2;
-            let point = corner + vec2(angle.cos(), angle.sin()) * rad;
+        for j in 0..=STEPS {
+            let angle =
+                (f32::from(i) + f32::from(j) / f32::from(STEPS)) * std::f32::consts::FRAC_PI_2;
+            let normal = vec2(angle.cos(), angle.sin());
+            let point = corner + normal * rad;
             let weight = ((point.x - bounds.left()) / bounds.width())
                 .mul_add(0.66, (point.y - bounds.top()) / bounds.height() * 0.34);
-            mesh.colored_vertex(point, mix(from, to, weight));
+            let color = mix(from, to, weight);
+            if covered {
+                let fade = (inset + 10.).min(rad);
+                mesh.colored_vertex(point - normal * fade, color.gamma_multiply(opacity));
+                mesh.colored_vertex(point - normal * inset, color);
+            }
+            mesh.colored_vertex(point - normal * aa, color);
+            mesh.colored_vertex(point + normal * aa, C::TRANSPARENT);
         }
     }
-    for k in 1..=52 {
-        mesh.add_triangle(0, k, if k == 52 { 1 } else { k + 1 });
+    let count = 4 * (u32::from(STEPS) + 1);
+    for i in 0..count {
+        let k = i * stride + 1;
+        let next = (i + 1) % count * stride + 1;
+        mesh.add_triangle(0, k, next);
+        for j in 0..stride - 1 {
+            mesh.add_triangle(k + j, k + j + 1, next + j);
+            mesh.add_triangle(next + j, k + j + 1, next + j + 1);
+        }
     }
     ui.painter().add(Shape::mesh(mesh));
 }

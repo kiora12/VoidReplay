@@ -25,13 +25,14 @@ const HEIGHTS: [f32; 5] = [56., 317., 234., 274., 275.];
 const ALL: usize = NAMES.len();
 const WIDGET_KEYS: [&str; ALL] = ["toolbar", "capture", "audio", "clips", "quality"];
 const PAGE: &str = "void-overlay-page";
-const PAGES: [(Tab, &str, &str); 6] = [
+const PAGES: [(Tab, &str, &str); 7] = [
     (Tab::Home, "screen", "Захват"),
     (Tab::Gallery, "gallery", "Галерея"),
     (Tab::Quality, "tune", "Видео"),
     (Tab::Audio, "wave", "Звук"),
     (Tab::Hotkeys, "keyboard", "Клавиши"),
     (Tab::Style, "palette", "Оформление"),
+    (Tab::Updates, "download", "Обновления"),
 ];
 const BAR_OPACITY: f32 = 85.;
 const CARD_OPACITY: f32 = 79.;
@@ -222,52 +223,17 @@ fn overlay_colors(w: &Widget, s: &Settings) -> Colors {
     c
 }
 
-fn draw_panel(ui: &Ui, r: Rect, w: &Widget, c: Colors, reduced: bool) {
+fn draw_panel(ui: &Ui, r: Rect, w: &Widget, c: Colors, reduced: bool, blur: bool, scale: f32) {
     let opacity = w.opacity * 0.01;
     let matte = w.material == "matte" || reduced;
-    let base = theme::mix(c.bg, c.fg, if matte { 0.006 } else { 0. });
-    if matte {
+    let base = if matte { theme::mix(c.bg, c.fg, 0.006) } else { c.bg };
+    let from = if matte { base } else { theme::mix(base, c.accent, 0.06) };
+    if blur {
+        design::backed_glass(ui, r, from, base, opacity, scale);
+    } else if matte {
         ui.painter().rect_filled(r, 22, base.gamma_multiply(opacity));
     } else {
-        let from = theme::mix(base, c.accent, 0.06);
         design::glass(ui, r, from.gamma_multiply(opacity), base.gamma_multiply(opacity), 22);
-    }
-    ui.painter().rect_stroke(
-        r,
-        22,
-        Stroke::new(1.2, c.fg.gamma_multiply(if matte { 0.13 } else { 0.24 })),
-        StrokeKind::Inside,
-    );
-    if !matte {
-        // Thin fixed highlights on the glass rim. No extra textures or idle redraws.
-        let glint = theme::mix(c.accent, C::WHITE, 0.68);
-        let start = r.left() + 25.;
-        let span = (r.width() - 50.) * 0.52;
-        for i in 0_u8..12 {
-            let t = f32::from(i) / 12.;
-            let left = t.mul_add(span, start);
-            ui.painter().hline(
-                left..=left + span / 12.,
-                r.top() + 1.,
-                Stroke::new(1.3, glint.gamma_multiply(opacity * (1. - t) * 0.46)),
-            );
-            ui.painter().hline(
-                span.mul_add(-(t + 1. / 12.), r.right() - 25.)..=span.mul_add(-t, r.right() - 25.),
-                r.bottom() - 1.,
-                Stroke::new(1., c.accent.gamma_multiply(opacity * (1. - t) * 0.33)),
-            );
-        }
-        ui.painter().hline(
-            r.x_range().shrink(23.),
-            r.top() + 1.,
-            Stroke::new(1., C::from_white_alpha(36)),
-        );
-        ui.painter().rect_stroke(
-            r.shrink(2.),
-            20,
-            Stroke::new(1., c.accent.gamma_multiply(0.09)),
-            StrokeKind::Inside,
-        );
     }
 }
 
@@ -425,12 +391,10 @@ fn nav(
 ) {
     let b = Rect::from_min_size(r.left_bottom() + vec2(18., -54.), vec2(r.width() - 36., 36.));
     let resp = hit(ui, b, ("go", title), true);
-    ui.painter().rect(
+    ui.painter().rect_filled(
         b,
         10,
-        c.accent.gamma_multiply(if resp.hovered() { 0.19 } else { 0.09 }),
-        Stroke::new(1., c.accent.gamma_multiply(0.2)),
-        StrokeKind::Inside,
+        c.accent.gamma_multiply(if resp.hovered() { 0.19 } else { 0.11 }),
     );
     icon(ui.painter(), b.left_center() + vec2(19., 0.), g, 17., c.accent);
     label(ui, b.left_center() + vec2(35., 0.), Align2::LEFT_CENTER, title, 13.5, true, c.accent);
@@ -807,6 +771,16 @@ fn entrance(elapsed: f32, i: usize) -> f32 {
 }
 
 impl VoidUi {
+    fn pane_for(&self, widget: Option<usize>) -> bool {
+        self.widget_blur()
+            && !self.reduced_effects
+            && widget.is_none_or(|i| {
+                let limit = if i == 0 { BAR_OPACITY } else { CARD_OPACITY };
+                !self.overlay_drag.as_ref().is_some_and(|d| d.moving(i))
+                    && self.overlay_layout.get(i).opacity >= limit
+            })
+    }
+
     #[must_use]
     pub const fn widget_blur(&self) -> bool {
         self.overlay_layout.widgets_only
@@ -885,16 +859,7 @@ impl VoidUi {
                     if !g.get(id)?.all_entries().any(|s| !matches!(&s.shape, egui::Shape::Noop)) {
                         return None;
                     }
-                    if self.widget_blur()
-                        && !self.reduced_effects
-                        && widgets.iter().position(|v| *v == id.id).is_none_or(|i| {
-                            if self.overlay_drag.as_ref().is_some_and(|d| d.moving(i)) {
-                                return false;
-                            }
-                            let min_opacity = if i == 0 { BAR_OPACITY } else { CARD_OPACITY };
-                            self.overlay_layout.get(i).opacity >= min_opacity
-                        })
-                    {
+                    if self.pane_for(widgets.iter().position(|v| *v == id.id)) {
                         panes.push(rect);
                     }
                     Some(rect)
@@ -988,17 +953,19 @@ fn widgets(app: &mut VoidUi, ctx: &Context, state: &UiState, out: &mut Vec<UiCom
                 ui.multiply_opacity(if moving { reveal * 0.62 } else { reveal });
                 let r = Rect::from_min_size(ui.min_rect().min, size);
                 ui.set_clip_rect(r.expand(9.));
-                draw_panel(ui, r, &w, c, app.reduced_effects);
+                draw_panel(ui, r, &w, c, app.reduced_effects, app.pane_for(Some(i)), scale * zoom);
                 if i == 0 {
                     toolbar(ui, app, r, c, state, out);
                     return;
                 }
                 let bar = Rect::from_min_size(r.min, vec2(r.width(), 50.));
-                ui.painter().hline(bar.x_range(), bar.bottom(), Stroke::new(1., c.line));
-                icon(ui.painter(), bar.left_center() + vec2(27., 0.), glyph, 18., c.accent);
+                let badge =
+                    Rect::from_center_size(bar.left_center() + vec2(31., 2.), vec2(28., 28.));
+                ui.painter().rect_filled(badge, 9, c.accent.gamma_multiply(0.12));
+                icon(ui.painter(), badge.center(), glyph, 17., c.accent);
                 label(
                     ui,
-                    bar.left_center() + vec2(46., 0.),
+                    bar.left_center() + vec2(55., 2.),
                     Align2::LEFT_CENTER,
                     name,
                     15.,
@@ -1006,11 +973,11 @@ fn widgets(app: &mut VoidUi, ctx: &Context, state: &UiState, out: &mut Vec<UiCom
                     c.fg,
                 );
                 if !w.locked {
-                    let handle = Rect::from_min_size(bar.min, vec2(252., 50.));
+                    let handle = Rect::from_min_max(bar.min, bar.right_bottom() - vec2(122., 0.));
                     let drag = ui
                         .interact(handle, id.with("move"), Sense::drag())
-                        .on_hover_cursor(egui::CursorIcon::Grab);
-                    icon(ui.painter(), bar.left_center() + vec2(243., 0.), "grip", 18., c.sub);
+                        .on_hover_cursor(egui::CursorIcon::Grab)
+                        .on_hover_text("Перетащить виджет");
                     if drag.drag_started_by(egui::PointerButton::Primary)
                         && let Some(start) = ctx.input(|input| input.pointer.press_origin())
                     {
@@ -1025,11 +992,11 @@ fn widgets(app: &mut VoidUi, ctx: &Context, state: &UiState, out: &mut Vec<UiCom
                 ]
                 .iter()
                 .enumerate()
-                .zip([99., 63., 27.])
+                .zip([103., 66., 29.])
                 {
                     let b = Rect::from_center_size(
-                        bar.right_center() - vec2(right, 0.),
-                        vec2(32., 32.),
+                        bar.right_center() - vec2(right, -2.),
+                        vec2(34., 34.),
                     );
                     if Action::new("", g)
                         .kind(if j == 1 && w.locked { Kind::Tinted } else { Kind::Ghost })
@@ -1053,6 +1020,16 @@ fn widgets(app: &mut VoidUi, ctx: &Context, state: &UiState, out: &mut Vec<UiCom
         drag.paint(ctx, c, now, app.overlay_layout.animate && !app.reduced_effects);
     }
 }
+fn page_action(width: f32, name: &'static str, glyph: &'static str) -> Action<'static> {
+    if width >= 134. {
+        Action::new(name, glyph)
+    } else if width >= 101. {
+        Action::new(name, "")
+    } else {
+        Action::new("", glyph)
+    }
+}
+
 fn settings_page(app: &mut VoidUi, ctx: &Context, state: &UiState, out: &mut Vec<UiCommand>) {
     let c = colors(&state.settings.theme, &state.settings.accent);
     let screen = ctx.content_rect().shrink(10.);
@@ -1071,8 +1048,11 @@ fn settings_page(app: &mut VoidUi, ctx: &Context, state: &UiState, out: &mut Vec
         let bounds = Rect::from_min_size(ui.min_rect().min, size);
         ui.set_clip_rect(bounds);
         let tint = theme::mix(c.bg, c.accent, 0.075);
-        design::glass(ui, bounds, tint.gamma_multiply(0.98), c.bg.gamma_multiply(0.96), 22);
-        ui.painter().rect_stroke(bounds, 22, Stroke::new(1.2, c.line), StrokeKind::Inside);
+        if app.pane_for(None) {
+            design::backed_glass(ui, bounds, tint, c.bg, 0.97, 1.);
+        } else {
+            design::glass(ui, bounds, tint.gamma_multiply(0.98), c.bg.gamma_multiply(0.96), 22);
+        }
         let bar = Rect::from_min_size(bounds.min, vec2(size.x, 62.));
         ui.painter().hline(bar.x_range(), bar.bottom(), Stroke::new(1., c.line));
         let handle = Rect::from_center_size(bar.left_center() + vec2(23., 0.), vec2(34., 38.));
@@ -1104,14 +1084,10 @@ fn settings_page(app: &mut VoidUi, ctx: &Context, state: &UiState, out: &mut Vec
                     ),
                 vec2(width - 4., 38.),
             );
-            let action = if width >= 134. {
-                Action::new(name, glyph)
-            } else if width >= 101. {
-                Action::new(name, "")
-            } else {
-                Action::new("", glyph)
-            };
-            if action
+            if tab == Tab::Updates && state.update.badge() {
+                ui.painter().circle_filled(button.right_top() + vec2(-5., 5.), 3., c.accent);
+            }
+            if page_action(width, name, glyph)
                 .kind(if app.tab == tab { Kind::Tinted } else { Kind::Ghost })
                 .draw(ui, button, c, ("overlay-tab", i))
                 .on_hover_text(tab.title())
@@ -1203,10 +1179,9 @@ fn edit_widget(app: &mut VoidUi, ctx: &Context, state: &UiState, out: &mut Vec<U
         .backdrop_color(C::TRANSPARENT)
         .frame(
             egui::Frame::new()
-                .inner_margin(21)
+                .inner_margin(22)
                 .corner_radius(22)
-                .fill(theme::mix(c.bg, c.accent, 0.025).gamma_multiply(0.98))
-                .stroke(Stroke::new(1.2, C::from_white_alpha(63))),
+                .fill(theme::mix(c.bg, c.accent, 0.025).gamma_multiply(0.98)),
         )
         .show(ctx, |ui| {
             *ui.visuals_mut() = if c.fg == theme::INK { egui::Visuals::light() } else { egui::Visuals::dark() };
@@ -1574,6 +1549,37 @@ mod tests {
     use super::*;
     use egui::{Event, Key, Modifiers, PointerButton, RawInput};
 
+    #[test]
+    fn widget_edge_covers_the_inset_blur_but_follows_the_opacity_slider() {
+        let rect = Rect::from_min_size(pos2(2., 2.), vec2(372., 317.));
+        for scale in [0.7, 1., 1.29, 1.4, 2.8] {
+            for (opacity, blur) in [(CARD_OPACITY, true), (45., false)] {
+                let ctx = Context::default();
+                let w = Widget { opacity, ..Widget::default() };
+                let frame = ctx.run_ui(RawInput::default(), |ui| {
+                    draw_panel(ui, rect, &w, colors("glass", "blue"), false, blur, scale);
+                });
+                let mut covered = false;
+                for item in &frame.shapes {
+                    if let egui::Shape::Mesh(mesh) = &item.shape {
+                        assert!(mesh.is_valid());
+                        for v in &mesh.vertices {
+                            if !blur {
+                                assert!(v.color.a() <= 116);
+                            }
+                            let distance = (rect.right() - v.pos.x) * scale;
+                            let inset = ((22. * scale).round() * 0.3).ceil();
+                            covered |=
+                                v.color.a() == 255 && distance >= inset && distance <= inset + 3.;
+                        }
+                    }
+                }
+                assert_eq!(covered, blur);
+                frame.drop_without_applying_deltas();
+            }
+        }
+    }
+
     fn frame(
         ctx: &Context,
         app: &mut VoidUi,
@@ -1642,7 +1648,8 @@ mod tests {
         assert!(app.overlay_page);
         assert!(!egui::Popup::is_any_open(&ctx));
         for (i, (tab, _, _)) in PAGES.iter().enumerate() {
-            let x = (f32::from(u16::try_from(i).unwrap()) + 0.5).mul_add(862. / 6., 522.);
+            let x = (f32::from(u16::try_from(i).unwrap()) + 0.5)
+                .mul_add(862. / f32::from(u16::try_from(PAGES.len()).unwrap()), 522.);
             click(&ctx, &mut app, pos2(x, 201.));
             assert_eq!(app.tab, *tab);
             assert!(app.overlay_page);

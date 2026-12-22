@@ -4,7 +4,7 @@ members = ["crates/*"]
 default-members = ["crates/app"]
 
 [workspace.package]
-version = "0.19.1"
+version = "0.20.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 
@@ -16,6 +16,7 @@ void-platform-win = { path = "crates/platform-win" }
 void-storage = { path = "crates/storage" }
 void-engine = { path = "crates/engine" }
 void-ui = { path = "crates/ui" }
+void-updates = { path = "crates/updates" }
 
 # External crates
 anyhow = "1"

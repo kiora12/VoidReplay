@@ -17,6 +17,7 @@ pub mod nal;
 pub mod ring;
 pub mod settings;
 pub mod types;
+pub mod updates;
 
 pub use audio_dsp::{
     AUDIO_BLOCK_FRAMES, AUDIO_SAMPLE_RATE, PcmAlignmentWindow, StereoFrame, StereoLookaheadLimiter,

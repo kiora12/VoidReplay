@@ -23,4 +23,5 @@ void-engine = { workspace = true }
 void-platform-win = { workspace = true }
 void-storage = { workspace = true }
 void-ui = { workspace = true }
+void-updates = { workspace = true }
 zip = { version = "9.2.1", default-features = false }

@@ -29,6 +29,29 @@ pub fn upgrade_portable() -> Result<bool, PlatformError> {
     })
 }
 
+/// Only transfer a link still owned by the running copy to a new sibling.
+#[cfg(windows)]
+pub fn transfer_to(next: std::path::PathBuf) -> Result<(), PlatformError> {
+    imp::run(move || {
+        let current = std::env::current_exe().map_err(imp::error)?;
+        let dir = imp::folder()?;
+        if next.parent().and_then(std::path::Path::parent)
+            == current.parent().and_then(std::path::Path::parent)
+            && next.file_name().is_some_and(|s| s.eq_ignore_ascii_case("VoidReplay.exe"))
+            && next.is_file()
+            && imp::enabled(&dir, &current)?
+        {
+            imp::install(&dir, &next, Some(&current))?;
+        }
+        Ok(())
+    })
+}
+
+#[cfg(not(windows))]
+pub fn transfer_to(_: std::path::PathBuf) -> Result<(), PlatformError> {
+    Err(PlatformError::UnsupportedPlatform)
+}
+
 #[cfg(not(windows))]
 pub const fn get() -> Result<bool, PlatformError> {
     Err(PlatformError::UnsupportedPlatform)
@@ -285,7 +308,7 @@ mod imp {
         install(dir, exe, old.as_deref())
     }
 
-    fn install(dir: &Path, exe: &Path, old: Option<&Path>) -> Result<()> {
+    pub(super) fn install(dir: &Path, exe: &Path, old: Option<&Path>) -> Result<()> {
         let path = dir.join(NAME);
         let staging = Staging::create(dir)?;
         let tmp = staging.0.join(NAME);

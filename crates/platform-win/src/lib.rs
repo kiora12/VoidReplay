@@ -13,6 +13,7 @@ pub mod folder;
 pub mod foreground;
 pub mod game;
 pub mod playback;
+pub mod releases;
 pub mod video;
 
 pub use capture::{CaptureMsg, spawn_audio, spawn_video};

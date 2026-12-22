@@ -47,6 +47,7 @@ void-core = { workspace = true }
 void-media = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_Networking_WinHttp"] }
 windows-collections = "0.3"
 windows = { workspace = true, features = [
     "UI",

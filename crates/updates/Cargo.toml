@@ -1,0 +1,18 @@
+[package]
+name = "void-updates"
+build = "../app/build.rs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow = { workspace = true }
+base64 = "0.22.1"
+dirs = { workspace = true }
+ring = "0.17.14"
+serde = { workspace = true }
+serde_json = { workspace = true }
+zip = { version = "9.2.1", default-features = false, features = ["deflate-flate2-zlib-rs"] }

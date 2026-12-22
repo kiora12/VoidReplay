@@ -34,7 +34,7 @@ fn compiler() -> PathBuf {
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
-    println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=../app/build.rs");
     println!("cargo:rerun-if-changed=../../installer/VoidReplay.ico");
     if env::var("CARGO_CFG_TARGET_OS")? != "windows" || env::var("CARGO_CFG_TARGET_ENV")? != "msvc"
     {
@@ -47,6 +47,12 @@ fn main() -> Result<(), Box<dyn Error>> {
     let minor = env::var("CARGO_PKG_VERSION_MINOR")?.parse::<u8>()?;
     let patch = env::var("CARGO_PKG_VERSION_PATCH")?.parse::<u16>()?;
     let version = env::var("CARGO_PKG_VERSION")?;
+    let binary = env::var("CARGO_PKG_NAME")?;
+    let (description, filename) = match binary.as_str() {
+        "void-replay" => ("VOID // REPLAY", "VoidReplay.exe"),
+        "void-updates" => ("VOID // REPLAY Update", "VoidUpdate.exe"),
+        _ => return Err("Unknown VOID resource target".into()),
+    };
     let dir = PathBuf::from(env::var_os("OUT_DIR").ok_or("missing OUT_DIR")?);
     let src = dir.join("void.rc");
     let obj = dir.join("void.res");
@@ -65,11 +71,11 @@ BEGIN
     BEGIN
         BLOCK "040904b0"
         BEGIN
-            VALUE "FileDescription", "VOID // REPLAY\0"
+            VALUE "FileDescription", "{description}\0"
             VALUE "FileVersion", "{version}\0"
             VALUE "ProductName", "VoidReplay\0"
             VALUE "ProductVersion", "{version}\0"
-            VALUE "OriginalFilename", "VoidReplay.exe\0"
+            VALUE "OriginalFilename", "{filename}\0"
         END
     END
     BLOCK "VarFileInfo"
@@ -91,6 +97,6 @@ END
     if !status.success() {
         return Err(format!("{}: {status}", rc.display()).into());
     }
-    println!("cargo:rustc-link-arg-bin=void-replay={}", obj.display());
+    println!("cargo:rustc-link-arg-bin={binary}={}", obj.display());
     Ok(())
 }

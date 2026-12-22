@@ -20,6 +20,7 @@ use void_storage::StorageError;
 
 mod check;
 mod resume;
+mod updates;
 
 #[cfg(test)]
 mod tests {
@@ -88,6 +89,7 @@ pub(super) enum Request {
     Settings(u64, Box<Settings>, bool),
     Editing(bool),
     Capture(CaptureCommand, i64),
+    Update(void_core::updates::Action),
     Windows { generation: u64, handles: Vec<usize>, overlay: usize, show_id: u64, opening: bool },
     Protected(u64),
     Message(String),
@@ -102,6 +104,7 @@ pub(super) enum Request {
 #[derive(Debug, Serialize, Deserialize)]
 pub(super) struct Snapshot {
     pub settings: Settings,
+    pub update: void_core::updates::View,
     pub live: Option<Settings>,
     pub status: Status,
     pub exporting: bool,
@@ -233,6 +236,9 @@ struct Pending {
 #[expect(clippy::struct_excessive_bools)]
 struct Host {
     settings: Settings,
+    updates: updates::Manager,
+    record_change: Option<Instant>,
+    skip_running_game: bool,
     live: Option<Settings>,
     selected: WindowHandle,
     session: Option<Session>,
@@ -299,6 +305,9 @@ impl Host {
         let (tx, results) = bounded(128);
         Self {
             settings,
+            updates: updates::Manager::new(diagnostic),
+            record_change: None,
+            skip_running_game: false,
             live: None,
             selected: WindowHandle(0),
             session: None,
@@ -338,6 +347,7 @@ impl Host {
         }
         Box::new(Snapshot {
             settings: self.settings.clone(),
+            update: self.updates.view.clone(),
             live: self.live.clone(),
             status,
             exporting: self.exporting,
@@ -758,6 +768,11 @@ impl Host {
     }
 
     fn capture(&mut self, cmd: CaptureCommand, at: i64) -> Result<()> {
+        ensure!(!self.quitting, "VOID завершает работу");
+        if cmd == CaptureCommand::Record {
+            ensure!(!self.updates.installing(), "Дождитесь завершения установки обновления");
+            self.record_change = Some(Instant::now());
+        }
         self.allow_capture(cmd)?;
         if cmd == CaptureCommand::Clip && self.session.is_none() {
             if self.replay.waiting || self.pending.is_some() {
@@ -1012,6 +1027,7 @@ impl Host {
             || self.session.is_some()
             || self.pending.is_some()
             || self.quitting
+            || self.updates.installing()
             || self.diagnostic
         {
             self.windows = None;
@@ -1023,8 +1039,17 @@ impl Host {
             input.request(());
         }
         if let Some(list) = input.result() {
+            // An update restores the replay only. Preserve the separate opt-in
+            // for a future launch of the game without starting a video now.
+            let skip = std::mem::take(&mut self.skip_running_game);
+            if skip && auto_video {
+                self.auto_seen = list
+                    .iter()
+                    .find(|s| !s.monitor && s.path.eq_ignore_ascii_case(&self.auto_path))
+                    .map_or(0, |s| s.pid);
+            }
             if self.replay.waiting {
-                self.restore_replay(&list, auto_video);
+                self.restore_replay(&list, auto_video && !skip);
                 return;
             }
             let mut matching =
@@ -1065,9 +1090,18 @@ impl Host {
         }
         Ok(())
     }
+    fn update_command(&mut self, action: void_core::updates::Action) -> Result<()> {
+        ensure!(!self.diagnostic && !self.quitting, "Обновления недоступны в этом режиме");
+        if matches!(action, void_core::updates::Action::Install) {
+            self.check_restart()?;
+            self.persist()?;
+        }
+        self.updates.command(action)
+    }
     fn request(&mut self, msg: Request) -> Result<()> {
         self.dirty = true;
         match msg {
+            Request::Update(action) => self.update_command(action)?,
             Request::PrepareFullscreen { show_id, viewport } => {
                 self.prepare_fullscreen(show_id, viewport)?;
             }
@@ -1216,9 +1250,45 @@ impl Host {
             }
         }
     }
+    fn check_restart(&self) -> Result<()> {
+        ensure!(
+            !self.status.recording
+                && !self.status.paused
+                && self.pending.is_none()
+                && !self.exporting
+                && self.record_change.is_none_or(|at| at.elapsed() > Duration::from_secs(2)),
+            "Завершите запись и дождитесь сохранения файлов перед обновлением."
+        );
+        Ok(())
+    }
+    fn poll_updates(&mut self) {
+        if self.diagnostic || self.quitting {
+            return;
+        }
+        let had_badge = self.updates.view.badge();
+        self.dirty |=
+            self.updates.poll(self.settings.check_updates, self.status.recording || self.exporting);
+        if !had_badge && self.updates.view.badge() && self.ui.is_none() {
+            self.say(format!(
+                "Доступна версия VOID {} · Откройте «Обновления»",
+                self.updates.view.version
+            ));
+        }
+        if self.updates.ready.is_some() {
+            if let Err(err) = self.check_restart().and_then(|()| self.persist()) {
+                self.updates.fail(&err);
+            } else {
+                self.quitting = true;
+            }
+        }
+    }
     fn tick(&mut self) {
         self.poll_ui();
         self.poll_engine();
+        self.poll_updates();
+        if self.quitting {
+            return;
+        }
         self.auto_record();
         while let Some((index, at)) = win::poll_action() {
             if let Err(e) = self.action(index, at) {
@@ -1250,7 +1320,12 @@ impl Host {
             session.stop();
         }
         self.tx = None;
-        while let Ok(res) = self.results.recv_timeout(Duration::from_secs(60)) {
+        while let Some(res) = if self.updates.ready.is_some() {
+            // Wait for the last export sender to drop before replacing the FFmpeg files.
+            self.results.recv().ok()
+        } else {
+            self.results.recv_timeout(Duration::from_secs(60)).ok()
+        } {
             match res {
                 Ok(text) => log(&text),
                 Err(e) => log(&format!("Ошибка экспорта · {e}")),
@@ -1264,7 +1339,7 @@ pub(super) fn run(args: &[String]) -> Result<()> {
     let diagnostic = kind == Some("--check-host");
     let tray = kind == Some("--tray");
     let overlay = kind == Some("--overlay");
-    let _guard = if diagnostic {
+    let instance = if diagnostic {
         let path = PathBuf::from(args.get(2).context("Укажите папку теста")?)
             .canonicalize()?
             .join(".void-host-test");
@@ -1286,6 +1361,7 @@ pub(super) fn run(args: &[String]) -> Result<()> {
     let _runtime = win::video::recorder_runtime()?;
     let desktop = DesktopGuard::background(diagnostic)?;
     let mut host = Host::new(desktop, diagnostic);
+    host.skip_running_game = tray && args.get(2).is_some_and(|s| s == "--after-update");
     log(&format!(
         "VOID {} · фоновый процесс pid={}",
         env!("CARGO_PKG_VERSION"),
@@ -1309,6 +1385,11 @@ pub(super) fn run(args: &[String]) -> Result<()> {
         if !tray || !host.desktop.ensure_tray() {
             host.open(overlay)?;
         }
+        if host.skip_running_game {
+            let message = updates::startup_message();
+            log(&message);
+            host.say(message);
+        }
         while !host.quitting {
             host.tick();
             let timeout = if host.ui.is_some() {
@@ -1326,5 +1407,10 @@ pub(super) fn run(args: &[String]) -> Result<()> {
     })();
     host.shutdown();
     log("VOID · фоновый процесс завершён");
+    if let Some(restart) = host.updates.ready.take() {
+        drop(host);
+        drop(instance);
+        restart.finish()?;
+    }
     result
 }

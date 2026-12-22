@@ -32,6 +32,7 @@ pub enum Tab {
     Audio,
     Hotkeys,
     Style,
+    Updates,
 }
 
 impl Tab {
@@ -44,6 +45,7 @@ impl Tab {
             Self::Audio => "Звук",
             Self::Hotkeys => "Клавиши",
             Self::Style => "Оформление",
+            Self::Updates => "Обновления",
         }
     }
 }
@@ -149,6 +151,7 @@ pub struct UiState {
     pub exporting: bool,
     pub sharing_active: bool,
     pub autostart: bool,
+    pub update: void_core::updates::View,
     pub playback: Option<Playback>,
 }
 
@@ -161,6 +164,8 @@ pub enum UiCommand {
     UpdateSettings(Box<Settings>),
     SetEditingHotkeys(bool),
     PickFolder,
+    PickUpdate,
+    Update(void_core::updates::Action),
     Thumbnail(PathBuf),
     Scrub(PathBuf, u8),
     AllowBorderless,
@@ -360,7 +365,7 @@ fn render_sidebar(
         }
         ui.painter().add(egui::Shape::mesh(mesh));
     }
-    let small = bounds.width() < 900. || bounds.height() < 615.;
+    let small = bounds.width() < 900. || bounds.height() < 648.;
     let width = if small {
         175.
     } else if settings.layout == "wide" {
@@ -404,6 +409,7 @@ fn render_sidebar(
                 (Tab::Audio, "wave"),
                 (Tab::Hotkeys, "keyboard"),
                 (Tab::Style, "palette"),
+                (Tab::Updates, "download"),
             ] {
                 if tab == Tab::Quality {
                     let gap = if small { 22. } else { 48. };
@@ -439,7 +445,15 @@ fn render_sidebar(
                     true,
                     fg,
                 );
-                if tab == Tab::Gallery && state.free_bytes.is_some_and(|b| b < 2_147_483_648) {
+                if tab == Tab::Updates && state.update.badge() {
+                    ui.painter().circle_filled(
+                        button.right_center() - vec2(13., 0.),
+                        3.5,
+                        palette.accent,
+                    );
+                    resp.clone().on_hover_text(format!("Доступна версия {}", state.update.version));
+                } else if tab == Tab::Gallery && state.free_bytes.is_some_and(|b| b < 2_147_483_648)
+                {
                     ui.painter().circle_filled(
                         button.right_center() - vec2(17., 0.),
                         4.,
@@ -636,6 +650,7 @@ fn render_page(
                 Tab::Audio => views::audio::render(ui, state, cmds),
                 Tab::Hotkeys => views::hotkeys::render(app, ui, state, cmds),
                 Tab::Style => views::style::render(ui, state, cmds),
+                Tab::Updates => views::updates::render(ui, state, c, cmds),
             }
             if !state.message.is_empty() {
                 ui.colored_label(c.accent, &state.message);
@@ -825,6 +840,7 @@ mod tests {
             exporting: false,
             sharing_active: false,
             autostart: false,
+            update: void_core::updates::View::default(),
             playback: None,
         }
     }
@@ -837,7 +853,15 @@ mod tests {
     fn headless_render_smoke_all_tabs_and_overlay() {
         let ctx = Context::default();
         let mut ui_state = VoidUi::new();
-        for tab in [Tab::Home, Tab::Gallery, Tab::Quality, Tab::Audio, Tab::Hotkeys, Tab::Style] {
+        for tab in [
+            Tab::Home,
+            Tab::Gallery,
+            Tab::Quality,
+            Tab::Audio,
+            Tab::Hotkeys,
+            Tab::Style,
+            Tab::Updates,
+        ] {
             ui_state.tab = tab;
             let state = sample_state(false);
             let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
