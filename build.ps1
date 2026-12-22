@@ -168,7 +168,9 @@ try {
         Copy-Item -LiteralPath (Join-Path $crt $name) -Destination $destination -Force
     }
     Copy-Item -LiteralPath (Join-Path $ffRoot 'LICENSE.txt') -Destination (Join-Path $notices 'FFmpeg-LICENSE.txt') -Force
-    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'THIRD-PARTY.md') -Destination $destination -Force
+    foreach ($doc in 'README.md','TESTS.md','VERSIONING.md','THIRD-PARTY.md') {
+        Copy-Item -LiteralPath (Join-Path $PSScriptRoot $doc) -Destination $destination -Force
+    }
     Copy-VoidCrateNotices $notices
     $version = & (Join-Path $destination 'ffmpeg.exe') -version
     if ($LASTEXITCODE -ne 0) { throw 'Проверка ffmpeg.exe завершилась ошибкой. Проверьте комплект DLL.' }

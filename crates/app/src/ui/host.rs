@@ -14,6 +14,7 @@ use std::{
 };
 use void_core::{Budget, CaptureCommand, ProcessId, Settings, Source, WindowHandle};
 use void_engine::{Session, Status, Update};
+use void_platform_win::desktop::FullscreenOrigin;
 use void_platform_win::{DesktopGuard, SingleInstanceGuard};
 use void_storage::StorageError;
 
@@ -46,6 +47,7 @@ mod tests {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub(super) enum Request {
+    PrepareFullscreen { show_id: u64, viewport: usize },
     Settings(u64, Box<Settings>, bool),
     Editing(bool),
     Capture(CaptureCommand, i64),
@@ -76,9 +78,19 @@ pub(super) struct Snapshot {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub(super) enum Event {
-    Hello { overlay: bool, state: Box<Snapshot>, test: Option<PathBuf> },
+    FullscreenPrepared {
+        show_id: u64,
+        viewport: usize,
+        ready: bool,
+    },
+    Hello {
+        overlay: bool,
+        origin: Option<FullscreenOrigin>,
+        state: Box<Snapshot>,
+        test: Option<PathBuf>,
+    },
     State(Box<Snapshot>),
-    Show(bool, u64),
+    Show(bool, u64, Option<FullscreenOrigin>),
     CheckSwitch(bool),
     Protect(u64),
     Hide,
@@ -111,6 +123,7 @@ impl Mode {
 
 struct Frontend {
     process: Child,
+    origin: Option<FullscreenOrigin>,
     pipe: Link<Event, Request>,
     windows: Vec<WindowHandle>,
     generation: u64,
@@ -491,24 +504,26 @@ impl Host {
         if self.quitting {
             return Ok(());
         }
-        if overlay && !self.diagnostic && win::foreground::exclusive_game() {
-            // Even a passive topmost window can make a mode-switching game minimize.
-            // No renderer launch, toast or focus transfer. Keep the hotkeys active.
-            self.message = "Эксклюзивный режим · для оверлея выберите «На весь экран в окне». Горячие клавиши работают.".into();
-            log(&self.message);
-            self.dirty = true;
-            return Ok(());
-        }
+        // A renderer can take a few frames to start. Keep the identity of the
+        // game at the hotkey, so an intervening Alt+Tab cancels this request.
+        let origin =
+            if overlay && !self.diagnostic { win::desktop::fullscreen_origin() } else { None };
         if let Some(ui) = &mut self.ui {
             if ui.closing.is_some() {
                 self.reopen = Some(overlay);
                 return Ok(());
             }
-            if !overlay {
-                win::desktop::allow_foreground(ui.process.id());
+            if !self.diagnostic
+                && (!overlay || origin.is_some())
+                && !win::desktop::allow_foreground(ui.process.id())
+                && origin.is_some()
+            {
+                log("Оверлей · Windows не разрешила передачу фокуса");
+                return Ok(());
             }
             let id = ui.mode.show_id.wrapping_add(1);
-            ui.send(Event::Show(overlay, id))?;
+            ui.send(Event::Show(overlay, id, origin))?;
+            ui.origin = origin;
             ui.mode.show_id = id;
             ui.mode.requested = Some(overlay);
             return Ok(());
@@ -519,11 +534,16 @@ impl Host {
         let pid = process.id();
         win::video::set_ui_process(pid);
         self.invalidate_filter();
-        if !self.diagnostic && !overlay {
-            win::desktop::allow_foreground(pid);
+        // A background request without a user gesture may have no activation
+        // grant. Do not start a fullscreen handoff that we cannot unwind.
+        let permitted =
+            self.diagnostic || (overlay && origin.is_none()) || win::desktop::allow_foreground(pid);
+        if !permitted && origin.is_some() {
+            log("Оверлей · Windows не разрешила передачу фокуса");
         }
         self.ui = Some(Frontend {
             process,
+            origin: origin.filter(|_| permitted),
             pipe,
             windows: Vec::new(),
             generation: 0,
@@ -537,7 +557,7 @@ impl Host {
         log(&format!("UI start pid={pid} overlay={overlay}"));
         let state = self.snapshot();
         if let Some(ui) = &self.ui {
-            ui.send(Event::Hello { overlay, state, test: self.diagnostic.then(data_dir) })?;
+            ui.send(Event::Hello { overlay, origin, state, test: self.diagnostic.then(data_dir) })?;
         }
         Ok(())
     }
@@ -554,6 +574,7 @@ impl Host {
         let exit = old.process.try_wait().ok().flatten();
         let graceful = old.closing.is_some() && exit.is_some_and(|code| code.success());
         drop(old);
+        win::video::finish_fullscreen();
         win::video::set_ui_process(0);
         win::desktop::set_ui_overlay(WindowHandle(0));
         self.invalidate_filter();
@@ -588,6 +609,7 @@ impl Host {
     }
     fn action(&mut self, index: i32, ts: i64) -> Result<()> {
         match index {
+            4 if self.reopen == Some(true) => self.reopen = None,
             4 if self.ui.as_ref().is_some_and(|ui| ui.mode.overlay() && ui.closing.is_none()) => {
                 self.hide();
             }
@@ -936,9 +958,24 @@ impl Host {
             }
         }
     }
+    fn prepare_fullscreen(&self, show_id: u64, viewport: usize) -> Result<()> {
+        if let Some(ui) = &self.ui
+            && ui.mode.show_id == show_id
+            && ui.closing.is_none()
+        {
+            let ready = ui.origin.is_some_and(|game| {
+                win::video::guard_fullscreen(WindowHandle(viewport), ui.process.id(), game)
+            });
+            ui.send(Event::FullscreenPrepared { show_id, viewport, ready })?;
+        }
+        Ok(())
+    }
     fn request(&mut self, msg: Request) -> Result<()> {
         self.dirty = true;
         match msg {
+            Request::PrepareFullscreen { show_id, viewport } => {
+                self.prepare_fullscreen(show_id, viewport)?;
+            }
             Request::Settings(rev, settings, folder) => {
                 if let Some(ui) = &mut self.ui {
                     ui.rev = rev;
@@ -970,6 +1007,9 @@ impl Host {
                     ui.windows = handles.into_iter().map(WindowHandle).collect();
                     ui.ready = true;
                     ui.mode.report(show_id, opening, overlay != 0);
+                    if show_id == ui.mode.show_id && !opening && overlay == 0 {
+                        win::video::finish_fullscreen();
+                    }
                     win::desktop::set_ui_overlay(WindowHandle(overlay));
                 }
                 self.invalidate_filter();

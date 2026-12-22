@@ -241,6 +241,7 @@ struct VoidApp {
     sharing_active: bool,
     pending_activation: bool,
     pending_open: Option<Instant>,
+    pending_hide: bool,
     notification_target: (WindowHandle, bool),
     diagnostic: Option<diagnostic::Check>,
     player_check: Option<player_check::Check>,
@@ -306,6 +307,7 @@ impl VoidApp {
             sharing_active: false,
             pending_activation: false,
             pending_open: start.map(|_| Instant::now()),
+            pending_hide: false,
             notification_target: (WindowHandle(0), false),
             diagnostic,
             player_check: None,
@@ -563,11 +565,24 @@ impl VoidApp {
         ctx.request_repaint_of(overlay_id());
     }
     fn prepare_overlay(&mut self, ctx: &egui::Context) -> bool {
-        if self.remote.is_some() && TEST_DATA.get().is_none() && win::foreground::exclusive_game() {
-            // The game can switch modes while the frontend is starting.
-            log("Оверлей · смена режима во время запуска, фокус оставлен игре");
+        let origin = self.remote.as_ref().and_then(|c| c.origin);
+        if self.remote.is_some()
+            && TEST_DATA.get().is_none()
+            && origin != win::desktop::fullscreen_origin()
+        {
+            log("Оверлей · во время запуска сменилось активное окно или режим экрана");
         } else if let Some(hwnd) = win::find_overlay_hidden() {
-            if win::overlay_affinity(hwnd, false) != 0 {
+            let ready = self.remote.as_mut().map_or(Some(true), |c| c.prepare_fullscreen(hwnd));
+            if ready.is_none()
+                && self.pending_open.get_or_insert_with(Instant::now).elapsed()
+                    < Duration::from_secs(3)
+            {
+                ctx.request_repaint_after(Duration::from_millis(20));
+                return false;
+            }
+            if ready != Some(true) {
+                log("Оверлей · не удалось подготовить переход в полноэкранной игре");
+            } else if win::overlay_affinity(hwnd, false) != 0 {
                 self.say("Windows не смогла защитить оверлей от записи.");
             } else {
                 win::set_root(hwnd);
@@ -577,9 +592,17 @@ impl VoidApp {
                     .iter()
                     .find(|s| s.id == target.source)
                     .map_or((WindowHandle(0), false), |s| (s.window_handle(), s.monitor));
+                // The overlay follows the invoking game. The recording source
+                // remains the one explicitly chosen by the user.
+                let (id, monitor) =
+                    origin.map_or((id, monitor), |(game, _, _)| (WindowHandle(game), false));
                 if win::position_overlay(hwnd, id, monitor)
                     && win::desktop::set_overlay_regions(hwnd, &[], &[])
+                    && origin.is_none_or(|game| win::desktop::begin_fullscreen(hwnd, game))
                 {
+                    if origin.is_some() {
+                        log("Оверлей · полноэкранная игра, запущена системная композиция");
+                    }
                     self.overlay_window = hwnd;
                     return true;
                 }
@@ -608,6 +631,9 @@ impl VoidApp {
     }
 
     fn close_overlay(&mut self, ctx: &egui::Context, return_to_app: bool) {
+        if let Some(client) = self.remote.as_mut() {
+            client.origin = None;
+        }
         let _ = win::overlay_affinity(self.overlay_window, false);
         // Withdraw hit regions before any other app receives focus.
         let _ = win::desktop::set_overlay_regions(self.overlay_window, &[], &[]);
@@ -627,6 +653,12 @@ impl VoidApp {
     }
 
     fn set_visible(&mut self, ctx: &egui::Context, visible: bool, overlay: bool) {
+        self.pending_hide =
+            !visible && self.overlay && win::desktop::pending_handoff(self.overlay_window);
+        if self.pending_hide {
+            ctx.request_repaint_after(Duration::from_millis(20));
+            return;
+        }
         self.cancel_mic_check();
         if visible && overlay {
             if self.overlay {
@@ -1146,7 +1178,9 @@ impl VoidApp {
             message: self.message.clone(),
             free_bytes: self.free,
             overlay,
-            passive_overlay: overlay && win::desktop::passive_overlay(self.overlay_window),
+            passive_overlay: overlay
+                && win::desktop::passive_overlay(self.overlay_window)
+                && !win::foreground(),
             exporting: self.exporting,
             sharing_active: self.sharing_active,
             autostart: self.autostart,
@@ -1154,6 +1188,11 @@ impl VoidApp {
         }
     }
     fn shutdown(&mut self) {
+        if self.overlay {
+            win::restore_focus();
+            win::set_root(self.panel);
+            self.overlay = false;
+        }
         self.mic_check = None;
         self.player = Arc::default();
         if let Some(client) = self.remote.take() {
@@ -1178,6 +1217,9 @@ impl eframe::App for VoidApp {
     }
 
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        if self.pending_hide && !self.quitting {
+            self.set_visible(ctx, false, false);
+        }
         if self.quitting {
             return;
         }

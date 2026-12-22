@@ -1,4 +1,4 @@
-//! A fullscreen game must retain keyboard focus and its own cursor policy.
+//! Keep focus with the game for as long as it owns the foreground.
 //! Only the widget hit regions receive mouse messages. Never hook or inject input.
 use super::{
     ClientToScreen, GWL_EXSTYLE, GetClientRect, GetForegroundWindow, GetWindowLongPtrW, HWND,
@@ -37,7 +37,7 @@ const fn covers_display(origin: POINT, client: RECT, area: RECT) -> bool {
         && origin.y.saturating_add(client.bottom) >= area.bottom
 }
 
-fn fullscreen_foreground() -> Option<HWND> {
+pub(super) fn fullscreen_foreground() -> Option<HWND> {
     // SAFETY: all three handles are borrowed, read-only snapshots.
     let active = unsafe { GetForegroundWindow() };
     if active.0.is_null() || own_window(active) || !visible(active) || minimized(active)
@@ -84,6 +84,10 @@ pub(super) fn prepare(window: HWND, diagnostic: bool) {
 
 pub(super) fn passive(window: HWND) -> bool {
     PASSIVE.get().is_some_and(|s| s.window == window)
+}
+
+pub(super) fn started_over(window: HWND, game: HWND) -> bool {
+    PASSIVE.get().is_some_and(|s| s.window == window && s.game == game)
 }
 
 pub(super) fn check(window: HWND) -> bool {
@@ -151,6 +155,7 @@ pub(super) unsafe fn filter(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Opt
         }
         WM_TIMER if wp.0 == ESCAPE_TIMER => {
             poll_escape(state);
+            super::fullscreen::poll(hwnd);
             return Some(LRESULT(0));
         }
         WM_SHOWWINDOW | WM_NCDESTROY => {

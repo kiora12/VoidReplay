@@ -2,18 +2,11 @@
 //! command lines and directory names are never used as labels.
 use void_core::WindowHandle;
 
-/// A borderless window is still composited. Avoid raising any top-level
-/// window over a game which owns the output or has switched its display mode.
+/// The capture worker and UI use the same shell and display-mode evidence.
+/// A matching resolution alone does not establish exclusive ownership.
 #[cfg(windows)]
 pub(crate) fn exclusive_display(display: windows::Win32::Graphics::Gdi::HMONITOR) -> bool {
-    use windows::Win32::{
-        Graphics::Gdi::{
-            DEVMODEW, ENUM_CURRENT_SETTINGS, ENUM_REGISTRY_SETTINGS, EnumDisplaySettingsW,
-            GetMonitorInfoW, MONITORINFO, MONITORINFOEXW,
-        },
-        UI::Shell::{QUNS_RUNNING_D3D_FULL_SCREEN, SHQueryUserNotificationState},
-    };
-    use windows::core::PCWSTR;
+    use windows::Win32::UI::Shell::{QUNS_RUNNING_D3D_FULL_SCREEN, SHQueryUserNotificationState};
     if display.is_invalid() {
         return false;
     }
@@ -21,13 +14,29 @@ pub(crate) fn exclusive_display(display: windows::Win32::Graphics::Gdi::HMONITOR
     if matches!(unsafe { SHQueryUserNotificationState() }, Ok(QUNS_RUNNING_D3D_FULL_SCREEN)) {
         return true;
     }
+    display_sizes(display).is_some_and(|(live, saved)| live != saved)
+}
+
+#[cfg(windows)]
+type DisplaySize = (i32, i32);
+
+/// Live and saved dimensions in physical pixels. Never change either mode.
+#[cfg(windows)]
+pub(crate) fn display_sizes(
+    display: windows::Win32::Graphics::Gdi::HMONITOR,
+) -> Option<(DisplaySize, DisplaySize)> {
+    use windows::Win32::Graphics::Gdi::{
+        DEVMODEW, ENUM_CURRENT_SETTINGS, ENUM_REGISTRY_SETTINGS, EnumDisplaySettingsW,
+        GetMonitorInfoW, MONITORINFO, MONITORINFOEXW,
+    };
+    use windows::core::PCWSTR;
     let mut info = MONITORINFOEXW::default();
     info.monitorInfo.cbSize = u32::try_from(size_of::<MONITORINFOEXW>()).unwrap_or_default();
     // SAFETY: the extended struct begins with MONITORINFO and advertises its full size.
     if !unsafe { GetMonitorInfoW(display, (&raw mut info).cast::<MONITORINFO>()) }.as_bool()
         || !info.szDevice.contains(&0)
     {
-        return false;
+        return None;
     }
     let dimensions = |mode| {
         let mut dm =
@@ -36,12 +45,9 @@ pub(crate) fn exclusive_display(display: windows::Win32::Graphics::Gdi::HMONITOR
         let read =
             unsafe { EnumDisplaySettingsW(PCWSTR(info.szDevice.as_ptr()), mode, &raw mut dm) };
         (read.as_bool() && dm.dmPelsWidth > 0 && dm.dmPelsHeight > 0)
-            .then_some((dm.dmPelsWidth, dm.dmPelsHeight))
+            .then_some((i32::try_from(dm.dmPelsWidth).ok()?, i32::try_from(dm.dmPelsHeight).ok()?))
     };
-    matches!(
-        (dimensions(ENUM_CURRENT_SETTINGS), dimensions(ENUM_REGISTRY_SETTINGS)),
-        (Some(live), Some(saved)) if live != saved
-    )
+    Some((dimensions(ENUM_CURRENT_SETTINGS)?, dimensions(ENUM_REGISTRY_SETTINGS)?))
 }
 
 #[cfg(windows)]

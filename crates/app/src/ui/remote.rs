@@ -12,6 +12,8 @@ use void_core::CaptureCommand;
 
 pub(super) struct Client {
     pipe: Link<Request, Event>,
+    pub(super) origin: Option<win::desktop::FullscreenOrigin>,
+    fullscreen: Option<(usize, Option<bool>)>,
     revision: u64,
     generation: u64,
     show_id: u64,
@@ -23,7 +25,7 @@ pub(super) struct Client {
 impl Client {
     pub(super) fn connect() -> Result<(Self, Box<Snapshot>, bool)> {
         let pipe = Link::connect()?;
-        let Event::Hello { overlay, state, test } =
+        let Event::Hello { overlay, origin, state, test } =
             pipe.rx.recv_timeout(Duration::from_secs(8)).context("Фоновый процесс не отвечает")?
         else {
             anyhow::bail!("Неверное начало сеанса VOID");
@@ -34,6 +36,8 @@ impl Client {
         }
         let client = Self {
             pipe,
+            origin,
+            fullscreen: None,
             revision: 0,
             generation: 0,
             show_id: 0,
@@ -43,6 +47,24 @@ impl Client {
             diagnostic,
         };
         Ok((client, state, overlay))
+    }
+    // Arm protection before a visible window can force a display transition.
+    // The UI pump remains responsive while waiting for the host's reply.
+    pub(super) fn prepare_fullscreen(&mut self, window: WindowHandle) -> Option<bool> {
+        if self.origin.is_none() {
+            return Some(true);
+        }
+        if let Some((viewport, result)) = self.fullscreen {
+            return if viewport == window.0 { result } else { Some(false) };
+        }
+        if self
+            .send(Request::PrepareFullscreen { show_id: self.show_id, viewport: window.0 })
+            .is_err()
+        {
+            return Some(false);
+        }
+        self.fullscreen = Some((window.0, None));
+        None
     }
     pub(super) fn send(&self, request: Request) -> Result<()> {
         let control = matches!(request, Request::Protected(_) | Request::Closing | Request::Quit);
@@ -152,10 +174,21 @@ impl VoidApp {
                 break;
             };
             match client.pipe.rx.try_recv() {
+                Ok(Event::FullscreenPrepared { show_id, viewport, ready }) => {
+                    if let Some(client) = &mut self.remote
+                        && client.show_id == show_id
+                        && client.fullscreen == Some((viewport, None))
+                    {
+                        client.fullscreen = Some((viewport, Some(ready)));
+                        ctx.request_repaint();
+                    }
+                }
                 Ok(Event::State(snapshot)) => self.load_snapshot(*snapshot),
-                Ok(Event::Show(overlay, id)) => {
+                Ok(Event::Show(overlay, id, origin)) => {
                     if let Some(client) = &mut self.remote {
                         client.show_id = id;
+                        client.origin = origin;
+                        client.fullscreen = None;
                     }
                     // Acknowledge even a duplicate Show with unchanged HWNDs.
                     self.filter_windows.clear();

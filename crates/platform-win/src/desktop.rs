@@ -9,10 +9,16 @@ use void_core::{HotkeyCode, ProcessId, Source, WindowHandle};
 
 use crate::error::PlatformError;
 
+/// Original HWND, PID and owner thread. IPC transports only values. Recheck
+/// all three on the UI thread before showing anything or returning focus.
+pub type FullscreenOrigin = (usize, u32, u32);
+
 #[cfg(windows)]
 mod imp {
+    mod fullscreen;
     mod glass;
     mod overlay_input;
+    pub use fullscreen::{begin_fullscreen, fullscreen_origin, pending_handoff};
     use std::{
         cell::RefCell,
         collections::VecDeque,
@@ -184,7 +190,7 @@ mod imp {
                     let mut pid = 0_u32;
                     // SAFETY: queries owner PID of the existing host window.
                     let _ = unsafe { GetWindowThreadProcessId(existing, Some(&raw mut pid)) };
-                    allow_foreground(pid);
+                    let _ = allow_foreground(pid);
                     // SAFETY: asks the running instance to show its main panel.
                     let _ = unsafe {
                         PostMessageW(
@@ -216,11 +222,11 @@ mod imp {
 
     /// Give a known child process permission to activate its own UI, if
     /// Windows granted us that right for this tray click or keyboard request.
-    pub fn allow_foreground(pid: u32) {
-        if pid != 0 && pid != u32::MAX {
+    #[must_use]
+    pub fn allow_foreground(pid: u32) -> bool {
+        pid != 0 && pid != u32::MAX
             // SAFETY: pass a specific PID; never grant ASFW_ANY.
-            let _ = unsafe { AllowSetForegroundWindow(pid) };
-        }
+            && unsafe { AllowSetForegroundWindow(pid) }.is_ok()
     }
 
     /// Wait once, then drain a bounded batch so IPC and capture events still
@@ -1862,6 +1868,7 @@ mod imp {
             return;
         };
         if next == main {
+            fullscreen::end(old);
             glass::hide();
         } else {
             if old != next {
@@ -1925,16 +1932,20 @@ mod imp {
         let mut pid = 0;
         // SAFETY: only use the remembered HWND if it still belongs to the same app.
         let owner = unsafe { GetWindowThreadProcessId(target, Some(&raw mut pid)) };
-        if !overlay_input::passive(panel)
-            && owner == thread
+        let passive = overlay_input::passive(panel);
+        if owner == thread
             && expected == pid
             // SAFETY: only reactivate a different application.
             && pid != unsafe { GetCurrentProcessId() }
             && visible(target)
             // SAFETY: verify that the target accepts focus before restoring it.
             && unsafe { IsWindowEnabled(target) }.as_bool()
-            // SAFETY: ensure the overlay still owns the foreground.
-            && unsafe { GetForegroundWindow() } == panel
+            && if passive {
+                fullscreen::can_return(panel, (target.0 as usize, expected, thread))
+            } else {
+                // SAFETY: ensure the ordinary active panel still owns the foreground.
+                unsafe { GetForegroundWindow() == panel }
+            }
         {
             if minimized(target) {
                 use windows::Win32::UI::WindowsAndMessaging::{SW_RESTORE, ShowWindowAsync};
@@ -1945,6 +1956,7 @@ mod imp {
             // SAFETY: uses the verified former foreground HWND.
             let _ = unsafe { SetForegroundWindow(target) };
         }
+        fullscreen::end(panel);
     }
 
     // Keep the monitor selected on entry. Activating the overlay can itself
@@ -2049,6 +2061,7 @@ mod imp {
         if unsafe { GetWindowRect(hwnd, &raw mut current) }.is_err() {
             return false;
         }
+        fullscreen::resize(hwnd, area);
         if current == area && old.area == area && old.monitor == monitor && old.dpi != 0
             // SAFETY: read-only query on the same live HWND.
             && old.dpi == unsafe { GetDpiForWindow(hwnd) }
@@ -2248,6 +2261,7 @@ mod imp {
         if msg == WM_NCDESTROY
             || (msg == windows::Win32::UI::WindowsAndMessaging::WM_SHOWWINDOW && wp.0 == 0)
         {
+            fullscreen::end(hwnd);
             glass::hide();
         }
         if msg == WM_NCDESTROY {
@@ -3285,7 +3299,10 @@ mod imp {
         }
     }
 
-    pub const fn allow_foreground(_pid: u32) {}
+    #[must_use]
+    pub const fn allow_foreground(_pid: u32) -> bool {
+        false
+    }
     pub const fn block_panel_show(_block: bool) {}
     pub const fn panel_hidden() -> bool {
         true
@@ -3364,6 +3381,15 @@ mod imp {
         None
     }
     pub const fn set_root(_handle: WindowHandle) {}
+    pub const fn fullscreen_origin() -> Option<super::FullscreenOrigin> {
+        None
+    }
+    pub const fn pending_handoff(_handle: WindowHandle) -> bool {
+        false
+    }
+    pub const fn begin_fullscreen(_handle: WindowHandle, _game: super::FullscreenOrigin) -> bool {
+        false
+    }
     pub const fn passive_overlay(_handle: WindowHandle) -> bool {
         false
     }
@@ -3455,12 +3481,13 @@ mod imp {
 }
 
 pub use imp::{
-    DesktopGuard, SingleInstanceGuard, allow_foreground, block_panel_show, capture_windows,
-    clear_overlay_background, find_overlay, find_overlay_hidden, hide_notice, notice_target,
-    overlay_affinity, panel_hidden, passive_overlay, position_overlay, protect_new_glass,
-    pump_background, refresh_overlay_display, restore_focus, set_indicator, set_overlay_regions,
-    set_root, set_ui_overlay, share_glass, share_notice, test_glass, test_notice, test_open,
-    test_overlay_background, test_overlay_edge, test_overlay_regions, test_passive_overlay,
+    DesktopGuard, SingleInstanceGuard, allow_foreground, begin_fullscreen, block_panel_show,
+    capture_windows, clear_overlay_background, find_overlay, find_overlay_hidden,
+    fullscreen_origin, hide_notice, notice_target, overlay_affinity, panel_hidden, passive_overlay,
+    pending_handoff, position_overlay, protect_new_glass, pump_background, refresh_overlay_display,
+    restore_focus, set_indicator, set_overlay_regions, set_root, set_ui_overlay, share_glass,
+    share_notice, test_glass, test_notice, test_open, test_overlay_background, test_overlay_edge,
+    test_overlay_regions, test_passive_overlay,
 };
 
 #[must_use]

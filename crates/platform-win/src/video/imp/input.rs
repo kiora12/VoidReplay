@@ -290,6 +290,13 @@ pub(super) enum Frame<'a> {
     Desktop(DesktopFrame<'a>),
 }
 impl Frame<'_> {
+    pub(super) fn timing(&self) -> (SizeInt32, i64) {
+        match self {
+            Self::Windows(frame, size) => (*size, frame.timestamp()),
+            Self::Desktop(frame) => (frame.size, frame.pts_us),
+        }
+    }
+
     pub(super) fn convert(
         &self,
         pipeline: &mut Pipeline,
@@ -298,10 +305,7 @@ impl Frame<'_> {
         watch: Option<&mut MonitorWatch>,
         now: u64,
     ) -> Result<Option<(usize, i64, bool)>, PlatformError> {
-        let (size, pts_us) = match self {
-            Self::Windows(frame, size) => (*size, frame.timestamp()),
-            Self::Desktop(frame) => (frame.size, frame.pts_us),
-        };
+        let (size, pts_us) = self.timing();
         if !clock.ready(pts_us) {
             return Ok(None);
         }

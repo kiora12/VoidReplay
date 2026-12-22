@@ -137,6 +137,7 @@ mod imp {
     };
     use windows_collections::{IIterable, IVectorView};
 
+    pub(super) mod handoff;
     mod input;
     #[cfg(test)]
     mod mode_test;
@@ -1522,6 +1523,11 @@ mod imp {
                 mode_test::count_desktop_read();
             }
             captured = captured.saturating_add(1);
+            if !handoff::accepts(source, current_display, &frame) {
+                // Drain real frames and process WGC protection acknowledgements
+                // normally, but never submit a transition surface to the encoder.
+                continue;
+            }
             #[cfg(test)]
             let received_at = crate::desktop::now();
             let (slot, pts_us, still) =
@@ -1744,6 +1750,29 @@ pub fn set_ui_process(pid: u32) {
     imp::set_ui_process(pid);
     #[cfg(not(windows))]
     let _ = pid;
+}
+
+/// Coordinate the renderer's fullscreen handoff with the current capture.
+#[must_use]
+pub fn guard_fullscreen(
+    viewport: WindowHandle,
+    pid: u32,
+    origin: crate::desktop::FullscreenOrigin,
+) -> bool {
+    #[cfg(windows)]
+    {
+        imp::handoff::begin(viewport, pid, origin)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (viewport, pid, origin);
+        false
+    }
+}
+
+pub fn finish_fullscreen() {
+    #[cfg(windows)]
+    imp::handoff::finish();
 }
 
 #[cfg(windows)]
