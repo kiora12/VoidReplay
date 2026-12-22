@@ -6,6 +6,8 @@
 
 В первых выпусках исключены внутренние задания и журналы замеров. В архивных сборках локальные пути отладки заменены нейтральными, исполняемый код сохранён. Для проверки публичных файлов используйте SHA-256 из соответствующего выпуска.
 
+> **Для портативной сборки** выберите у ZIP пункт **«Извлечь всё»**. Откройте `VoidReplay.exe` из распакованной папки. Если запускать его прямо из архива или переносить отдельно, Windows может не найти `avcodec-62.dll`.
+
 | Версия | Установщик Windows x64 | Портативная сборка | Исходники | Проверка |
 | --- | --- | --- | --- | --- |
 | [0.20.0](https://github.com/kiora12/VoidReplay/releases/tag/v0.20.0) | [MSI](https://github.com/kiora12/VoidReplay/releases/download/v0.20.0/VoidReplay-0.20.0-Setup-x64.msi) | [ZIP](https://github.com/kiora12/VoidReplay/releases/download/v0.20.0/VoidReplay-0.20.0-win64.zip) | [Код](https://github.com/kiora12/VoidReplay/tree/v0.20.0) · [ZIP](https://github.com/kiora12/VoidReplay/releases/download/v0.20.0/VoidReplay-0.20.0-source.zip) | [SHA-256](https://github.com/kiora12/VoidReplay/releases/download/v0.20.0/SHA256SUMS.txt) |
