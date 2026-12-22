@@ -18,7 +18,9 @@ mod imp {
     mod fullscreen;
     mod glass;
     mod overlay_input;
-    pub use fullscreen::{begin_fullscreen, fullscreen_origin, pending_handoff};
+    pub use fullscreen::{
+        FullscreenStartup, begin_fullscreen, fullscreen_origin, pending_handoff, warm_fullscreen,
+    };
     use std::{
         cell::RefCell,
         collections::VecDeque,
@@ -119,6 +121,7 @@ mod imp {
     const TRAY_CALLBACK_MSG: u32 = WM_APP + 10;
     const ACTIVATE_EXISTING_MSG: u32 = WM_APP + 11;
     const WAKE_MSG: u32 = WM_APP + 12;
+    const DISMISS_FULLSCREEN: u32 = WM_APP + 41;
     const HOST_TIMER_ID: usize = 2;
     const TOAST_TIMER_ID: usize = 1;
     const HOTKEY_BASE_ID: i32 = 20;
@@ -336,6 +339,27 @@ mod imp {
                 sync_bindings(st);
             }
         });
+    }
+
+    /// Wake the visible viewport on a close hotkey. eframe may throttle the
+    /// hidden root for 100 ms. Normal IPC still owns the actual shutdown.
+    pub fn dismiss_fullscreen(pid: u32) {
+        let window = DESKTOP.with(|cell| {
+            let state = cell.try_borrow().ok()?;
+            let state = state.as_ref()?;
+            (!state.diagnostic && state.wake_ui.is_none()).then_some(state.ui_overlay)
+        });
+        let Some(hwnd) = window.filter(|h| !h.is_invalid()) else { return };
+        let mut owner = 0;
+        // SAFETY: a borrowed window previously reported by this renderer.
+        unsafe { GetWindowThreadProcessId(hwnd, Some(&raw mut owner)) };
+        if pid != 0 && owner == pid && crate::video::is_ui_process(pid)
+            // SAFETY: a read-only foreground snapshot.
+            && unsafe { GetForegroundWindow() } == hwnd
+        {
+            // SAFETY: private value-only notification, no pointers or waiting.
+            let _ = unsafe { PostMessageW(Some(hwnd), DISMISS_FULLSCREEN, WPARAM(0), LPARAM(0)) };
+        }
     }
 
     fn game_active(st: &DesktopState) -> bool {
@@ -1843,7 +1867,10 @@ mod imp {
                 st.previous = None;
             } else if next != st.panel && !st.diagnostic {
                 // SAFETY: remember the foreground app only while entering the overlay.
-                let mut previous = unsafe { GetForegroundWindow() };
+                let mut previous = fullscreen::prepared().map_or_else(
+                    || unsafe { GetForegroundWindow() },
+                    |game| HWND(game.0 as *mut _),
+                );
                 if previous.0.is_null()
                     || previous == next
                     || previous == st.main_panel
@@ -2231,6 +2258,10 @@ mod imp {
                 WM_DISPLAYCHANGE, WM_DPICHANGED, WM_NCACTIVATE, WM_NCDESTROY, WM_NCPAINT,
             },
         };
+        if msg == DISMISS_FULLSCREEN {
+            fullscreen::dismiss(hwnd);
+            return LRESULT(0);
+        }
         // SAFETY: pass the original live USER32 arguments to this viewport's filter.
         if let Some(result) = unsafe { overlay_input::filter(hwnd, msg, wp, lp) } {
             return result;
@@ -3308,6 +3339,7 @@ mod imp {
         true
     }
     pub const fn set_ui_overlay(_raw: WindowHandle) {}
+    pub const fn dismiss_fullscreen(_pid: u32) {}
     #[must_use]
     pub const fn pump_background(_wait_ms: u32) -> bool {
         false
@@ -3482,13 +3514,16 @@ mod imp {
 
 pub use imp::{
     DesktopGuard, SingleInstanceGuard, allow_foreground, begin_fullscreen, block_panel_show,
-    capture_windows, clear_overlay_background, find_overlay, find_overlay_hidden,
-    fullscreen_origin, hide_notice, notice_target, overlay_affinity, panel_hidden, passive_overlay,
-    pending_handoff, position_overlay, protect_new_glass, pump_background, refresh_overlay_display,
-    restore_focus, set_indicator, set_overlay_regions, set_root, set_ui_overlay, share_glass,
-    share_notice, test_glass, test_notice, test_open, test_overlay_background, test_overlay_edge,
-    test_overlay_regions, test_passive_overlay,
+    capture_windows, clear_overlay_background, dismiss_fullscreen, find_overlay,
+    find_overlay_hidden, fullscreen_origin, hide_notice, notice_target, overlay_affinity,
+    panel_hidden, passive_overlay, pending_handoff, position_overlay, protect_new_glass,
+    pump_background, refresh_overlay_display, restore_focus, set_indicator, set_overlay_regions,
+    set_root, set_ui_overlay, share_glass, share_notice, test_glass, test_notice, test_open,
+    test_overlay_background, test_overlay_edge, test_overlay_regions, test_passive_overlay,
 };
+
+#[cfg(windows)]
+pub use imp::{FullscreenStartup, warm_fullscreen};
 
 #[must_use]
 #[allow(clippy::missing_const_for_fn)]

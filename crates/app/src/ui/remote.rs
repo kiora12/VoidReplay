@@ -13,6 +13,7 @@ use void_core::CaptureCommand;
 pub(super) struct Client {
     pipe: Link<Request, Event>,
     pub(super) origin: Option<win::desktop::FullscreenOrigin>,
+    pub(super) reserved: bool,
     fullscreen: Option<(usize, Option<bool>)>,
     revision: u64,
     generation: u64,
@@ -25,7 +26,7 @@ pub(super) struct Client {
 impl Client {
     pub(super) fn connect() -> Result<(Self, Box<Snapshot>, bool)> {
         let pipe = Link::connect()?;
-        let Event::Hello { overlay, origin, state, test } =
+        let Event::Hello { overlay, origin, reserved, state, test } =
             pipe.rx.recv_timeout(Duration::from_secs(8)).context("Фоновый процесс не отвечает")?
         else {
             anyhow::bail!("Неверное начало сеанса VOID");
@@ -37,6 +38,7 @@ impl Client {
         let client = Self {
             pipe,
             origin,
+            reserved,
             fullscreen: None,
             revision: 0,
             generation: 0,
@@ -146,10 +148,14 @@ impl VoidApp {
         }
         self.message = state.message;
         self.status = state.status;
-        if state.live.as_ref().is_some_and(|active| {
-            self.live.as_ref().is_none_or(|last| last.source != active.source)
-                && !self.sources.iter().any(|item| item.id == active.source)
-        }) {
+        // An opening viewport already gets a source scan from new() or
+        // set_visible(). Do not immediately enqueue a second enumeration.
+        if self.pending_open.is_none()
+            && state.live.as_ref().is_some_and(|active| {
+                self.live.as_ref().is_none_or(|last| last.source != active.source)
+                    && !self.sources.iter().any(|item| item.id == active.source)
+            })
+        {
             self.windows.request(());
         }
         self.live = state.live;
@@ -162,7 +168,7 @@ impl VoidApp {
     pub(super) fn end_renderer(&mut self, ctx: &egui::Context) {
         self.visible = false;
         self.quitting = true;
-        self.pending_open = None;
+        self.finish_open();
         self.pending_activation = false;
         ctx.send_viewport_cmd(ViewportCommand::Visible(false));
         ctx.send_viewport_cmd(ViewportCommand::Close);

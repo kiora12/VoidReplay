@@ -969,6 +969,45 @@ mod tests {
     }
 
     #[test]
+    fn fullscreen_video_handoffs_preserve_every_audio_clock_in_replay() {
+        // Two opens and closes with holds like the 0.79–1.08 s observed
+        // in exclusive mode. Video may stop. Each AAC clock runs at 48 kHz.
+        let mut ctl = replay();
+        let tracks = [TrackId::Mix, TrackId::Game, TrackId::Mic, TrackId::Chat];
+        let video_at = |n: i64| US + n * US / 60;
+        let audio_at = |n: i64| US + n * 1024 * US / 48_000;
+        let mut block = 0;
+        for frame in 0..480 {
+            let end = video_at(frame + 1);
+            if !matches!(frame, 30..=76 | 150..=212 | 270..=331 | 390..=453) {
+                let mut video = sample(TrackId::Video, video_at(frame), frame % 120 == 0);
+                video.duration_us = end - video.pts_us;
+                ctl.receive(video);
+            }
+            while audio_at(block) < end {
+                for track in tracks {
+                    let mut packet = sample(track, audio_at(block), true);
+                    packet.duration_us = audio_at(block + 1) - packet.pts_us;
+                    ctl.receive(packet);
+                }
+                block += 1;
+            }
+            ctl.heartbeat(end, Some(0));
+            assert!(ctl.status.replay && !ctl.status.waiting);
+        }
+        assert_eq!(ctl.clock.skipped, 0);
+        assert_eq!(block, 375);
+        for track in tracks {
+            let mut audio = ctl.ring.iter().filter(|packet| packet.track == track);
+            for n in 0..block {
+                let timing = audio.next().map(|p| (p.pts_us, p.pts_us + p.duration_us));
+                assert_eq!(timing, Some((audio_at(n), audio_at(n + 1))), "{track:?} block {n}");
+            }
+            assert!(audio.next().is_none());
+        }
+    }
+
+    #[test]
     fn missing_frames_preserve_history_but_never_fill_it_with_idle_audio() {
         let mut ctl = replay();
         ctl.receive(sample(TrackId::Video, US, true));

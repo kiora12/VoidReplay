@@ -78,7 +78,13 @@ fn passive_game_class(class: &str) -> bool {
 
 pub(super) fn prepare(window: HWND, diagnostic: bool) {
     // The test exercises the passive policy without interacting with other apps.
-    let game = if diagnostic { Some(HWND::default()) } else { fullscreen_foreground() };
+    let game = if diagnostic {
+        Some(HWND::default())
+    } else {
+        super::fullscreen::prepared()
+            .map(|origin| HWND(origin.0 as *mut _))
+            .or_else(fullscreen_foreground)
+    };
     PASSIVE.set(game.map(|game| Passive { window, game, escape_down: true }));
 }
 

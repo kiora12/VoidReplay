@@ -1752,20 +1752,35 @@ pub fn set_ui_process(pid: u32) {
     let _ = pid;
 }
 
+/// Arm capture protection before the renderer creates a presentation surface.
+#[must_use]
+pub fn reserve_fullscreen(pid: u32, origin: crate::desktop::FullscreenOrigin) -> bool {
+    #[cfg(windows)]
+    {
+        imp::handoff::reserve(pid, origin)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (pid, origin);
+        false
+    }
+}
+
 /// Coordinate the renderer's fullscreen handoff with the current capture.
 #[must_use]
 pub fn guard_fullscreen(
     viewport: WindowHandle,
     pid: u32,
     origin: crate::desktop::FullscreenOrigin,
+    reserved: bool,
 ) -> bool {
     #[cfg(windows)]
     {
-        imp::handoff::begin(viewport, pid, origin)
+        imp::handoff::begin(viewport, pid, origin, reserved)
     }
     #[cfg(not(windows))]
     {
-        let _ = (viewport, pid, origin);
+        let _ = (viewport, pid, origin, reserved);
         false
     }
 }

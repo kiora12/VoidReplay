@@ -241,6 +241,8 @@ struct VoidApp {
     sharing_active: bool,
     pending_activation: bool,
     pending_open: Option<Instant>,
+    #[cfg(windows)]
+    warmup: Option<win::desktop::FullscreenStartup>,
     pending_hide: bool,
     notification_target: (WindowHandle, bool),
     diagnostic: Option<diagnostic::Check>,
@@ -307,6 +309,8 @@ impl VoidApp {
             sharing_active: false,
             pending_activation: false,
             pending_open: start.map(|_| Instant::now()),
+            #[cfg(windows)]
+            warmup: None,
             pending_hide: false,
             notification_target: (WindowHandle(0), false),
             diagnostic,
@@ -335,7 +339,12 @@ impl VoidApp {
         if let Some(state) = state {
             win::desktop::protect_new_glass(true);
             app.load_snapshot(*state);
-            if !app.settings.source.is_empty() || app.live.is_some() {
+            // A fullscreen hotkey already carries the exact game HWND. Never
+            // block its first paint on enumerating unrelated desktop windows.
+            // Other launches still need the saved target to pick a monitor.
+            if app.remote.as_ref().is_none_or(|c| c.origin.is_none())
+                && (!app.settings.source.is_empty() || app.live.is_some())
+            {
                 app.sources = win::sources();
             }
             app.refresh();
@@ -622,12 +631,20 @@ impl VoidApp {
             }
             self.say("Windows не создала окно оверлея. Попробуйте снова.");
         }
-        self.pending_open = None;
-        self.filter_windows.clear();
+        self.finish_open();
         if !self.visible && self.remote.is_some() {
             self.end_renderer(ctx);
         }
         false
+    }
+
+    fn finish_open(&mut self) {
+        self.pending_open = None;
+        self.filter_windows.clear();
+        // The renderer can stay alive if a tray request for the main panel
+        // overtakes its first paint. Do not leave a topmost game view behind.
+        #[cfg(windows)]
+        drop(self.warmup.take());
     }
 
     fn close_overlay(&mut self, ctx: &egui::Context, return_to_app: bool) {
@@ -671,8 +688,9 @@ impl VoidApp {
                 return;
             }
         }
-        if self.pending_open.take().is_some() {
-            self.filter_windows.clear();
+        let initial_overlay = !self.visible && self.pending_open.is_some() && self.remote.is_some();
+        if self.pending_open.is_some() {
+            self.finish_open();
         }
         if self.editing {
             if let Some(client) = &self.remote {
@@ -720,7 +738,11 @@ impl VoidApp {
             }
             ctx.request_repaint_of(overlay_id());
             ctx.request_repaint();
-            self.refresh();
+            // new() already started these workers for a cold overlay. An
+            // actual display change separately refreshes the monitor names.
+            if !initial_overlay {
+                self.refresh();
+            }
         } else if visible {
             if self.remote.is_some() {
                 win::desktop::block_panel_show(false);
@@ -1420,6 +1442,15 @@ pub(crate) fn launch() -> Result<()> {
     let player_check = player_check::Check::from_args(&args)?;
     #[cfg(windows)]
     let _media_runtime = win::playback::Player::ui_runtime()?;
+    // Only the cold, exclusive hotkey path is pre-armed by the recorder.
+    // The guard belongs to the creation closure until the first paint, so
+    // even failed device initialization unwinds on the native UI thread.
+    #[cfg(windows)]
+    let warmup = bootstrap
+        .as_ref()
+        .filter(|(client, _, overlay)| *overlay && client.reserved)
+        .and_then(|(client, _, _)| client.origin)
+        .and_then(win::desktop::warm_fullscreen);
     let start = bootstrap.as_ref().filter(|(_, _, overlay)| *overlay).map(|_| true);
     let mut options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -1472,6 +1503,10 @@ pub(crate) fn launch() -> Result<()> {
                 None
             };
             let mut app = VoidApp::new(bootstrap, desktop_guard, hwnd, start);
+            #[cfg(windows)]
+            {
+                app.warmup = warmup;
+            }
             app.render_state = cc.wgpu_render_state.clone().map(Arc::new);
             app.player_check = player_check;
             void_ui::theme::apply_theme(&cc.egui_ctx, &app.settings.theme, &app.settings.accent);

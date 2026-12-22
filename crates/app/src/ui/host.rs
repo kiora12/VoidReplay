@@ -43,6 +43,43 @@ mod tests {
         mode.report(1, false, false);
         assert!(!mode.overlay());
     }
+
+    #[test]
+    fn repeated_fullscreen_hotkeys_coalesce_until_the_viewport_can_return_focus() {
+        let mut mode = Mode { requested: Some(true), ..Mode::default() };
+        assert!(!mode.defer_toggle(false));
+        assert!(mode.defer_toggle(true));
+        assert!(mode.dismiss_on_show);
+        // A report from the still hidden root is not a ready overlay.
+        mode.report(0, true, false);
+        assert!(!mode.take_dismissal(0));
+        assert!(mode.defer_toggle(true));
+        assert!(!mode.dismiss_on_show);
+        assert!(mode.defer_toggle(true));
+        mode.report(0, false, true);
+        assert!(!mode.take_dismissal(1));
+        assert!(mode.take_dismissal(0));
+        assert!(!mode.take_dismissal(0));
+        assert!(!mode.defer_toggle(true));
+    }
+
+    #[test]
+    fn hidden_root_is_not_the_final_monitor_exclusion_list() {
+        let mut mode = Mode { requested: Some(true), ..Mode::default() };
+        assert!(!mode.windows_ready());
+        mode.report(0, true, false);
+        assert!(!mode.windows_ready());
+        mode.report(0, false, true);
+        assert!(mode.windows_ready());
+        mode.report(0, false, false);
+        assert!(mode.windows_ready());
+        mode.show_id = 1;
+        mode.requested = Some(true);
+        mode.report(0, false, true);
+        assert!(!mode.windows_ready());
+        mode.report(1, false, true);
+        assert!(mode.windows_ready());
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -86,6 +123,7 @@ pub(super) enum Event {
     Hello {
         overlay: bool,
         origin: Option<FullscreenOrigin>,
+        reserved: bool,
         state: Box<Snapshot>,
         test: Option<PathBuf>,
     },
@@ -106,9 +144,25 @@ struct Mode {
     actual: bool,
     requested: Option<bool>,
     show_id: u64,
+    dismiss_on_show: bool,
 }
 
 impl Mode {
+    // A second keypress may arrive before wgpu is ready and before DXGI
+    // yields the foreground. Keep the activation grant until we can actually
+    // return the game. A third keypress cancels the deferred close.
+    fn defer_toggle(&mut self, reserved: bool) -> bool {
+        if reserved && self.requested == Some(true) && !self.actual {
+            self.dismiss_on_show = !self.dismiss_on_show;
+            return true;
+        }
+        false
+    }
+
+    fn take_dismissal(&mut self, show_id: u64) -> bool {
+        self.show_id == show_id && self.actual && std::mem::take(&mut self.dismiss_on_show)
+    }
+
     fn report(&mut self, show_id: u64, opening: bool, overlay: bool) {
         self.actual = overlay;
         if self.show_id == show_id {
@@ -119,11 +173,16 @@ impl Mode {
     fn overlay(&self) -> bool {
         self.requested.unwrap_or(self.actual)
     }
+
+    const fn windows_ready(&self) -> bool {
+        !matches!(self.requested, Some(true))
+    }
 }
 
 struct Frontend {
     process: Child,
     origin: Option<FullscreenOrigin>,
+    reserved: bool,
     pipe: Link<Event, Request>,
     windows: Vec<WindowHandle>,
     generation: u64,
@@ -146,6 +205,8 @@ impl Frontend {
             self.closing = Some(Instant::now());
             if let Err(e) = self.send(Event::Hide) {
                 log(&format!("Не удалось закрыть панель штатно · {e}"));
+            } else if self.origin.is_some() && self.mode.actual {
+                win::desktop::dismiss_fullscreen(self.process.id());
             }
         }
     }
@@ -480,7 +541,18 @@ impl Host {
         let monitor = self.live.as_ref().is_some_and(|s| s.source.starts_with("m:"));
         let wanted =
             self.settings.share_overlay && self.pending.is_none() && self.revoking.is_none();
-        if monitor && wanted && self.filter == 0 {
+        // A new group requires DwmFlush and confirmation on a later WGC
+        // frame. Do not synchronously flush the toast alone, then the hidden
+        // root, while the same hotkey is still opening the real viewport.
+        // During this interval all new handles keep their capture exclusion.
+        if monitor
+            && wanted
+            && self.filter == 0
+            && self
+                .ui
+                .as_ref()
+                .is_none_or(|ui| ui.ready && ui.closing.is_none() && ui.mode.windows_ready())
+        {
             let mut group = win::desktop::capture_windows();
             if let Some(ui) = &self.ui {
                 group.extend_from_slice(&ui.windows);
@@ -524,8 +596,10 @@ impl Host {
             let id = ui.mode.show_id.wrapping_add(1);
             ui.send(Event::Show(overlay, id, origin))?;
             ui.origin = origin;
+            ui.reserved = false;
             ui.mode.show_id = id;
             ui.mode.requested = Some(overlay);
+            ui.mode.dismiss_on_show = false;
             return Ok(());
         }
         let mut cmd = Command::new(std::env::current_exe()?);
@@ -541,9 +615,12 @@ impl Host {
         if !permitted && origin.is_some() {
             log("Оверлей · Windows не разрешила передачу фокуса");
         }
+        let reserved =
+            permitted && origin.is_some_and(|game| win::video::reserve_fullscreen(pid, game));
         self.ui = Some(Frontend {
             process,
             origin: origin.filter(|_| permitted),
+            reserved,
             pipe,
             windows: Vec::new(),
             generation: 0,
@@ -557,7 +634,13 @@ impl Host {
         log(&format!("UI start pid={pid} overlay={overlay}"));
         let state = self.snapshot();
         if let Some(ui) = &self.ui {
-            ui.send(Event::Hello { overlay, origin, state, test: self.diagnostic.then(data_dir) })?;
+            ui.send(Event::Hello {
+                overlay,
+                origin,
+                reserved,
+                state,
+                test: self.diagnostic.then(data_dir),
+            })?;
         }
         Ok(())
     }
@@ -611,7 +694,14 @@ impl Host {
         match index {
             4 if self.reopen == Some(true) => self.reopen = None,
             4 if self.ui.as_ref().is_some_and(|ui| ui.mode.overlay() && ui.closing.is_none()) => {
-                self.hide();
+                if let Some(ui) = self.ui.as_mut() {
+                    if ui.origin.is_some() {
+                        let _ = win::desktop::allow_foreground(ui.process.id());
+                    }
+                    if !ui.mode.defer_toggle(ui.reserved) {
+                        ui.close();
+                    }
+                }
             }
             4 | 16 => self.open(true)?,
             6 => self.open(false)?,
@@ -964,7 +1054,12 @@ impl Host {
             && ui.closing.is_none()
         {
             let ready = ui.origin.is_some_and(|game| {
-                win::video::guard_fullscreen(WindowHandle(viewport), ui.process.id(), game)
+                win::video::guard_fullscreen(
+                    WindowHandle(viewport),
+                    ui.process.id(),
+                    game,
+                    ui.reserved,
+                )
             });
             ui.send(Event::FullscreenPrepared { show_id, viewport, ready })?;
         }
@@ -1011,6 +1106,9 @@ impl Host {
                         win::video::finish_fullscreen();
                     }
                     win::desktop::set_ui_overlay(WindowHandle(overlay));
+                    if ui.mode.take_dismissal(show_id) {
+                        ui.close();
+                    }
                 }
                 self.invalidate_filter();
             }
@@ -1057,6 +1155,9 @@ impl Host {
             Request::Closing => {
                 if let Some(ui) = &mut self.ui {
                     ui.closing.get_or_insert_with(Instant::now);
+                    // Windows have already been withdrawn. Do not wait for
+                    // DX12 teardown and child process exit to drain the queue.
+                    win::video::finish_fullscreen();
                 }
             }
             Request::Quit => {

@@ -44,6 +44,9 @@ fn identity(game: HWND) -> Option<FullscreenOrigin> {
 
 #[must_use]
 pub fn fullscreen_origin() -> Option<FullscreenOrigin> {
+    if let Some(origin) = prepared() {
+        return Some(origin);
+    }
     if !crate::foreground::exclusive_game() {
         return None;
     }
@@ -148,14 +151,20 @@ unsafe extern "system" fn backdrop_proc(
 }
 
 impl Backdrop {
-    fn new(game: HWND) -> Option<Self> {
+    fn new(game: HWND, early: bool) -> Option<Self> {
         // SAFETY: borrow the module that registered HOST_CLASS.
         let module = unsafe { GetModuleHandleW(None) }.ok()?;
+        // A click-through window alone does not make the compositor start.
+        // The cold path restores click-through when the viewport takes over.
+        let mut flags = WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST;
+        if !early {
+            flags |= WS_EX_TRANSPARENT;
+        }
         // SAFETY: independent hidden tool window. It has no foreign parent,
         // owner or input queue. The application owns both this HWND and its DC.
         let window = unsafe {
             CreateWindowExW(
-                WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST | WS_EX_TRANSPARENT,
+                flags,
                 HOST_CLASS,
                 w!(""),
                 WS_POPUP,
@@ -201,6 +210,7 @@ struct Session {
     thumbnail: isize,
     source: RECT,
     area: RECT,
+    cover: RECT,
     phase: Phase,
     opened: Instant,
 }
@@ -213,6 +223,50 @@ thread_local! {
 
 fn session() -> Option<Session> {
     ACTIVE.try_with(|cell| cell.try_borrow().ok()?.as_ref().map(|v| v.0)).ok().flatten()
+}
+
+impl Session {
+    fn preparing(self) -> bool {
+        self.overlay == self.backdrop
+    }
+
+    fn same_game(self) -> bool {
+        identity(self.game) == Some(self.origin) && visible(self.game) && !minimized(self.game)
+    }
+}
+
+/// No other application may become the target while wgpu starts up. NULL
+/// denotes the short unowned interval during the display mode change.
+pub(super) fn prepared() -> Option<FullscreenOrigin> {
+    session()
+        .filter(|s| {
+            s.preparing()
+                && s.opened.elapsed() < HANDOFF
+                && s.same_game()
+                && matches!(focus(*s), Focus::Game | Focus::None)
+        })
+        .map(|s| s.origin)
+}
+
+/// Scoped to the renderer's main thread. In particular, returning early from
+/// eframe initialization must also withdraw the native image and restore focus.
+#[derive(Debug)]
+pub struct FullscreenStartup(HWND);
+
+impl Drop for FullscreenStartup {
+    fn drop(&mut self) {
+        if let Some(view) = session().filter(|s| s.preparing() && s.backdrop == self.0) {
+            let returning =
+                view.opened.elapsed() < HANDOFF && matches!(focus(view), Focus::Game | Focus::None);
+            end(self.0);
+            if returning && view.same_game() && foreground().is_invalid() {
+                // SAFETY: a failed launch can only return an unowned foreground
+                // to the verified, still visible game. No retries or activation
+                // if the user switched to another application.
+                let _ = unsafe { SetForegroundWindow(view.game) };
+            }
+        }
+    }
 }
 
 fn change(overlay: HWND, action: impl FnOnce(&mut Session)) -> bool {
@@ -248,8 +302,27 @@ fn initial_cover(source: RECT, outputs: i32, modes: Option<((i32, i32), (i32, i3
     source
 }
 
-fn present(view: Session, area: RECT, cover: RECT) -> bool {
-    let Some(dest) = fit(view.source, area) else { return false };
+// The viewport may be ready *before* WM_DISPLAYCHANGE. In that case keep
+// the reserved margins while moving the image below the interactive HWND.
+// Never keep an enlarged rectangle if a second display became available.
+fn cover_after_change(previous: RECT, cover: RECT, area: RECT, outputs: i32) -> RECT {
+    if previous == area && outputs == 1 { cover } else { area }
+}
+
+impl Session {
+    fn on_display(self, area: RECT) -> Self {
+        if self.cover == self.area {
+            return Self { area, cover: area, ..self };
+        }
+        // SAFETY: a read-only topology snapshot, only needed for reserved margins.
+        let outputs = unsafe { GetSystemMetrics(SM_CMONITORS) };
+        Self { area, cover: cover_after_change(self.area, self.cover, area, outputs), ..self }
+    }
+}
+
+fn present(view: Session) -> bool {
+    let Some(dest) = fit(view.source, view.area) else { return false };
+    let cover = view.cover;
     let options = DWM_THUMBNAIL_PROPERTIES {
         dwFlags: DWM_TNP_RECTDESTINATION
             | DWM_TNP_OPACITY
@@ -266,7 +339,11 @@ fn present(view: Session, area: RECT, cover: RECT) -> bool {
         return false;
     }
     // Keep the live image beneath any acrylic panes that already exist.
-    let below = super::glass::windows().last().copied().unwrap_or(view.overlay);
+    let below = if view.preparing() {
+        super::HWND_TOPMOST
+    } else {
+        super::glass::windows().last().copied().unwrap_or(view.overlay)
+    };
     // SAFETY: both HWNDs belong to this thread. fit checked all dimensions.
     unsafe {
         SetWindowPos(
@@ -282,42 +359,74 @@ fn present(view: Session, area: RECT, cover: RECT) -> bool {
     .is_ok()
 }
 
+fn start(overlay: Option<HWND>, origin: FullscreenOrigin) -> Option<HWND> {
+    let game = HWND(origin.0 as *mut _);
+    if session().is_some() || fullscreen_origin() != Some(origin) {
+        return None;
+    }
+    let (monitor, source) = display_bounds(monitor_of(game))?;
+    if overlay.is_some_and(|hwnd| monitor_of(hwnd) != monitor) {
+        return None;
+    }
+    let backdrop = Backdrop::new(game, overlay.is_none())?;
+    let window = backdrop.window;
+    // SAFETY: read-only count of displays in the current desktop topology.
+    let outputs = unsafe { GetSystemMetrics(SM_CMONITORS) };
+    let view = Session {
+        overlay: overlay.unwrap_or(window),
+        game,
+        origin,
+        backdrop: backdrop.window,
+        thumbnail: backdrop.thumbnail?,
+        source,
+        area: source,
+        cover: initial_cover(source, outputs, crate::foreground::display_sizes(monitor)),
+        phase: Phase::Game,
+        opened: Instant::now(),
+    };
+    if foreground() != game || identity(game) != Some(origin) || !present(view) {
+        return None;
+    }
+    ACTIVE.with(|cell| *cell.borrow_mut() = Some((view, backdrop)));
+    Some(window)
+}
+
+/// Called only after the recorder has armed its transition guard. The DWM
+/// handoff runs concurrently with DX12 device and egui font initialization.
+#[must_use]
+pub fn warm_fullscreen(origin: FullscreenOrigin) -> Option<FullscreenStartup> {
+    super::register_desktop_class().ok()?;
+    // SAFETY: winit has not set the DPI context yet. Restore the previous
+    // context on this thread before returning control to winit.
+    let _dpi = super::ThreadDpi(unsafe {
+        super::SetThreadDpiAwarenessContext(super::DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)
+    });
+    start(None, origin).map(FullscreenStartup)
+}
+
 #[must_use]
 pub fn begin_fullscreen(handle: WindowHandle, origin: FullscreenOrigin) -> bool {
     let overlay = HWND(handle.0 as *mut _);
     let game = HWND(origin.0 as *mut _);
-    if !own_window(overlay)
-        || !overlay_input::started_over(overlay, game)
-        || session().is_some()
-        || fullscreen_origin() != Some(origin)
-    {
+    if !own_window(overlay) || !overlay_input::started_over(overlay, game) {
         return false;
     }
-    let Some((monitor, source)) = display_bounds(monitor_of(game)) else { return false };
-    if monitor_of(overlay) != monitor {
+    let Some(view) = session() else { return start(Some(overlay), origin).is_some() };
+    if prepared() != Some(origin) || monitor_of(overlay) != monitor_of(game) {
         return false;
     }
-    let Some(backdrop) = Backdrop::new(game) else { return false };
-    let Some(thumbnail) = backdrop.thumbnail else { return false };
-    let view = Session {
-        overlay,
-        game,
-        origin,
-        backdrop: backdrop.window,
-        thumbnail,
-        source,
-        area: source,
-        phase: Phase::Game,
-        opened: Instant::now(),
-    };
-    // SAFETY: read-only count of displays in the current desktop topology.
-    let outputs = unsafe { GetSystemMetrics(SM_CMONITORS) };
-    let cover = initial_cover(source, outputs, crate::foreground::display_sizes(monitor));
-    if foreground() != game || identity(game) != Some(origin) || !present(view, source, cover) {
+    let Some((_, area)) = display_bounds(monitor_of(game)) else { return false };
+    let attached = Session { overlay, ..view.on_display(area) };
+    if !present(attached) {
         return false;
     }
-    ACTIVE.with(|cell| *cell.borrow_mut() = Some((view, backdrop)));
-    true
+    // SAFETY: the backdrop belongs to this UI thread. Keep its tool and
+    // no-activation flags intact while allowing input through the gaps.
+    let style = unsafe { super::GetWindowLongPtrW(view.backdrop, super::GWL_EXSTYLE) };
+    let transparent = isize::try_from(WS_EX_TRANSPARENT.0).unwrap_or_default();
+    // SAFETY: only modify our popup, never the source game's window.
+    unsafe { super::SetWindowLongPtrW(view.backdrop, super::GWL_EXSTYLE, style | transparent) };
+    change(view.backdrop, |s| *s = attached)
 }
 
 fn close(overlay: HWND) {
@@ -327,9 +436,11 @@ fn close(overlay: HWND) {
 }
 
 pub(super) fn resize(overlay: HWND, area: RECT) {
-    if let Some(view) = session().filter(|s| s.overlay == overlay && s.area != area)
-        && change(overlay, |s| s.area = area)
-        && !present(view, area, area)
+    let Some(view) = session().filter(|s| s.overlay == overlay) else { return };
+    let updated = view.on_display(area);
+    if (updated.area != view.area || updated.cover != view.cover)
+        && change(overlay, |s| *s = updated)
+        && !present(updated)
     {
         close(overlay);
     }
@@ -385,6 +496,24 @@ const fn next(phase: Phase, focus: Focus, opening: bool) -> Option<Phase> {
         (Phase::Game, Focus::None) => Some(Phase::Released),
         (Phase::Released | Phase::Requested, Focus::None) => Some(Phase::Requested),
     }
+}
+
+/// Handle only the foreground controls of this particular session. An
+/// opening request, file dialog, or Alt+Tab follows the normal IPC path.
+pub(super) fn dismiss(overlay: HWND) {
+    let Some(view) = session().filter(|s| s.overlay == overlay) else { return };
+    if view.phase != Phase::Controls || focus(view) != Focus::Controls || !view.same_game() {
+        return;
+    }
+    let window = WindowHandle(overlay.0 as usize);
+    if super::overlay_affinity(window, false) != 0 || !super::set_overlay_regions(window, &[], &[])
+    {
+        return;
+    }
+    super::restore_focus();
+    // SAFETY: this is our visible viewport. Return the game first, so hiding
+    // the active window cannot select some unrelated window in the Z order.
+    let _ = unsafe { super::ShowWindow(overlay, super::SW_HIDE) };
 }
 
 pub(super) fn poll(overlay: HWND) {
@@ -461,6 +590,19 @@ mod tests {
         assert_eq!(initial_cover(shifted, 1, sizes), shifted);
         assert_eq!(initial_cover(initial, 1, Some(((1440, 1080), (1920, 1080)))), initial);
         assert_eq!(initial_cover(initial, 1, Some(((1280, 960), (1080, 1920)))), initial);
+    }
+
+    #[test]
+    fn early_viewport_keeps_the_black_margin_until_the_real_mode_change() {
+        let source = RECT { left: 0, top: 0, right: 1440, bottom: 1080 };
+        let desktop = RECT { right: 1920, ..source };
+        let reserve = initial_cover(source, 1, Some(((1440, 1080), (1920, 1080))));
+        assert_eq!(cover_after_change(source, reserve, source, 1), desktop);
+        assert_eq!(cover_after_change(source, reserve, desktop, 1), desktop);
+        assert_eq!(cover_after_change(source, reserve, source, 2), source);
+        let shifted = RECT { left: -1440, right: 0, ..source };
+        assert_eq!(cover_after_change(source, reserve, shifted, 1), shifted);
+        assert_eq!(cover_after_change(desktop, desktop, source, 1), source);
     }
 
     #[test]
