@@ -4,7 +4,7 @@ members = ["crates/*"]
 default-members = ["crates/app"]
 
 [workspace.package]
-version = "0.17.4"
+version = "0.18.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 

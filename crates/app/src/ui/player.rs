@@ -1,6 +1,7 @@
 //! Control path and single-slot frame handoff for both egui viewports.
 //! The WinRT player and D3D11 context never leave their owning worker.
 mod compat;
+mod inspect;
 mod step;
 use crossbeam_channel::{Receiver, Sender, bounded};
 use eframe::{egui_wgpu::RenderState, wgpu};
@@ -296,6 +297,7 @@ impl Drop for VideoTexture {
 #[derive(Default)]
 pub(super) struct Hub {
     worker: Option<Worker>,
+    inspector: inspect::Inspector,
     pub(super) playback: Option<Playback>,
     texture: Option<VideoTexture>,
     pub(super) uploads: u64,
@@ -306,6 +308,7 @@ impl Hub {
     pub(super) fn command(&mut self, ctx: &egui::Context, cmd: Cmd, overlay: bool) {
         match &cmd {
             Cmd::Open { path, at_secs } => {
+                self.inspector.forget();
                 let (volume, muted) = self.sound.unwrap_or((1., false));
                 self.playback = Some(Playback {
                     path: path.clone(),
@@ -319,6 +322,7 @@ impl Hub {
                     muted,
                     tracks: 0,
                     track: 0,
+                    check: void_ui::ClipCheck::Unchecked,
                     error: None,
                     warning: None,
                 });
@@ -344,6 +348,12 @@ impl Hub {
                 }
                 return;
             }
+            Cmd::Inspect | Cmd::InspectFrames => {
+                if let Some(s) = self.playback.as_mut() {
+                    self.inspector.request(ctx, s, overlay, matches!(cmd, Cmd::InspectFrames));
+                }
+                return;
+            }
             Cmd::Close => {
                 self.close();
                 return;
@@ -357,6 +367,7 @@ impl Hub {
         }
     }
     pub(super) fn close(&mut self) {
+        self.inspector.forget();
         if self.playback.take().is_some()
             && let Some(w) = &self.worker
         {
@@ -377,6 +388,7 @@ impl Hub {
             self.texture = None;
             return;
         };
+        self.inspector.poll(s);
         let Some(w) = &self.worker else {
             return;
         };

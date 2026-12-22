@@ -57,7 +57,48 @@ pub enum PlayerCommand {
     Volume(f64),
     Mute(bool),
     Track(u32),
+    Inspect,
+    InspectFrames,
     Close,
+}
+
+#[derive(Debug, Default, Clone)]
+pub enum ClipCheck {
+    #[default]
+    Unchecked,
+    Running,
+    Ready(ClipReport),
+    Failed(String),
+}
+
+#[derive(Debug, Clone, Default)]
+pub enum ImageCheck {
+    #[default]
+    Unchecked,
+    Running,
+    Ready {
+        from: f64,
+        to: f64,
+        still_at: f64,
+        still_secs: f64,
+    },
+    Failed(String),
+}
+
+/// Timing metadata and optional visual measurements. No frame data or tag strings.
+#[derive(Debug, Clone)]
+pub struct ClipReport {
+    pub size: [u32; 2],
+    pub fps: f64,
+    pub span: f64,
+    pub partial: bool,
+    pub gaps: u32,
+    pub longest_ms: f64,
+    pub longest_at: f64,
+    pub p99_ms: f64,
+    pub audio_tracks: u32,
+    pub roles: [Option<void_core::TrackId>; 4],
+    pub images: ImageCheck,
 }
 
 /// Read-only snapshot. The host owns the texture and all playback resources.
@@ -74,6 +115,7 @@ pub struct Playback {
     pub muted: bool,
     pub tracks: u32,
     pub track: u32,
+    pub check: ClipCheck,
     pub error: Option<String>,
     /// Recoverable command failure. Keep the current frame and controls available.
     pub warning: Option<String>,
@@ -129,7 +171,7 @@ pub enum UiCommand {
     ShowInFolder(PathBuf),
     CopyFile(PathBuf),
     TrimClip { path: PathBuf, start: f64, end: f64 },
-    ShareClip { path: PathBuf, start: f64, end: f64, limit_mb: u32, audio: Option<u32> },
+    ShareClip { path: PathBuf, start: f64, end: f64, edit: void_core::export::Edit },
     Player(PlayerCommand),
     RecoverPartials,
     SetOverlay(bool),

@@ -795,8 +795,8 @@ impl VoidApp {
         let Some(client) = &self.remote else { return Ok(false) };
         let request = match cmd {
             UiCommand::TestNotice => Request::Message("Уведомления включены".into()),
-            UiCommand::ShareClip { path, start, end, limit_mb, audio } => {
-                Request::Share(path.clone(), *start, *end, *limit_mb, *audio)
+            UiCommand::ShareClip { path, start, end, edit } => {
+                Request::Share(path.clone(), *start, *end, *edit)
             }
             UiCommand::TrimClip { path, start, end } => Request::Trim(path.clone(), *start, *end),
             UiCommand::RecoverPartials => Request::Recover,
@@ -818,7 +818,7 @@ impl VoidApp {
 
     fn share_clip(&mut self, path: PathBuf, options: files::Share) -> Result<()> {
         options.spawn(PathBuf::from(&self.settings.dir), path, self.export_tx()?)?;
-        self.say("Готовлю копию для Discord");
+        self.say("Сохраняю фрагмент в MP4");
         Ok(())
     }
 
@@ -922,8 +922,8 @@ impl VoidApp {
             UiCommand::PlayExternal(path) => self.open_in_shell(ctx, Some((&path, false)))?,
             UiCommand::ShowInFolder(path) => self.open_in_shell(ctx, Some((&path, true)))?,
             UiCommand::CopyFile(path) => self.copy_file(&path)?,
-            UiCommand::ShareClip { path, start, end, limit_mb, audio } => {
-                self.share_clip(path, files::Share { start, end, limit_mb, audio })?;
+            UiCommand::ShareClip { path, start, end, edit } => {
+                self.share_clip(path, files::Share { start, end, edit })?;
             }
             UiCommand::TrimClip { path, start, end } => self.trim_clip(path, start, end)?,
             UiCommand::Player(control) => self.control(ctx, control),

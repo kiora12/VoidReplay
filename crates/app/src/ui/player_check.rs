@@ -94,7 +94,11 @@ impl Check {
         self.enter(if overlay { 3 } else { 2 }, if overlay { "OVERLAY" } else { "PANEL" })
     }
     fn screenshot(&self, ctx: &egui::Context) {
-        let number = if self.step == 6 { self.phase + 10 } else { self.phase };
+        let number = match self.step {
+            6 => self.phase + 10,
+            9 => self.phase + 10 + usize::from(self.round) * 10,
+            _ => self.phase,
+        };
         let done = Arc::clone(&self.shot);
         let id = if self.phase == 2 { egui::ViewportId::ROOT } else { overlay_id() };
         ctx.send_viewport_cmd_to(
@@ -136,6 +140,77 @@ impl Check {
                 && matches!(view.regions.as_slice(), [[0, 0, _, _, 0]]));
         }
         Ok(app.ui.player_fullscreen() && ctx.input(|i| i.viewport().fullscreen == Some(true)))
+    }
+    fn preview_tools(&mut self, app: &mut VoidApp, ctx: &egui::Context) -> Result<()> {
+        app.control(ctx, PlayerCommand::Pause(true));
+        app.control(ctx, PlayerCommand::Inspect);
+        let editing = self.round == 2;
+        let opened = if app.overlay {
+            let mut view =
+                app.overlay_view.lock().map_err(|_| anyhow::anyhow!("Ошибка оверлея"))?;
+            view.ui.preview_clip_tools(editing)
+        } else {
+            app.ui.preview_clip_tools(editing)
+        };
+        ensure!(opened, "Нет плеера для проверки фрагмента");
+        self.step = 9;
+        self.since = Instant::now();
+        Ok(())
+    }
+    fn check_overlay(app: &VoidApp, ctx: &egui::Context) -> Result<()> {
+        let (regions, panes) = app
+            .overlay_view
+            .lock()
+            .map(|view| (view.regions.clone(), view.panes.clone()))
+            .map_err(|_| anyhow::anyhow!("Ошибка оверлея"))?;
+        ensure!(
+            regions.len() >= 6 && win::desktop::test_overlay_regions(app.overlay_window, &regions),
+            "Не виден плеер оверлея"
+        );
+        let screen =
+            ctx.input_for(overlay_id(), |i| i.content_rect().size() * i.pixels_per_point());
+        ensure!(
+            panes.iter().all(|r| {
+                let [left, top, right, bottom, _] = *r;
+                let width = f32::from(u16::try_from(right - left).unwrap_or(u16::MAX));
+                let height = f32::from(u16::try_from(bottom - top).unwrap_or(u16::MAX));
+                width < screen.x || height < screen.y
+            }),
+            "Размытие закрывает весь экран"
+        );
+        log(&format!("PLAYER OVERLAY PASS · panes={panes:?}"));
+        Ok(())
+    }
+    fn verify_tools(
+        &mut self,
+        app: &VoidApp,
+        ctx: &egui::Context,
+        check: &void_ui::ClipCheck,
+    ) -> Result<()> {
+        use void_ui::{ClipCheck, ImageCheck};
+        let info = match check {
+            ClipCheck::Failed(e) => anyhow::bail!("Проверка клипа · {e}"),
+            ClipCheck::Ready(info) => info,
+            _ => return Ok(()),
+        };
+        ensure!(info.audio_tracks >= 2 && info.fps > 0., "Неполная проверка дорожек");
+        if self.round == 1 {
+            match &info.images {
+                ImageCheck::Unchecked => {
+                    app.control(ctx, PlayerCommand::InspectFrames);
+                    return Ok(());
+                }
+                ImageCheck::Running => return Ok(()),
+                ImageCheck::Failed(message) => anyhow::bail!("Проверка изображения · {message}"),
+                ImageCheck::Ready { to, still_secs, .. } => {
+                    ensure!(*to > 6. && *still_secs < *to, "Не проверены кадры клипа");
+                    log(&format!("PLAYER MOTION PASS · overlay={} {:?}", app.overlay, info.images));
+                }
+            }
+        }
+        self.screenshot(ctx);
+        self.step = 10;
+        Ok(())
     }
     fn controls(&mut self, app: &mut VoidApp, ctx: &egui::Context, t: f64) -> Result<()> {
         let p = app.playback().context("Плеер был закрыт")?;
@@ -180,36 +255,14 @@ impl Check {
                     "Проверка воспроизведения после перемотки не пройдена"
                 );
                 if self.phase == 3 {
-                    let (regions, panes) = app
-                        .overlay_view
-                        .lock()
-                        .map(|view| (view.regions.clone(), view.panes.clone()))
-                        .map_err(|_| anyhow::anyhow!("Ошибка оверлея"))?;
-                    ensure!(
-                        regions.len() >= 6
-                            && win::desktop::test_overlay_regions(app.overlay_window, &regions),
-                        "Не виден плеер оверлея"
-                    );
-                    let screen = ctx.input_for(overlay_id(), |i| {
-                        i.content_rect().size() * i.pixels_per_point()
-                    });
-                    ensure!(
-                        panes.iter().all(|r| {
-                            let [left, top, right, bottom, _] = *r;
-                            let width = f32::from(u16::try_from(right - left).unwrap_or(u16::MAX));
-                            let height = f32::from(u16::try_from(bottom - top).unwrap_or(u16::MAX));
-                            width < screen.x || height < screen.y
-                        }),
-                        "Размытие закрывает весь экран"
-                    );
-                    log(&format!("PLAYER OVERLAY PASS · panes={panes:?}"));
+                    Self::check_overlay(app, ctx)?;
                 }
                 if self.round == 2 {
                     Self::fullscreen(app, ctx, true)?;
                     self.since = Instant::now();
                     self.step = 6;
                 } else {
-                    self.step = 4;
+                    self.preview_tools(app, ctx)?;
                 }
             }
             6 if t > 0.7 && Self::check_fullscreen(app, ctx)? => {
@@ -226,6 +279,19 @@ impl Check {
                 && p.size[0] <= 960
                 && p.size[1] <= 540 =>
             {
+                self.preview_tools(app, ctx)?;
+            }
+            9 if t > 0.6 && p.paused => {
+                self.verify_tools(app, ctx, &p.check)?;
+            }
+            10 if self.shot.load(Ordering::Acquire)
+                == self.phase + 10 + usize::from(self.round) * 10 =>
+            {
+                log(&format!(
+                    "PLAYER TOOLS PASS · overlay={} editing={}",
+                    app.overlay,
+                    self.round == 2
+                ));
                 self.step = 4;
             }
             _ => {}

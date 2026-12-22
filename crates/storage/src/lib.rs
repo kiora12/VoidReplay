@@ -12,6 +12,8 @@ pub mod error;
 mod folders;
 #[allow(clippy::redundant_pub_crate)]
 mod formats;
+mod frame_index;
+pub use frame_index::FrameIndex;
 pub mod library;
 mod migrate;
 pub mod process;

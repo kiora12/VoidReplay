@@ -53,7 +53,7 @@ pub(super) enum Request {
     Protected(u64),
     Message(String),
     Trim(PathBuf, f64, f64),
-    Share(PathBuf, f64, f64, u32, Option<u32>),
+    Share(PathBuf, f64, f64, void_core::export::Edit),
     Recover,
     Checked(bool, bool),
     Closing,
@@ -975,14 +975,14 @@ impl Host {
                 self.invalidate_filter();
             }
             Request::Message(text) => self.say(text),
-            Request::Share(path, start, end, limit_mb, audio) => {
+            Request::Share(path, start, end, edit) => {
                 let tx = self.tx.clone().context("Канал экспорта закрыт")?;
-                files::Share { start, end, limit_mb, audio }.spawn(
+                files::Share { start, end, edit }.spawn(
                     PathBuf::from(&self.settings.dir),
                     path,
                     tx,
                 )?;
-                self.say("Готовлю копию для Discord");
+                self.say("Сохраняю фрагмент в MP4");
             }
             Request::Trim(path, start, end) => {
                 let root = PathBuf::from(&self.settings.dir);

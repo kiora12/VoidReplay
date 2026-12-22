@@ -6,6 +6,7 @@
 pub mod encoder;
 pub use encoder::Encoder;
 pub mod audio_dsp;
+pub mod export;
 pub mod frame_clock;
 pub mod games;
 pub mod hotkeys;
