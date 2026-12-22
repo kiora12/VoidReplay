@@ -4,7 +4,7 @@
 
 在 Windows 11 x64 上按一下快捷键即可保存刚才的精彩瞬间，也可以录下整场比赛。VOID 在系统托盘中运行。通过游戏内叠加层即可选择游戏、调节声音并回看片段。
 
-**[安装程序 0.20.0](https://github.com/kiora12/VoidReplay/releases/download/v0.20.0/VoidReplay-0.20.0-Setup-x64.msi)** · **[便携版 ZIP](https://github.com/kiora12/VoidReplay/releases/download/v0.20.0/VoidReplay-0.20.0-win64.zip)** · [最新版本](https://github.com/kiora12/VoidReplay/releases/latest) · [所有版本](https://github.com/kiora12/VoidReplay/blob/main/.github/versions.md)
+**[安装程序 0.21.0](https://github.com/kiora12/VoidReplay/releases/download/v0.21.0/VoidReplay-0.21.0-Setup-x64.msi)** · **[便携版 ZIP](https://github.com/kiora12/VoidReplay/releases/download/v0.21.0/VoidReplay-0.21.0-win64.zip)** · [最新版本](https://github.com/kiora12/VoidReplay/releases/latest) · [所有版本](https://github.com/kiora12/VoidReplay/blob/main/.github/versions.md)
 
 > **请先完整解压 ZIP。** 右键单击压缩包，选择 **全部提取**，在解压后的文件夹中打开 `VoidReplay.exe`。直接在压缩包内运行可能会提示找不到 `avcodec-62.dll`。请把 EXE 和所有 DLL 放在一起，需要时可创建桌面快捷方式。
 
@@ -39,9 +39,9 @@
 
 ## 安装与更新
 
-从 0.19.1 或更早版本升级时，先保存片段，从托盘退出 VOID，再手动安装 0.20.0。此后在应用或叠加层选择 **更新 → 检查更新**。默认关闭自动检查。
+使用 0.20.0 时，打开 **Обновления → Проверить обновления → Скачать обновление**（更新 → 检查更新 → 下载更新）。先保存想保留的回放片段并停止录像，再点击 **Установить и перезапустить**（安装并重启）。使用 0.19.1 或更早的版本时，请手动安装 MSI，或将 ZIP 解压到新文件夹。自动检查更新默认关闭。
 
-VOID 会验证更新清单签名和软件包校验值。安装程序和 EXE 没有 Windows Authenticode 签名。 [SHA-256](https://github.com/kiora12/VoidReplay/releases/download/v0.20.0/SHA256SUMS.txt)
+VOID 会验证更新清单签名和软件包校验值。安装程序和 EXE 没有 Windows Authenticode 签名。 [SHA-256](https://github.com/kiora12/VoidReplay/releases/download/v0.21.0/SHA256SUMS.txt)
 
 在独占全屏模式下，打开叠加层可能导致短暂卡帧。直接使用片段快捷键即可避免切换显示模式。
 
@@ -57,7 +57,7 @@ VOID 会验证更新清单签名和软件包校验值。安装程序和 EXE 没�
 
 适用于 Windows 11 x64 的游戏录制和即时回放。打开「捕获」，选择游戏，开启「即时回放」，按 **PgDn** 保存片段。默认按 **Ctrl+Alt+V** 打开叠加层，按 **F9** 开始或停止录制。在「快捷键」中查看当前按键。
 
-## 0.20.0 中的更新
+## 更新
 
 1. 从侧栏选择 **更新**。在叠加层中单击齿轮图标并选择同名选项卡。窄屏上请找横线上方的向下箭头。
 2. 单击 **检查更新** 查看可用版本、更新内容和下载大小。如果更新频道尚未发布，VOID 会提示版本不可用。

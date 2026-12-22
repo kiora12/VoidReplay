@@ -4,7 +4,7 @@
 
 Save the last seconds of gameplay with one key or record an entire match on Windows 11 x64. VOID runs in the system tray. Pick a game, adjust audio and review clips directly in the overlay.
 
-**[Installer 0.20.0](https://github.com/kiora12/VoidReplay/releases/download/v0.20.0/VoidReplay-0.20.0-Setup-x64.msi)** · **[Portable ZIP](https://github.com/kiora12/VoidReplay/releases/download/v0.20.0/VoidReplay-0.20.0-win64.zip)** · [Latest release](https://github.com/kiora12/VoidReplay/releases/latest) · [All versions](https://github.com/kiora12/VoidReplay/blob/main/.github/versions.md)
+**[Installer 0.21.0](https://github.com/kiora12/VoidReplay/releases/download/v0.21.0/VoidReplay-0.21.0-Setup-x64.msi)** · **[Portable ZIP](https://github.com/kiora12/VoidReplay/releases/download/v0.21.0/VoidReplay-0.21.0-win64.zip)** · [Latest release](https://github.com/kiora12/VoidReplay/releases/latest) · [All versions](https://github.com/kiora12/VoidReplay/blob/main/.github/versions.md)
 
 > **Extract the entire ZIP first.** Right-click the archive, choose **Extract All** and open `VoidReplay.exe` from the extracted folder. Running it inside the archive may cause an `avcodec-62.dll` error. Keep the EXE and DLLs together and create a desktop shortcut if needed.
 
@@ -39,9 +39,9 @@ Change the first three shortcuts under **Hotkeys**. The Russian equivalents of c
 
 ## Installation and updates
 
-Coming from 0.19.1 or earlier? Save the moment, quit VOID from the tray and install 0.20.0 manually. Then use **Updates → Check for updates** in the app or overlay. Automatic checks are off by default.
+In 0.20.0, open **Обновления → Проверить обновления → Скачать обновление** (Updates → Check for updates → Download update). Save any replay you want to keep, stop recording and choose **Установить и перезапустить** (Install and restart). For 0.19.1 or earlier, install the MSI or extract the ZIP into a new folder. Automatic checks are off by default.
 
-VOID verifies the release manifest signature and package checksum. The installer and EXE have no Windows Authenticode signature. [SHA-256](https://github.com/kiora12/VoidReplay/releases/download/v0.20.0/SHA256SUMS.txt)
+VOID verifies the release manifest signature and package checksum. The installer and EXE have no Windows Authenticode signature. [SHA-256](https://github.com/kiora12/VoidReplay/releases/download/v0.21.0/SHA256SUMS.txt)
 
 In exclusive full screen, opening the overlay can briefly freeze the picture. Use the clip shortcut in the game to avoid a display mode change.
 
