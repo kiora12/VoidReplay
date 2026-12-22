@@ -1,0 +1,134 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="700" viewBox="0 0 900 700" font-family="Segoe UI, Tahoma, Arial, sans-serif"><defs><linearGradient id="glass" x2="1" y2="1"><stop stop-color="#293b50"/><stop offset="1" stop-color="#111521"/></linearGradient></defs>
+<rect x="184" y="15" width="532" height="60" rx="22" fill="url(#glass)"/>
+<text x="688" y="52" text-anchor="end" direction="ltr" font-size="19" font-weight="700" fill="#91cdff">◆  VOID</text>
+<rect x="532" y="25" width="42" height="40" rx="12" fill="#33465a"/>
+<text x="553" y="52" text-anchor="middle" direction="ltr" font-size="22" font-weight="500" fill="#91cdff">◉</text>
+<rect x="477" y="25" width="42" height="40" rx="12" fill="#33465a"/>
+<text x="498" y="52" text-anchor="middle" direction="ltr" font-size="22" font-weight="500" fill="#91cdff">♫</text>
+<rect x="422" y="25" width="42" height="40" rx="12" fill="#33465a"/>
+<text x="443" y="52" text-anchor="middle" direction="ltr" font-size="22" font-weight="500" fill="#91cdff">▷</text>
+<rect x="367" y="25" width="42" height="40" rx="12" fill="#33465a"/>
+<text x="388" y="52" text-anchor="middle" direction="ltr" font-size="22" font-weight="500" fill="#91cdff">≋</text>
+<text x="323" y="52" text-anchor="end" direction="ltr" font-size="16" font-weight="500" fill="#f6f7ff">21:41</text>
+<text x="216" y="53" text-anchor="start" direction="ltr" font-size="23" font-weight="500" fill="#bbc6d8">×</text>
+<rect x="465" y="92" width="410" height="316" rx="23" fill="url(#glass)"/>
+<text x="854" y="126" text-anchor="start" direction="rtl" font-size="19" font-weight="650" fill="#91cdff">ضبط</text>
+<text x="491" y="126" text-anchor="start" direction="ltr" font-size="20" font-weight="500" fill="#bbc6d8">⋯    ×</text>
+<rect x="466" y="143" width="408" height="1" rx="0" fill="#425166"/>
+<rect x="483" y="157" width="374" height="42" rx="12" fill="#30445b"/>
+<text x="670" y="184" text-anchor="middle" direction="rtl" font-size="16" font-weight="600" fill="#91cdff">پنجرهٔ بازی را انتخاب کنید</text>
+<text x="853" y="228" text-anchor="start" direction="rtl" font-size="16" font-weight="500" fill="#bbc6d8">ضبط ویدیو</text>
+<text x="490" y="228" text-anchor="start" direction="ltr" font-size="16" font-weight="500" fill="#f6f7ff">00:00:00</text>
+<rect x="483" y="244" width="374" height="42" rx="12" fill="#30445b"/>
+<text x="670" y="271" text-anchor="middle" direction="rtl" font-size="16" font-weight="600" fill="#91cdff">شروع ضبط   F9</text>
+<text x="853" y="319" text-anchor="start" direction="rtl" font-size="16" font-weight="500" fill="#bbc6d8">بازپخش فوری</text>
+<text x="490" y="319" text-anchor="start" direction="ltr" font-size="16" font-weight="500" fill="#f6f7ff">00:00 / 00:30</text>
+<rect x="485" y="331" width="370" height="4" rx="12" fill="#59647b"/>
+<rect x="483" y="350" width="374" height="42" rx="12" fill="#30445b"/>
+<text x="670" y="377" text-anchor="middle" direction="rtl" font-size="16" font-weight="600" fill="#91cdff">ذخیرهٔ کلیپ   PgDn</text>
+<rect x="465" y="428" width="410" height="248" rx="23" fill="url(#glass)"/>
+<text x="854" y="462" text-anchor="start" direction="rtl" font-size="19" font-weight="650" fill="#91cdff">صدا</text>
+<text x="491" y="462" text-anchor="start" direction="ltr" font-size="20" font-weight="500" fill="#bbc6d8">⋯    ×</text>
+<rect x="466" y="479" width="408" height="1" rx="0" fill="#425166"/>
+<text x="853" y="516" text-anchor="start" direction="rtl" font-size="16" font-weight="500" fill="#bbc6d8">صدای بازی</text>
+<text x="490" y="516" text-anchor="start" direction="ltr" font-size="16" font-weight="500" fill="#f6f7ff">100%</text>
+<rect x="703" y="506" width="4" height="10" rx="1" fill="#465368"/>
+<rect x="697" y="506" width="4" height="10" rx="1" fill="#465368"/>
+<rect x="691" y="506" width="4" height="10" rx="1" fill="#465368"/>
+<rect x="685" y="506" width="4" height="10" rx="1" fill="#465368"/>
+<rect x="679" y="506" width="4" height="10" rx="1" fill="#465368"/>
+<rect x="673" y="506" width="4" height="10" rx="1" fill="#465368"/>
+<rect x="667" y="506" width="4" height="10" rx="1" fill="#465368"/>
+<rect x="661" y="506" width="4" height="10" rx="1" fill="#465368"/>
+<rect x="655" y="506" width="4" height="10" rx="1" fill="#465368"/>
+<rect x="649" y="506" width="4" height="10" rx="1" fill="#465368"/>
+<rect x="643" y="506" width="4" height="10" rx="1" fill="#465368"/>
+<rect x="637" y="506" width="4" height="10" rx="1" fill="#465368"/>
+<rect x="631" y="506" width="4" height="10" rx="1" fill="#465368"/>
+<rect x="625" y="506" width="4" height="10" rx="1" fill="#465368"/>
+<rect x="619" y="506" width="4" height="10" rx="1" fill="#465368"/>
+<rect x="613" y="506" width="4" height="10" rx="1" fill="#465368"/>
+<rect x="607" y="506" width="4" height="10" rx="1" fill="#465368"/>
+<rect x="601" y="506" width="4" height="10" rx="1" fill="#465368"/>
+<rect x="595" y="506" width="4" height="10" rx="1" fill="#465368"/>
+<rect x="589" y="506" width="4" height="10" rx="1" fill="#465368"/>
+<rect x="583" y="506" width="4" height="10" rx="1" fill="#465368"/>
+<rect x="577" y="506" width="4" height="10" rx="1" fill="#465368"/>
+<text x="853" y="554" text-anchor="start" direction="rtl" font-size="16" font-weight="500" fill="#bbc6d8">میکروفون</text>
+<text x="490" y="554" text-anchor="start" direction="ltr" font-size="16" font-weight="500" fill="#f6f7ff">100%</text>
+<rect x="703" y="544" width="4" height="10" rx="1" fill="#465368"/>
+<rect x="697" y="544" width="4" height="10" rx="1" fill="#465368"/>
+<rect x="691" y="544" width="4" height="10" rx="1" fill="#465368"/>
+<rect x="685" y="544" width="4" height="10" rx="1" fill="#465368"/>
+<rect x="679" y="544" width="4" height="10" rx="1" fill="#465368"/>
+<rect x="673" y="544" width="4" height="10" rx="1" fill="#465368"/>
+<rect x="667" y="544" width="4" height="10" rx="1" fill="#465368"/>
+<rect x="661" y="544" width="4" height="10" rx="1" fill="#465368"/>
+<rect x="655" y="544" width="4" height="10" rx="1" fill="#465368"/>
+<rect x="649" y="544" width="4" height="10" rx="1" fill="#465368"/>
+<rect x="643" y="544" width="4" height="10" rx="1" fill="#465368"/>
+<rect x="637" y="544" width="4" height="10" rx="1" fill="#465368"/>
+<rect x="631" y="544" width="4" height="10" rx="1" fill="#465368"/>
+<rect x="625" y="544" width="4" height="10" rx="1" fill="#465368"/>
+<rect x="619" y="544" width="4" height="10" rx="1" fill="#465368"/>
+<rect x="613" y="544" width="4" height="10" rx="1" fill="#465368"/>
+<rect x="607" y="544" width="4" height="10" rx="1" fill="#465368"/>
+<rect x="601" y="544" width="4" height="10" rx="1" fill="#465368"/>
+<rect x="595" y="544" width="4" height="10" rx="1" fill="#465368"/>
+<rect x="589" y="544" width="4" height="10" rx="1" fill="#465368"/>
+<rect x="583" y="544" width="4" height="10" rx="1" fill="#465368"/>
+<rect x="577" y="544" width="4" height="10" rx="1" fill="#465368"/>
+<text x="853" y="592" text-anchor="start" direction="rtl" font-size="16" font-weight="500" fill="#bbc6d8">گفت‌وگو</text>
+<text x="490" y="592" text-anchor="end" direction="rtl" font-size="16" font-weight="500" fill="#f6f7ff">خاموش</text>
+<rect x="703" y="582" width="4" height="10" rx="1" fill="#465368"/>
+<rect x="697" y="582" width="4" height="10" rx="1" fill="#465368"/>
+<rect x="691" y="582" width="4" height="10" rx="1" fill="#465368"/>
+<rect x="685" y="582" width="4" height="10" rx="1" fill="#465368"/>
+<rect x="679" y="582" width="4" height="10" rx="1" fill="#465368"/>
+<rect x="673" y="582" width="4" height="10" rx="1" fill="#465368"/>
+<rect x="667" y="582" width="4" height="10" rx="1" fill="#465368"/>
+<rect x="661" y="582" width="4" height="10" rx="1" fill="#465368"/>
+<rect x="655" y="582" width="4" height="10" rx="1" fill="#465368"/>
+<rect x="649" y="582" width="4" height="10" rx="1" fill="#465368"/>
+<rect x="643" y="582" width="4" height="10" rx="1" fill="#465368"/>
+<rect x="637" y="582" width="4" height="10" rx="1" fill="#465368"/>
+<rect x="631" y="582" width="4" height="10" rx="1" fill="#465368"/>
+<rect x="625" y="582" width="4" height="10" rx="1" fill="#465368"/>
+<rect x="619" y="582" width="4" height="10" rx="1" fill="#465368"/>
+<rect x="613" y="582" width="4" height="10" rx="1" fill="#465368"/>
+<rect x="607" y="582" width="4" height="10" rx="1" fill="#465368"/>
+<rect x="601" y="582" width="4" height="10" rx="1" fill="#465368"/>
+<rect x="595" y="582" width="4" height="10" rx="1" fill="#465368"/>
+<rect x="589" y="582" width="4" height="10" rx="1" fill="#465368"/>
+<rect x="583" y="582" width="4" height="10" rx="1" fill="#465368"/>
+<rect x="577" y="582" width="4" height="10" rx="1" fill="#465368"/>
+<rect x="483" y="615" width="374" height="42" rx="12" fill="#30445b"/>
+<text x="670" y="642" text-anchor="middle" direction="rtl" font-size="16" font-weight="600" fill="#91cdff">میکسر و دستگاه‌ها</text>
+<rect x="25" y="92" width="410" height="258" rx="23" fill="url(#glass)"/>
+<text x="414" y="126" text-anchor="start" direction="rtl" font-size="19" font-weight="650" fill="#91cdff">کلیپ‌ها</text>
+<text x="51" y="126" text-anchor="start" direction="ltr" font-size="20" font-weight="500" fill="#bbc6d8">⋯    ×</text>
+<rect x="26" y="143" width="408" height="1" rx="0" fill="#425166"/>
+<text x="230" y="191" text-anchor="middle" direction="ltr" font-size="34" font-weight="500" fill="#91cdff">▷</text>
+<text x="230" y="229" text-anchor="middle" direction="rtl" font-size="16" font-weight="500" fill="#f6f7ff">هنوز کلیپی ذخیره نشده است</text>
+<text x="230" y="259" text-anchor="middle" direction="rtl" font-size="16" font-weight="500" fill="#bbc6d8">بازپخش را فعال کنید و PgDn را بزنید</text>
+<rect x="43" y="288" width="374" height="42" rx="12" fill="#30445b"/>
+<text x="230" y="315" text-anchor="middle" direction="rtl" font-size="16" font-weight="600" fill="#91cdff">نمایش گالری</text>
+<rect x="25" y="370" width="410" height="306" rx="23" fill="url(#glass)"/>
+<text x="414" y="404" text-anchor="start" direction="rtl" font-size="19" font-weight="650" fill="#91cdff">تنظیمات</text>
+<text x="51" y="404" text-anchor="start" direction="ltr" font-size="20" font-weight="500" fill="#bbc6d8">⋯    ×</text>
+<rect x="26" y="421" width="408" height="1" rx="0" fill="#425166"/>
+<text x="365" y="451" text-anchor="middle" direction="rtl" font-size="14" font-weight="500" fill="#bbc6d8">نمایه</text>
+<text x="365" y="477" text-anchor="middle" direction="ltr" font-size="17" font-weight="600" fill="#91cdff">1080p60</text>
+<text x="231" y="451" text-anchor="middle" direction="rtl" font-size="14" font-weight="500" fill="#bbc6d8">مگابیت بر ثانیه</text>
+<text x="231" y="477" text-anchor="middle" direction="ltr" font-size="17" font-weight="600" fill="#91cdff">20</text>
+<text x="97" y="451" text-anchor="middle" direction="rtl" font-size="14" font-weight="500" fill="#bbc6d8">حالت</text>
+<text x="97" y="477" text-anchor="middle" direction="rtl" font-size="17" font-weight="600" fill="#91cdff">عادی</text>
+<text x="413" y="518" text-anchor="start" direction="rtl" font-size="16" font-weight="500" fill="#bbc6d8">حافظهٔ بازپخش</text>
+<text x="50" y="518" text-anchor="start" direction="ltr" font-size="16" font-weight="500" fill="#f6f7ff">0.0 MB</text>
+<text x="413" y="554" text-anchor="start" direction="rtl" font-size="16" font-weight="500" fill="#bbc6d8">ضبط</text>
+<text x="50" y="554" text-anchor="end" direction="rtl" font-size="16" font-weight="500" fill="#f6f7ff">خاموش</text>
+<text x="413" y="590" text-anchor="start" direction="rtl" font-size="16" font-weight="500" fill="#bbc6d8">فضای آزاد</text>
+<text x="50" y="590" text-anchor="start" direction="ltr" font-size="16" font-weight="500" fill="#f6f7ff">—</text>
+<rect x="43" y="615" width="374" height="42" rx="12" fill="#30445b"/>
+<text x="230" y="642" text-anchor="middle" direction="rtl" font-size="16" font-weight="600" fill="#91cdff">ویدیو و بازپخش</text>
+</svg>

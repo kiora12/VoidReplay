@@ -1,8 +1,10 @@
 # VOID // REPLAY
 
+[English](../dox/en.md) · [Русский](../dox/ru.md) · [简体中文](../dox/zh-CN.md) · [فارسی](../dox/fa.md)
+
 Сохраняйте последние секунды игры одной клавишей или записывайте весь матч. VOID работает в трее Windows 11 x64. Через оверлей можно выбрать игру, настроить звук и пересмотреть момент, не открывая главное окно.
 
-**[Скачать установщик 0.20.0](https://github.com/kiora12/VoidReplay/releases/download/v0.20.0/VoidReplay-0.20.0-Setup-x64.msi)**  ·  **[Скачать портативный ZIP](https://github.com/kiora12/VoidReplay/releases/download/v0.20.0/VoidReplay-0.20.0-win64.zip)**  ·  [Последний выпуск](https://github.com/kiora12/VoidReplay/releases/latest)  ·  [Архив версий](versions.md)
+**[Скачать установщик 0.20.0](https://github.com/kiora12/VoidReplay/releases/download/v0.20.0/VoidReplay-0.20.0-Setup-x64.msi)**  ·  **[Скачать портативный ZIP](https://github.com/kiora12/VoidReplay/releases/download/v0.20.0/VoidReplay-0.20.0-win64.zip)**  ·  [Последний выпуск](https://github.com/kiora12/VoidReplay/releases/latest)  ·  [Архив версий](../.github/versions.md)
 
 > [!IMPORTANT]
 > **Портативную версию сначала распакуйте.** Щёлкните по ZIP правой кнопкой мыши, выберите **«Извлечь всё»** и откройте `VoidReplay.exe` из полученной папки. При запуске прямо из архива Windows может не найти `avcodec-62.dll`. Оставьте EXE и все DLL вместе. Для быстрого доступа создайте ярлык на EXE.
@@ -23,7 +25,7 @@
 
 Сочетания для оверлея, клипов и записи меняются в разделе **Клавиши**.
 
-![Оверлей VOID с виджетами захвата, звука, клипов и параметров](widgets.png)
+![Оверлей VOID с виджетами захвата, звука, клипов и параметров](../assets/widgets-ru.png)
 
 ## Что можно настроить
 

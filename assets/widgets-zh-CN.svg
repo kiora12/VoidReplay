@@ -1,0 +1,134 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="700" viewBox="0 0 900 700" font-family="Segoe UI, Tahoma, Arial, sans-serif"><defs><linearGradient id="glass" x2="1" y2="1"><stop stop-color="#293b50"/><stop offset="1" stop-color="#111521"/></linearGradient></defs>
+<rect x="184" y="15" width="532" height="60" rx="22" fill="url(#glass)"/>
+<text x="212" y="52" text-anchor="start" direction="ltr" font-size="19" font-weight="700" fill="#91cdff">◆  VOID</text>
+<rect x="326" y="25" width="42" height="40" rx="12" fill="#33465a"/>
+<text x="347" y="52" text-anchor="middle" direction="ltr" font-size="22" font-weight="500" fill="#91cdff">◉</text>
+<rect x="381" y="25" width="42" height="40" rx="12" fill="#33465a"/>
+<text x="402" y="52" text-anchor="middle" direction="ltr" font-size="22" font-weight="500" fill="#91cdff">♫</text>
+<rect x="436" y="25" width="42" height="40" rx="12" fill="#33465a"/>
+<text x="457" y="52" text-anchor="middle" direction="ltr" font-size="22" font-weight="500" fill="#91cdff">▷</text>
+<rect x="491" y="25" width="42" height="40" rx="12" fill="#33465a"/>
+<text x="512" y="52" text-anchor="middle" direction="ltr" font-size="22" font-weight="500" fill="#91cdff">≋</text>
+<text x="577" y="52" text-anchor="start" direction="ltr" font-size="16" font-weight="500" fill="#f6f7ff">21:41</text>
+<text x="684" y="53" text-anchor="end" direction="ltr" font-size="23" font-weight="500" fill="#bbc6d8">×</text>
+<rect x="25" y="92" width="410" height="316" rx="23" fill="url(#glass)"/>
+<text x="46" y="126" text-anchor="start" direction="ltr" font-size="19" font-weight="650" fill="#91cdff">捕获</text>
+<text x="409" y="126" text-anchor="end" direction="ltr" font-size="20" font-weight="500" fill="#bbc6d8">⋯    ×</text>
+<rect x="26" y="143" width="408" height="1" rx="0" fill="#425166"/>
+<rect x="43" y="157" width="374" height="42" rx="12" fill="#30445b"/>
+<text x="230" y="184" text-anchor="middle" direction="ltr" font-size="16" font-weight="600" fill="#91cdff">选择游戏窗口</text>
+<text x="47" y="228" text-anchor="start" direction="ltr" font-size="16" font-weight="500" fill="#bbc6d8">录制视频</text>
+<text x="410" y="228" text-anchor="end" direction="ltr" font-size="16" font-weight="500" fill="#f6f7ff">00:00:00</text>
+<rect x="43" y="244" width="374" height="42" rx="12" fill="#30445b"/>
+<text x="230" y="271" text-anchor="middle" direction="ltr" font-size="16" font-weight="600" fill="#91cdff">开始录制   F9</text>
+<text x="47" y="319" text-anchor="start" direction="ltr" font-size="16" font-weight="500" fill="#bbc6d8">即时回放</text>
+<text x="410" y="319" text-anchor="end" direction="ltr" font-size="16" font-weight="500" fill="#f6f7ff">00:00 / 00:30</text>
+<rect x="45" y="331" width="370" height="4" rx="12" fill="#59647b"/>
+<rect x="43" y="350" width="374" height="42" rx="12" fill="#30445b"/>
+<text x="230" y="377" text-anchor="middle" direction="ltr" font-size="16" font-weight="600" fill="#91cdff">保存片段   PgDn</text>
+<rect x="25" y="428" width="410" height="248" rx="23" fill="url(#glass)"/>
+<text x="46" y="462" text-anchor="start" direction="ltr" font-size="19" font-weight="650" fill="#91cdff">音频</text>
+<text x="409" y="462" text-anchor="end" direction="ltr" font-size="20" font-weight="500" fill="#bbc6d8">⋯    ×</text>
+<rect x="26" y="479" width="408" height="1" rx="0" fill="#425166"/>
+<text x="47" y="516" text-anchor="start" direction="ltr" font-size="16" font-weight="500" fill="#bbc6d8">游戏声音</text>
+<text x="410" y="516" text-anchor="end" direction="ltr" font-size="16" font-weight="500" fill="#f6f7ff">100%</text>
+<rect x="193" y="506" width="4" height="10" rx="1" fill="#465368"/>
+<rect x="199" y="506" width="4" height="10" rx="1" fill="#465368"/>
+<rect x="205" y="506" width="4" height="10" rx="1" fill="#465368"/>
+<rect x="211" y="506" width="4" height="10" rx="1" fill="#465368"/>
+<rect x="217" y="506" width="4" height="10" rx="1" fill="#465368"/>
+<rect x="223" y="506" width="4" height="10" rx="1" fill="#465368"/>
+<rect x="229" y="506" width="4" height="10" rx="1" fill="#465368"/>
+<rect x="235" y="506" width="4" height="10" rx="1" fill="#465368"/>
+<rect x="241" y="506" width="4" height="10" rx="1" fill="#465368"/>
+<rect x="247" y="506" width="4" height="10" rx="1" fill="#465368"/>
+<rect x="253" y="506" width="4" height="10" rx="1" fill="#465368"/>
+<rect x="259" y="506" width="4" height="10" rx="1" fill="#465368"/>
+<rect x="265" y="506" width="4" height="10" rx="1" fill="#465368"/>
+<rect x="271" y="506" width="4" height="10" rx="1" fill="#465368"/>
+<rect x="277" y="506" width="4" height="10" rx="1" fill="#465368"/>
+<rect x="283" y="506" width="4" height="10" rx="1" fill="#465368"/>
+<rect x="289" y="506" width="4" height="10" rx="1" fill="#465368"/>
+<rect x="295" y="506" width="4" height="10" rx="1" fill="#465368"/>
+<rect x="301" y="506" width="4" height="10" rx="1" fill="#465368"/>
+<rect x="307" y="506" width="4" height="10" rx="1" fill="#465368"/>
+<rect x="313" y="506" width="4" height="10" rx="1" fill="#465368"/>
+<rect x="319" y="506" width="4" height="10" rx="1" fill="#465368"/>
+<text x="47" y="554" text-anchor="start" direction="ltr" font-size="16" font-weight="500" fill="#bbc6d8">麦克风</text>
+<text x="410" y="554" text-anchor="end" direction="ltr" font-size="16" font-weight="500" fill="#f6f7ff">100%</text>
+<rect x="193" y="544" width="4" height="10" rx="1" fill="#465368"/>
+<rect x="199" y="544" width="4" height="10" rx="1" fill="#465368"/>
+<rect x="205" y="544" width="4" height="10" rx="1" fill="#465368"/>
+<rect x="211" y="544" width="4" height="10" rx="1" fill="#465368"/>
+<rect x="217" y="544" width="4" height="10" rx="1" fill="#465368"/>
+<rect x="223" y="544" width="4" height="10" rx="1" fill="#465368"/>
+<rect x="229" y="544" width="4" height="10" rx="1" fill="#465368"/>
+<rect x="235" y="544" width="4" height="10" rx="1" fill="#465368"/>
+<rect x="241" y="544" width="4" height="10" rx="1" fill="#465368"/>
+<rect x="247" y="544" width="4" height="10" rx="1" fill="#465368"/>
+<rect x="253" y="544" width="4" height="10" rx="1" fill="#465368"/>
+<rect x="259" y="544" width="4" height="10" rx="1" fill="#465368"/>
+<rect x="265" y="544" width="4" height="10" rx="1" fill="#465368"/>
+<rect x="271" y="544" width="4" height="10" rx="1" fill="#465368"/>
+<rect x="277" y="544" width="4" height="10" rx="1" fill="#465368"/>
+<rect x="283" y="544" width="4" height="10" rx="1" fill="#465368"/>
+<rect x="289" y="544" width="4" height="10" rx="1" fill="#465368"/>
+<rect x="295" y="544" width="4" height="10" rx="1" fill="#465368"/>
+<rect x="301" y="544" width="4" height="10" rx="1" fill="#465368"/>
+<rect x="307" y="544" width="4" height="10" rx="1" fill="#465368"/>
+<rect x="313" y="544" width="4" height="10" rx="1" fill="#465368"/>
+<rect x="319" y="544" width="4" height="10" rx="1" fill="#465368"/>
+<text x="47" y="592" text-anchor="start" direction="ltr" font-size="16" font-weight="500" fill="#bbc6d8">语音聊天</text>
+<text x="410" y="592" text-anchor="end" direction="ltr" font-size="16" font-weight="500" fill="#f6f7ff">关闭</text>
+<rect x="193" y="582" width="4" height="10" rx="1" fill="#465368"/>
+<rect x="199" y="582" width="4" height="10" rx="1" fill="#465368"/>
+<rect x="205" y="582" width="4" height="10" rx="1" fill="#465368"/>
+<rect x="211" y="582" width="4" height="10" rx="1" fill="#465368"/>
+<rect x="217" y="582" width="4" height="10" rx="1" fill="#465368"/>
+<rect x="223" y="582" width="4" height="10" rx="1" fill="#465368"/>
+<rect x="229" y="582" width="4" height="10" rx="1" fill="#465368"/>
+<rect x="235" y="582" width="4" height="10" rx="1" fill="#465368"/>
+<rect x="241" y="582" width="4" height="10" rx="1" fill="#465368"/>
+<rect x="247" y="582" width="4" height="10" rx="1" fill="#465368"/>
+<rect x="253" y="582" width="4" height="10" rx="1" fill="#465368"/>
+<rect x="259" y="582" width="4" height="10" rx="1" fill="#465368"/>
+<rect x="265" y="582" width="4" height="10" rx="1" fill="#465368"/>
+<rect x="271" y="582" width="4" height="10" rx="1" fill="#465368"/>
+<rect x="277" y="582" width="4" height="10" rx="1" fill="#465368"/>
+<rect x="283" y="582" width="4" height="10" rx="1" fill="#465368"/>
+<rect x="289" y="582" width="4" height="10" rx="1" fill="#465368"/>
+<rect x="295" y="582" width="4" height="10" rx="1" fill="#465368"/>
+<rect x="301" y="582" width="4" height="10" rx="1" fill="#465368"/>
+<rect x="307" y="582" width="4" height="10" rx="1" fill="#465368"/>
+<rect x="313" y="582" width="4" height="10" rx="1" fill="#465368"/>
+<rect x="319" y="582" width="4" height="10" rx="1" fill="#465368"/>
+<rect x="43" y="615" width="374" height="42" rx="12" fill="#30445b"/>
+<text x="230" y="642" text-anchor="middle" direction="ltr" font-size="16" font-weight="600" fill="#91cdff">混音器和设备</text>
+<rect x="465" y="92" width="410" height="258" rx="23" fill="url(#glass)"/>
+<text x="486" y="126" text-anchor="start" direction="ltr" font-size="19" font-weight="650" fill="#91cdff">片段</text>
+<text x="849" y="126" text-anchor="end" direction="ltr" font-size="20" font-weight="500" fill="#bbc6d8">⋯    ×</text>
+<rect x="466" y="143" width="408" height="1" rx="0" fill="#425166"/>
+<text x="670" y="191" text-anchor="middle" direction="ltr" font-size="34" font-weight="500" fill="#91cdff">▷</text>
+<text x="670" y="229" text-anchor="middle" direction="ltr" font-size="16" font-weight="500" fill="#f6f7ff">尚未保存片段</text>
+<text x="670" y="259" text-anchor="middle" direction="ltr" font-size="16" font-weight="500" fill="#bbc6d8">开启即时回放并按 PgDn</text>
+<rect x="483" y="288" width="374" height="42" rx="12" fill="#30445b"/>
+<text x="670" y="315" text-anchor="middle" direction="ltr" font-size="16" font-weight="600" fill="#91cdff">打开媒体库</text>
+<rect x="465" y="370" width="410" height="306" rx="23" fill="url(#glass)"/>
+<text x="486" y="404" text-anchor="start" direction="ltr" font-size="19" font-weight="650" fill="#91cdff">设置</text>
+<text x="849" y="404" text-anchor="end" direction="ltr" font-size="20" font-weight="500" fill="#bbc6d8">⋯    ×</text>
+<rect x="466" y="421" width="408" height="1" rx="0" fill="#425166"/>
+<text x="535" y="451" text-anchor="middle" direction="ltr" font-size="14" font-weight="500" fill="#bbc6d8">配置</text>
+<text x="535" y="477" text-anchor="middle" direction="ltr" font-size="17" font-weight="600" fill="#91cdff">1080p60</text>
+<text x="669" y="451" text-anchor="middle" direction="ltr" font-size="14" font-weight="500" fill="#bbc6d8">兆比特/秒</text>
+<text x="669" y="477" text-anchor="middle" direction="ltr" font-size="17" font-weight="600" fill="#91cdff">20</text>
+<text x="803" y="451" text-anchor="middle" direction="ltr" font-size="14" font-weight="500" fill="#bbc6d8">模式</text>
+<text x="803" y="477" text-anchor="middle" direction="ltr" font-size="17" font-weight="600" fill="#91cdff">标准</text>
+<text x="487" y="518" text-anchor="start" direction="ltr" font-size="16" font-weight="500" fill="#bbc6d8">回放缓冲区</text>
+<text x="850" y="518" text-anchor="end" direction="ltr" font-size="16" font-weight="500" fill="#f6f7ff">0.0 MB</text>
+<text x="487" y="554" text-anchor="start" direction="ltr" font-size="16" font-weight="500" fill="#bbc6d8">捕获</text>
+<text x="850" y="554" text-anchor="end" direction="ltr" font-size="16" font-weight="500" fill="#f6f7ff">关闭</text>
+<text x="487" y="590" text-anchor="start" direction="ltr" font-size="16" font-weight="500" fill="#bbc6d8">可用空间</text>
+<text x="850" y="590" text-anchor="end" direction="ltr" font-size="16" font-weight="500" fill="#f6f7ff">—</text>
+<rect x="483" y="615" width="374" height="42" rx="12" fill="#30445b"/>
+<text x="670" y="642" text-anchor="middle" direction="ltr" font-size="16" font-weight="600" fill="#91cdff">视频和回放</text>
+</svg>
