@@ -85,6 +85,8 @@ pub struct Status {
     pub peaks: [i32; 3],
     #[serde(default)]
     pub mic_lost: bool,
+    #[serde(default)]
+    pub game_lost: bool,
     pub drops: i32,
     #[serde(default)]
     pub resize_drops: i32,
@@ -786,6 +788,24 @@ impl Controller {
         self.publish_state(t);
     }
 
+    fn audio_lost(&mut self, channel: usize) {
+        if let Some(peak) = self.status.peaks.get_mut(channel) {
+            *peak = 0;
+        }
+        let text = match channel {
+            0 => {
+                self.status.game_lost = true;
+                "Windows не отдала звук игры. Захват продолжается без него."
+            }
+            1 => {
+                self.status.mic_lost = true;
+                "Микрофон недоступен. Захват продолжается без голоса."
+            }
+            _ => "Голосовой чат недоступен. Захват продолжается без него.",
+        };
+        self.note(text);
+    }
+
     fn dropped(&mut self, count: i32, resize: bool) {
         self.status.drops = self.status.drops.saturating_add(count);
         if resize {
@@ -875,11 +895,7 @@ impl Controller {
                                 *slot = percent;
                             }
                         }
-                        CaptureEvent::MicrophoneLost => {
-                            self.status.peaks[1] = 0;
-                            self.status.mic_lost = true;
-                            self.note("Микрофон недоступен. Захват продолжается без голоса.");
-                        }
+                        CaptureEvent::AudioLost { channel } => self.audio_lost(channel),
                         CaptureEvent::Log(text) => {
                             self.publish(Update::Log(text));
                         }
@@ -958,6 +974,21 @@ mod tests {
         assert_eq!(label(false, 5 * US + 50_000), "Клип сохранён");
         assert_eq!(label(false, 9 * US), "Клип сохранён · до паузы");
         assert_eq!(label(true, 5 * US), "Клип сохранён · до паузы");
+    }
+
+    #[test]
+    fn losing_any_input_keeps_the_replay_running() {
+        let mut ctl = replay();
+        let (tx, rx) = bounded(16);
+        ctl.updates = tx;
+        ctl.status.peaks = [40; 3];
+        for channel in 0..3 {
+            ctl.audio_lost(channel);
+        }
+        assert!(ctl.status.replay && ctl.status.active);
+        assert!(ctl.status.game_lost && ctl.status.mic_lost);
+        assert_eq!(ctl.status.peaks, [0; 3]);
+        assert_eq!(rx.try_iter().filter(|u| matches!(u, Update::Info(_))).count(), 3);
     }
 
     #[test]

@@ -508,7 +508,7 @@ fn audio_rows(ui: &Ui, bounds: Rect, palette: Colors, state: &UiState) {
         (
             "wave",
             if settings.audio == "system" { "Звук Windows" } else { "Звук игры" },
-            settings.audio != "off",
+            settings.audio != "off" && !st.game_lost,
         ),
         ("mic", "Микрофон", !st.mic_lost && state.settings.live_mic_enabled(settings)),
         ("chat", "Чат", settings.audio == "game" && settings.chat != 0),
