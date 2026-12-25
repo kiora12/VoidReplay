@@ -246,7 +246,7 @@ Get-Content "$env:LOCALAPPDATA\VoidReplay\void.log" -Encoding UTF8 -Tail 10
 
 ## Сборка
 
-Нужны Rust stable x86_64-pc-windows-msvc, Visual Studio Build Tools с C++ x64 и Windows SDK, VC Redist, LLVM с libclang.dll. Сборка использует Cargo.lock. В PowerShell из корня исходников выполните
+Нужны rustup с целью x86_64-pc-windows-msvc, Visual Studio Build Tools с C++ x64 и Windows SDK, VC Redist, LLVM с libclang.dll. Сборка использует Cargo.lock, версия Rust закреплена в rust-toolchain.toml. В PowerShell из корня исходников выполните
 
 ```powershell
 $env:LIBCLANG_PATH = 'C:\Program Files\LLVM\bin'

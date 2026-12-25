@@ -1801,10 +1801,10 @@ mod tests {
             frame(&ctx, &mut app, vec![press(end, false)]);
             let scale = |i| if target == ALL || i == target { 0.7_f32 } else { 1. };
             for i in 0..ALL {
-                assert_eq!(
-                    app.overlay_layout.get(i).scale,
-                    scale(i) * 100.,
-                    "target {target}, widget {i}"
+                let actual = app.overlay_layout.get(i).scale;
+                assert!(
+                    scale(i).mul_add(-100., actual).abs() < 0.001,
+                    "target {target}, widget {i}, scale {actual}"
                 );
             }
             escape(&ctx, &mut app);
@@ -2089,8 +2089,8 @@ mod tests {
         );
         let mut layout = OverlayLayout::from_settings(&cfg);
         assert!(!layout.widgets_only);
-        assert_eq!(layout.toolbar.dim, 0.);
-        assert_eq!(layout.toolbar.opacity, 84.);
+        assert!(layout.toolbar.dim.abs() < f32::EPSILON);
+        assert!((layout.toolbar.opacity - 84.).abs() < f32::EPSILON);
         layout.toolbar.dim = 23.;
         layout.persist(&mut cfg);
         assert_eq!(OverlayLayout::from_settings(&cfg), layout);
@@ -2216,8 +2216,8 @@ mod tests {
         let mut cfg = Settings::default();
         cfg.other.insert("overlayLayout".into(),serde_json::json!({"audio":{"x":110,"y":95,"tone":"mint","locked":true},"capture":{"scale":991,"opacity":2},"clips":{"hidden":true}}));
         let layout = OverlayLayout::from_settings(&cfg);
-        assert_eq!(layout.capture.scale, 140.);
-        assert_eq!(layout.capture.opacity, 35.);
+        assert!((layout.capture.scale - 140.).abs() < f32::EPSILON);
+        assert!((layout.capture.opacity - 35.).abs() < f32::EPSILON);
         assert!(layout.clips.hidden && !layout.quality.hidden);
         assert!(layout.audio.locked);
         layout.persist(&mut cfg);
