@@ -17,8 +17,8 @@ use std::{
 use crossbeam_channel::{Receiver, Sender, bounded, select};
 use serde::Serialize;
 use void_core::{
-    Budget, CaptureCommand, CaptureEvent, LIMIT, Packet, Request, Settings, Source, Track, TrackId,
-    US, WindowHandle, encoder_reserve, trim_history,
+    Budget, CaptureCommand, CaptureEvent, Packet, Request, Settings, Source, Track, TrackId, US,
+    WindowHandle, encoder_reserve, trim_history,
 };
 use void_platform_win::{
     CaptureMsg,
@@ -514,7 +514,7 @@ impl Controller {
             return;
         }
         let reserve = encoder_reserve(self.cfg.mbps);
-        if self.budget.used().saturating_add(reserve) > LIMIT {
+        if !self.budget.fits(reserve) {
             self.sweep();
         }
         if video_end == 0 || !self.ready() {
@@ -529,7 +529,7 @@ impl Controller {
             self.note("Сохраняются четыре клипа. Подождите завершения");
             return;
         }
-        if self.budget.used().saturating_add(reserve) > LIMIT {
+        if !self.budget.fits(reserve) {
             self.note("Недостаточно места в буфере для нового запроса");
             return;
         }
@@ -645,6 +645,7 @@ impl Controller {
         budget: Budget,
         started: i64,
     ) -> Self {
+        budget.resize(settings.mbps, settings.before);
         Self {
             clock: CaptureClock { started, ..CaptureClock::default() },
             cfg: settings,

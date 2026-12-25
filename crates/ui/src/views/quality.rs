@@ -167,6 +167,11 @@ fn per_hour(cfg: &Settings) -> String {
     format!("{},{} ГБ/ч", tenths / 10, tenths % 10)
 }
 
+fn buffer_size(cfg: &Settings) -> String {
+    let bytes = void_core::history_bytes(cfg.mbps, cfg.before);
+    format!("Буфер повтора · {} ОЗУ", format_bytes(bytes as u64))
+}
+
 fn modes(ui: &mut Ui, c: Colors, cfg: &mut Settings) -> bool {
     let mut changed = false;
     ui.horizontal(|ui| {
@@ -382,6 +387,7 @@ pub fn render(ui: &mut Ui, state: &UiState, commands: &mut Vec<UiCommand>) {
                 changed |= range(ui, c, &mut cfg.before, 1..=90, " с", 61.);
             },
         );
+        hint(ui, c, &buffer_size(&cfg.effective_capture()));
     });
     hint(
         ui,
@@ -554,5 +560,6 @@ mod tests {
         assert_eq!(per_hour(&cfg), "9,1 ГБ/ч");
         cfg.audio = "off".into();
         assert_eq!(per_hour(&cfg), "9,0 ГБ/ч");
+        assert_eq!(buffer_size(&cfg), "Буфер повтора · 83.9 МБ ОЗУ");
     }
 }

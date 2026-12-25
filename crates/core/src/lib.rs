@@ -28,7 +28,7 @@ pub use hotkeys::{HotkeyError, parse_key, validate_keys};
 pub use mp4::{Mp4PrefixError, readable_prefix};
 pub use nal::has_nal;
 pub use ring::{
-    Budget, LIMIT, Packet, Payload, Request, SWEEP_MARGIN, encoder_reserve, trim_history,
+    Budget, Packet, Payload, Request, SWEEP_MARGIN, encoder_reserve, history_bytes, trim_history,
 };
 pub use settings::{Settings, SettingsError};
 pub use types::{

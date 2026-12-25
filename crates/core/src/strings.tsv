@@ -1227,3 +1227,4 @@ VOID завершает работу	VOID is closing	VOID 正在退出	VOID در
 Автозапуск VOID перенесён на новую портативную версию	VOID startup now uses the new portable version	VOID 开机启动已切换至新版便携版	اجرای خودکار VOID به نسخهٔ قابل حمل جدید منتقل شد
 Не удалось обновить ярлык автозапуска	Could not update the startup shortcut	无法更新启动快捷方式	میان‌بر اجرای خودکار به‌روز نشد
 VOID · фоновый процесс завершён	VOID · background process stopped	VOID · 后台进程已停止	VOID · فرایند پس‌زمینه پایان یافت
+ОЗУ	RAM	内存	حافظه
