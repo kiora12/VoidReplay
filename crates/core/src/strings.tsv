@@ -1229,3 +1229,4 @@ VOID завершает работу	VOID is closing	VOID 正在退出	VOID در
 VOID · фоновый процесс завершён	VOID · background process stopped	VOID · 后台进程已停止	VOID · فرایند پس‌زمینه پایان یافت
 ОЗУ	RAM	内存	حافظه
 Прежний размер видео сохранён	Video size left unchanged	视频尺寸保持不变	اندازهٔ ویدیو تغییر نکرد
+Аудиоблок короче заявленной длины	Audio block is shorter than declared	音频块短于声明长度	بلوک صدا کوتاه‌تر از طول اعلام‌شده است
