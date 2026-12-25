@@ -51,6 +51,7 @@ windows-sys = { version = "0.61.2", features = ["Win32_Networking_WinHttp"] }
 windows-collections = "0.3"
 windows = { workspace = true, features = [
     "UI",
+    "Wdk_System_SystemServices",
     "Win32_UI_HiDpi",
     "Foundation",
     "Graphics_Capture",

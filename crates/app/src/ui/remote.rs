@@ -69,10 +69,20 @@ impl Client {
         None
     }
     pub(super) fn send(&self, request: Request) -> Result<()> {
-        let control = matches!(request, Request::Protected(_) | Request::Closing | Request::Quit);
+        let control = matches!(
+            request,
+            Request::Protected(_) | Request::Failed(_) | Request::Closing | Request::Quit
+        );
         self.pipe.tx.post(request, control, |prev, next| {
             matches!((prev, next), (Request::Settings(_, _, false), Request::Settings(_, _, false)))
         })
+    }
+    /// The host outlives this process and shows the reason to the user.
+    pub(super) fn fail(self, error: &anyhow::Error) {
+        if let Err(e) = self.send(Request::Failed(format!("{error:#}"))) {
+            log(&format!("UI · {e}"));
+        }
+        self.finish();
     }
     pub(super) fn finish(self) {
         if let Err(e) = self.send(Request::Closing) {

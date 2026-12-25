@@ -1,6 +1,7 @@
 //! Disposable eframe renderer. Normal captures, hotkeys, notifications and
 //! exports live in host. Local capture is only used by the standalone diagnostics.
 use std::{
+    cell::RefCell,
     collections::VecDeque,
     fs,
     path::{Path, PathBuf},
@@ -21,7 +22,7 @@ use void_platform_win::{self as win, DesktopGuard};
 use void_storage::{self as files, StorageError};
 use void_ui::{UiCommand, UiState, VoidUi};
 
-use crate::{TEST_DATA, data_dir, default_output_dir, log};
+use crate::{TEST_DATA, data_dir, default_output_dir, log, report_failure};
 mod diagnostic;
 mod host;
 mod remote;
@@ -266,7 +267,7 @@ struct VoidApp {
 
 impl VoidApp {
     fn new(
-        bootstrap: Option<(Client, Box<host::Snapshot>, bool)>,
+        bootstrap: Option<Bootstrap>,
         desktop_guard: Option<DesktopGuard>,
         panel: WindowHandle,
         start: Option<bool>,
@@ -1445,6 +1446,8 @@ fn extract_window_handle(cc: &eframe::CreationContext<'_>) -> WindowHandle {
     WindowHandle(0)
 }
 
+type Bootstrap = (Client, Box<host::Snapshot>, bool);
+
 #[allow(clippy::redundant_pub_crate)]
 pub(crate) fn launch() -> Result<()> {
     let args = std::env::args().collect::<Vec<_>>();
@@ -1459,6 +1462,41 @@ pub(crate) fn launch() -> Result<()> {
     } else {
         return host::run(&args);
     };
+    // The app takes the connection only once every fallible step is behind it.
+    let session = RefCell::new(bootstrap);
+    let result = open_panel(&args, diagnostic, &session);
+    if let Err(error) = &result
+        && let Some((client, ..)) = session.take()
+    {
+        client.fail(error);
+    }
+    result
+}
+
+/// Silent for the panel and diagnostics. The host reports the former, and
+/// nobody is there to close a dialog of the latter.
+#[allow(clippy::redundant_pub_crate)]
+pub(crate) fn report_start(args: &[String], error: &anyhow::Error) {
+    if matches!(args.get(1).map(String::as_str), None | Some("--tray" | "--overlay")) {
+        report_failure(host::profile_language(), "VOID не запустился.", &format!("{error:#}"));
+    }
+}
+
+fn log_renderer(cc: &eframe::CreationContext<'_>) {
+    if let Some(state) = &cc.wgpu_render_state {
+        let card = state.adapter.get_info();
+        log(&format!(
+            "Панель · {} · {:?} · {:?} · {}",
+            card.name, card.backend, card.device_type, card.driver_info
+        ));
+    }
+}
+
+fn open_panel(
+    args: &[String],
+    diagnostic: bool,
+    session: &RefCell<Option<Bootstrap>>,
+) -> Result<()> {
     if diagnostic {
         let dir = PathBuf::from(args.get(2).context("Нужна папка проверки")?)
             .canonicalize()?
@@ -1467,19 +1505,20 @@ pub(crate) fn launch() -> Result<()> {
         let _ = TEST_DATA.set(dir);
     }
     player::clean_temp();
-    let player_check = player_check::Check::from_args(&args)?;
+    let player_check = player_check::Check::from_args(args)?;
     #[cfg(windows)]
     let _media_runtime = win::playback::Player::ui_runtime()?;
     // Only the cold, exclusive hotkey path is pre-armed by the recorder.
     // The guard belongs to the creation closure until the first paint, so
     // even failed device initialization unwinds on the native UI thread.
     #[cfg(windows)]
-    let warmup = bootstrap
+    let warmup = session
+        .borrow()
         .as_ref()
         .filter(|(client, _, overlay)| *overlay && client.reserved)
         .and_then(|(client, _, _)| client.origin)
         .and_then(win::desktop::warm_fullscreen);
-    let start = bootstrap.as_ref().filter(|(_, _, overlay)| *overlay).map(|_| true);
+    let start = session.borrow().as_ref().filter(|(_, _, overlay)| *overlay).map(|_| true);
     let mut options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(if diagnostic {
@@ -1513,7 +1552,8 @@ pub(crate) fn launch() -> Result<()> {
             let _ = EGUI_CTX.set(cc.egui_ctx.clone());
             void_ui::theme::windows_fonts(&cc.egui_ctx);
             let hwnd = extract_window_handle(cc);
-            let desktop_guard = if bootstrap.is_some() {
+            log_renderer(cc);
+            let desktop_guard = if session.borrow().is_some() {
                 let guard = DesktopGuard::frontend(hwnd, wake)?;
                 if start.is_some() {
                     win::desktop::block_panel_show(true);
@@ -1530,7 +1570,7 @@ pub(crate) fn launch() -> Result<()> {
             } else {
                 None
             };
-            let mut app = VoidApp::new(bootstrap, desktop_guard, hwnd, start);
+            let mut app = VoidApp::new(session.take(), desktop_guard, hwnd, start);
             #[cfg(windows)]
             {
                 app.warmup = warmup;

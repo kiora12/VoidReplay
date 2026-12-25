@@ -1196,6 +1196,11 @@ MP4 вместо	MP4 instead of	已保存为 MP4，原格式为	فرمت MP4 ب�
 Не удалось запросить защиту окон VOID	Could not request exclusion of VOID windows from capture	无法请求在捕获中排除 VOID 窗口	درخواست مستثنی کردن پنجره‌های VOID از ضبط ناموفق بود
 Оверлей · Windows не разрешила передачу фокуса	Overlay · Windows blocked the focus change	游戏叠加层 · Windows 阻止了焦点切换	پنل شناور · ویندوز اجازهٔ انتقال تمرکز را نداد
 Интерфейс закрылся. Откройте его снова через трей	Interface closed. Reopen it from the system tray	界面已关闭，请从系统托盘重新打开	رابط بسته شد. آن را دوباره از سینی سیستم باز کنید
+VOID не запустился	VOID could not start	VOID 无法启动	VOID اجرا نشد
+Панель VOID не открылась	The VOID panel did not open	VOID 面板未能打开	پنل VOID باز نشد
+Панель не ответила за 12 секунд	The panel did not respond within 12 seconds	面板在 12 秒内没有响应	پنل ظرف ۱۲ ثانیه پاسخ نداد
+Процесс панели завершился раньше времени	The panel process exited unexpectedly	面板进程意外退出	فرایند پنل پیش از موعد پایان یافت
+Подробности в журнале	Details are in the log	详细信息见日志	جزئیات در گزارش
 В режиме «Только клипы» запись видео отключена	Video recording is off in Clips only mode	仅片段模式下已禁用录像	در حالت «فقط کلیپ» ضبط ویدیو غیرفعال است
 Настройка повтора не сохранена	Could not save your replay preference	无法保存即时回放设置	تنظیم بازپخش ذخیره نشد
 Источник не удалось запомнить. При следующем запуске выберите его вручную	Could not save the source. Select it manually next time you start VOID	无法记住所选来源，请在下次启动时手动选择	منبع ذخیره نشد. در اجرای بعدی آن را دستی انتخاب کنید

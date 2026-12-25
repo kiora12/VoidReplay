@@ -15,6 +15,7 @@ pub mod game;
 pub mod job;
 pub mod playback;
 pub mod releases;
+pub mod system;
 pub mod video;
 
 pub use capture::{CaptureMsg, spawn_audio, spawn_video};

@@ -633,6 +633,22 @@ mod imp {
         selection::available(&cards, encoder_present)
     }
 
+    pub(super) fn graphics_cards() -> Vec<String> {
+        let mut lines = Vec::new();
+        match create_factory() {
+            Ok(factory) => {
+                let cards = adapters::enumerate(&factory, |problem| lines.push(problem));
+                lines.extend(
+                    cards
+                        .iter()
+                        .map(|card| format!("{} · {}", card.name(), card.device.driver_info())),
+                );
+            }
+            Err(error) => lines.push(error.to_string()),
+        }
+        lines
+    }
+
     fn check_sdr(dxgi: &IDXGIFactory1, display: HMONITOR) -> Result<(), PlatformError> {
         if display.is_invalid() {
             return Ok(());
@@ -1716,6 +1732,11 @@ pub fn available_encoders() -> Vec<Encoder> {
     {
         vec![Encoder::Auto, Encoder::Cpu]
     }
+}
+
+#[cfg(windows)]
+pub(crate) fn graphics_cards() -> Vec<String> {
+    imp::graphics_cards()
 }
 
 /// Keep WinRT initialized on the recorder thread between captures.

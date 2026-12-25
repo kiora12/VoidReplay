@@ -2,7 +2,7 @@
 //! renderer. Only the tray, hotkeys and native notification use the Win32 pump.
 use super::{
     Scan, TEST_DATA, bind, config_path, data_dir, default_output_dir, files, fs, log, past_instant,
-    save_settings, transport::Link, win,
+    report_failure, save_settings, transport::Link, win,
 };
 use anyhow::{Context, Result, ensure};
 use crossbeam_channel::{Receiver, Sender, TryRecvError, bounded};
@@ -10,9 +10,12 @@ use serde::{Deserialize, Serialize};
 use std::{
     path::PathBuf,
     process::{Child, Command},
+    thread::JoinHandle,
     time::{Duration, Instant},
 };
-use void_core::{Budget, CaptureCommand, ProcessId, Settings, Source, WindowHandle};
+use void_core::{
+    Budget, CaptureCommand, ProcessId, Settings, Source, WindowHandle, locale::Language,
+};
 use void_engine::{Session, Status, Update};
 use void_platform_win::desktop::FullscreenOrigin;
 use void_platform_win::{DesktopGuard, SingleInstanceGuard};
@@ -97,6 +100,7 @@ pub(super) enum Request {
     Share(PathBuf, f64, f64, void_core::export::Edit),
     Recover,
     Checked(bool, bool, String),
+    Failed(String),
     Closing,
     Quit,
 }
@@ -195,6 +199,7 @@ struct Frontend {
     sent: Instant,
     ready: bool,
     started: Instant,
+    failure: Option<String>,
 }
 impl Frontend {
     fn send(&self, event: Event) -> Result<()> {
@@ -211,6 +216,12 @@ impl Frontend {
             } else if self.origin.is_some() && self.mode.actual {
                 win::desktop::dismiss_fullscreen(self.process.id());
             }
+        }
+    }
+    /// The first reason wins. A panel that has already worked did not fail to start.
+    fn fail(&mut self, reason: &str) {
+        if !self.ready && self.failure.is_none() {
+            self.failure = Some(reason.to_owned());
         }
     }
 }
@@ -266,6 +277,7 @@ struct Host {
     auto_seen: u32,
     auto_path: String,
     checked: Option<(bool, bool)>,
+    report: Option<JoinHandle<()>>,
     diagnostic: bool,
     desktop: DesktopGuard,
 }
@@ -335,6 +347,7 @@ impl Host {
             auto_seen: 0,
             auto_path,
             checked: None,
+            report: None,
             diagnostic,
             desktop,
         }
@@ -372,6 +385,17 @@ impl Host {
             self.message = text;
         }
         self.dirty = true;
+    }
+    /// The dialog runs on its own thread, so capture and the tray keep working.
+    fn report(&mut self, reason: String) {
+        if self.diagnostic || self.report.as_ref().is_some_and(|open| !open.is_finished()) {
+            return;
+        }
+        let language = Language::from_code(&self.settings.language);
+        self.report = std::thread::Builder::new()
+            .name("void-report".into())
+            .spawn(move || report_failure(language, "Панель VOID не открылась.", &reason))
+            .ok();
     }
     fn persist(&mut self) -> Result<()> {
         if !self.diagnostic {
@@ -644,6 +668,7 @@ impl Host {
             sent: Instant::now(),
             ready: false,
             started: Instant::now(),
+            failure: None,
         });
         log(&format!("UI start pid={pid} overlay={overlay}"));
         let state = self.snapshot();
@@ -670,6 +695,7 @@ impl Host {
         let pid = old.process.id();
         let exit = old.process.try_wait().ok().flatten();
         let graceful = old.closing.is_some() && exit.is_some_and(|code| code.success());
+        let failure = old.failure.take();
         drop(old);
         win::video::finish_fullscreen();
         win::video::set_ui_process(0);
@@ -689,8 +715,13 @@ impl Host {
             "UI exit pid={pid} closed={graceful} code={exit:?} capture={}",
             self.status.active
         ));
-        if !graceful && !self.quitting {
-            self.say("Интерфейс закрылся. Откройте его снова через трей.");
+        if !self.quitting {
+            if let Some(reason) = failure {
+                log(&format!("Панель не открылась · {reason}"));
+                self.report(reason);
+            } else if !graceful {
+                self.say("Интерфейс закрылся. Откройте его снова через трей.");
+            }
         }
         if self.pending.is_some()
             && !self.quitting
@@ -1102,6 +1133,29 @@ impl Host {
         }
         self.updates.command(action)
     }
+    fn windows_changed(
+        &mut self,
+        generation: u64,
+        handles: Vec<usize>,
+        overlay: usize,
+        show_id: u64,
+        opening: bool,
+    ) {
+        if let Some(ui) = &mut self.ui {
+            ui.generation = generation;
+            ui.windows = handles.into_iter().map(WindowHandle).collect();
+            ui.ready = true;
+            ui.mode.report(show_id, opening, overlay != 0);
+            if show_id == ui.mode.show_id && !opening && overlay == 0 {
+                win::video::finish_fullscreen();
+            }
+            win::desktop::set_ui_overlay(WindowHandle(overlay));
+            if ui.mode.take_dismissal(show_id) {
+                ui.close();
+            }
+        }
+        self.invalidate_filter();
+    }
     fn request(&mut self, msg: Request) -> Result<()> {
         self.dirty = true;
         match msg {
@@ -1135,20 +1189,7 @@ impl Host {
                         && (overlay == 0 || handles.contains(&overlay)),
                     "Неверный список окон VOID"
                 );
-                if let Some(ui) = &mut self.ui {
-                    ui.generation = generation;
-                    ui.windows = handles.into_iter().map(WindowHandle).collect();
-                    ui.ready = true;
-                    ui.mode.report(show_id, opening, overlay != 0);
-                    if show_id == ui.mode.show_id && !opening && overlay == 0 {
-                        win::video::finish_fullscreen();
-                    }
-                    win::desktop::set_ui_overlay(WindowHandle(overlay));
-                    if ui.mode.take_dismissal(show_id) {
-                        ui.close();
-                    }
-                }
-                self.invalidate_filter();
+                self.windows_changed(generation, handles, overlay, show_id, opening);
             }
             Request::Message(text) => self.say(text),
             Request::Share(path, start, end, edit) => {
@@ -1191,6 +1232,11 @@ impl Host {
                     self.checked = Some((overlay, hidden));
                 }
             }
+            Request::Failed(reason) => {
+                if let Some(ui) = &mut self.ui {
+                    ui.fail(&reason);
+                }
+            }
             Request::Closing => {
                 if let Some(ui) = &mut self.ui {
                     ui.closing.get_or_insert_with(Instant::now);
@@ -1230,8 +1276,11 @@ impl Host {
         };
         let exited = matches!(ui.process.try_wait(), Ok(Some(_)));
         if !ui.ready && ui.started.elapsed() > Duration::from_secs(12) && ui.closing.is_none() {
+            ui.fail("Панель не ответила за 12 секунд.");
             ui.close();
-            log("Истекло время запуска панели VOID");
+        }
+        if eof && ui.closing.is_none() {
+            ui.fail("Процесс панели завершился раньше времени.");
         }
         if (exited && eof) || ui.closing.is_some_and(|at| at.elapsed() > Duration::from_secs(3)) {
             self.released();
@@ -1339,6 +1388,30 @@ impl Host {
     }
 }
 
+pub(super) fn profile_language() -> Language {
+    fs::read(config_path())
+        .ok()
+        .and_then(|bytes| Settings::from_profile(&bytes).ok())
+        .map(|(cfg, _)| Language::from_code(&cfg.language))
+        .unwrap_or_default()
+}
+
+fn log_system() {
+    log(&format!(
+        "VOID {} · фоновый процесс pid={}",
+        env!("CARGO_PKG_VERSION"),
+        std::process::id()
+    ));
+    log(&format!("Windows, сборка {}", win::system::windows_build()));
+    let cards = win::system::graphics_cards();
+    if cards.is_empty() {
+        log("Видеокарта не найдена, доступна только программная отрисовка");
+    }
+    for card in cards {
+        log(&format!("Видеокарта · {card}"));
+    }
+}
+
 pub(super) fn run(args: &[String]) -> Result<()> {
     let kind = args.get(1).map(String::as_str);
     let diagnostic = kind == Some("--check-host");
@@ -1355,30 +1428,20 @@ pub(super) fn run(args: &[String]) -> Result<()> {
         let guard = if tray {
             SingleInstanceGuard::acquire_silent()
         } else {
-            SingleInstanceGuard::acquire(overlay, || {
-                fs::read(config_path())
-                    .ok()
-                    .and_then(|bytes| Settings::from_profile(&bytes).ok())
-                    .map(|(cfg, _)| void_core::locale::Language::from_code(&cfg.language))
-                    .unwrap_or_default()
-            })
+            SingleInstanceGuard::acquire(overlay, profile_language)
         };
         if guard.is_none() {
             return Ok(());
         }
         guard
     };
+    log_system();
     #[cfg(windows)]
     let _runtime = win::video::recorder_runtime()?;
     let desktop = DesktopGuard::background(diagnostic)?;
     let mut host = Host::new(desktop, diagnostic);
     win::set_tray_mode(0, &host.settings.language);
     host.skip_running_game = tray && args.get(2).is_some_and(|s| s == "--after-update");
-    log(&format!(
-        "VOID {} · фоновый процесс pid={}",
-        env!("CARGO_PKG_VERSION"),
-        std::process::id()
-    ));
     if let Err(err) = host.keys(&host.settings, false) {
         host.say(err.to_string());
     }

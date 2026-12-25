@@ -91,14 +91,15 @@ mod imp {
                     GetForegroundWindow, GetWindow, GetWindowDisplayAffinity, GetWindowLongPtrW,
                     GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, HTTRANSPARENT,
                     HWND_TOPMOST, IDI_APPLICATION, IsChild, IsIconic, IsWindowVisible, KillTimer,
-                    LWA_ALPHA, LoadIconW, MA_NOACTIVATE, MB_ICONINFORMATION, MB_OK, MB_RIGHT,
-                    MB_RTLREADING, MF_SEPARATOR, MF_STRING, MSG, MWMO_INPUTAVAILABLE, MessageBoxW,
-                    MsgWaitForMultipleObjectsEx, PM_REMOVE, PeekMessageW, PostMessageW,
-                    QS_ALLINPUT, RegisterClassW, RegisterWindowMessageW, SW_HIDE, SWP_FRAMECHANGED,
-                    SWP_NOACTIVATE, SWP_NOCOPYBITS, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE,
-                    SWP_NOZORDER, SWP_SHOWWINDOW, SetForegroundWindow, SetLayeredWindowAttributes,
-                    SetTimer, SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos,
-                    ShowWindow, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage,
+                    LWA_ALPHA, LoadIconW, MA_NOACTIVATE, MB_ICONERROR, MB_ICONINFORMATION, MB_OK,
+                    MB_RIGHT, MB_RTLREADING, MB_SETFOREGROUND, MESSAGEBOX_STYLE, MF_SEPARATOR,
+                    MF_STRING, MSG, MWMO_INPUTAVAILABLE, MessageBoxW, MsgWaitForMultipleObjectsEx,
+                    PM_REMOVE, PeekMessageW, PostMessageW, QS_ALLINPUT, RegisterClassW,
+                    RegisterWindowMessageW, SW_HIDE, SWP_FRAMECHANGED, SWP_NOACTIVATE,
+                    SWP_NOCOPYBITS, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER,
+                    SWP_SHOWWINDOW, SetForegroundWindow, SetLayeredWindowAttributes, SetTimer,
+                    SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos, ShowWindow,
+                    TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage,
                     WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WM_APP, WM_ERASEBKGND, WM_HOTKEY,
                     WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_NCHITTEST, WM_NULL, WM_PAINT, WM_QUIT,
                     WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_EX_APPWINDOW, WS_EX_LAYERED,
@@ -205,24 +206,32 @@ mod imp {
                     };
                 } else {
                     // This is the only case where a secondary instance needs the profile.
-                    let language = language();
-                    let message = wide(&language.text(
+                    message_box(
+                        language(),
                         "VOID уже запущен. Для обновления сохраните нужные моменты, выберите «Выйти» в трее и снова запустите VOID.",
-                    ));
-                    let mut flags = MB_OK | MB_ICONINFORMATION;
-                    if language.rtl() {
-                        flags |= MB_RTLREADING | MB_RIGHT;
-                    }
-                    // SAFETY: the terminated message remains alive until the dialog closes.
-                    unsafe {
-                        MessageBoxW(None, PCWSTR(message.as_ptr()), w!("VOID//REPLAY"), flags);
-                    };
+                        MB_ICONINFORMATION,
+                    );
                 }
                 drop(owned);
                 return None;
             }
             Some(Self { _mutex: Some(owned) })
         }
+    }
+
+    fn message_box(language: Language, text: &str, icon: MESSAGEBOX_STYLE) {
+        let message = wide(&language.text(text));
+        let mut flags = MB_OK | MB_SETFOREGROUND | icon;
+        if language.rtl() {
+            flags |= MB_RTLREADING | MB_RIGHT;
+        }
+        // SAFETY: the terminated message remains alive until the dialog closes.
+        unsafe { MessageBoxW(None, PCWSTR(message.as_ptr()), w!("VOID//REPLAY"), flags) };
+    }
+
+    /// Tell the user why VOID could not start. Blocks until the dialog closes.
+    pub fn report_failure(language: Language, text: &str) {
+        message_box(language, text, MB_ICONERROR);
     }
 
     /// Give a known child process permission to activate its own UI, if
@@ -3366,6 +3375,8 @@ mod imp {
         }
     }
 
+    pub const fn report_failure(_language: void_core::locale::Language, _text: &str) {}
+
     #[must_use]
     pub const fn allow_foreground(_pid: u32) -> bool {
         false
@@ -3553,9 +3564,10 @@ pub use imp::{
     capture_windows, clear_overlay_background, dismiss_fullscreen, find_overlay,
     find_overlay_hidden, fullscreen_origin, hide_notice, notice_target, overlay_affinity,
     panel_hidden, passive_overlay, pending_handoff, position_overlay, protect_new_glass,
-    pump_background, refresh_overlay_display, restore_focus, set_indicator, set_overlay_regions,
-    set_root, set_ui_overlay, share_glass, share_notice, test_glass, test_notice, test_open,
-    test_overlay_background, test_overlay_edge, test_overlay_regions, test_passive_overlay,
+    pump_background, refresh_overlay_display, report_failure, restore_focus, set_indicator,
+    set_overlay_regions, set_root, set_ui_overlay, share_glass, share_notice, test_glass,
+    test_notice, test_open, test_overlay_background, test_overlay_edge, test_overlay_regions,
+    test_passive_overlay,
 };
 
 #[cfg(windows)]
