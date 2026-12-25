@@ -1214,6 +1214,7 @@ impl VoidApp {
             live: self.live.clone(),
             sources: self.sources.clone(),
             mics: self.mics.clone(),
+            windows: win::system::windows_build(),
             mic_test: self.mic_check.as_ref().map(win::audio::MicCheck::status),
             clips: Arc::clone(&self.clips),
             thumbnails,

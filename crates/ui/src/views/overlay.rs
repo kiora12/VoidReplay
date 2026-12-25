@@ -777,6 +777,7 @@ fn entrance(elapsed: f32, i: usize) -> f32 {
 impl VoidUi {
     fn pane_for(&self, widget: Option<usize>) -> bool {
         self.widget_blur()
+            && self.windows.system_backdrop()
             && !self.reduced_effects
             && widget.is_none_or(|i| {
                 let limit = if i == 0 { BAR_OPACITY } else { CARD_OPACITY };
@@ -1245,6 +1246,9 @@ fn edit_widget(app: &mut VoidUi, ctx: &Context, state: &UiState, out: &mut Vec<U
                             ("Размытие только под виджетами", &mut app.overlay_layout.widgets_only),
                             ("Анимация появления", &mut app.overlay_layout.animate),
                         ] {
+                            if !app.windows.system_backdrop() && name == "Размытие только под виджетами" {
+                                continue;
+                            }
                             ui.horizontal(|ui| {
                                 ui.label(tr(ui,name));
                                 ui.with_layout(
@@ -2209,6 +2213,38 @@ mod tests {
         }
         assert_eq!(draw(&mut app, &state), (mask.clone(), mask));
         assert_eq!(layout, app.overlay_layout);
+    }
+
+    #[test]
+    fn windows_10_overlay_keeps_its_shape_without_asking_for_a_backdrop() {
+        let surfaces = |build| {
+            let ctx = Context::default();
+            let mut app = VoidUi::new();
+            let state = UiState {
+                overlay: true,
+                windows: void_core::WindowsBuild(build),
+                ..Default::default()
+            };
+            let mut surfaces = (Vec::new(), Vec::new());
+            for _ in 0..20 {
+                ctx.run_ui(
+                    RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1920., 1080.))),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        let _ = app.render(ui, &state);
+                        surfaces = app.overlay_surfaces(&ctx);
+                    },
+                )
+                .drop_without_applying_deltas();
+            }
+            assert!(app.widget_blur(), "the saved preference must survive");
+            surfaces
+        };
+        let (mask, glass) = surfaces(26_100);
+        assert_eq!(mask, glass);
+        assert_eq!(surfaces(19_045), (mask, Vec::new()));
     }
 
     #[test]
