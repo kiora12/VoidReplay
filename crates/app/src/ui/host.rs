@@ -1402,7 +1402,12 @@ fn log_system() {
         env!("CARGO_PKG_VERSION"),
         std::process::id()
     ));
-    log(&format!("Windows, сборка {}", win::system::windows_build()));
+    let build = win::system::windows_build();
+    log(&format!(
+        "Windows, сборка {build} · рамка захвата отключается: {} · стекло: {}",
+        build.borderless_capture(),
+        build.system_backdrop()
+    ));
     let cards = win::system::graphics_cards();
     if cards.is_empty() {
         log("Видеокарта не найдена, доступна только программная отрисовка");
