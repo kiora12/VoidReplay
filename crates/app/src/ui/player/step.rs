@@ -58,8 +58,8 @@ pub(super) mod tests {
             let at = std::time::Instant::now();
             let mut last = None;
             loop {
-                if let Some(f) = p.poll(Duration::from_millis(15))? {
-                    last = Some(f.bgra);
+                if let Some(mut f) = p.poll(Duration::from_millis(15))? {
+                    last = Some(std::mem::take(&mut f.bgra));
                 }
                 if last.is_some() && at.elapsed() > Duration::from_millis(300) {
                     break;
