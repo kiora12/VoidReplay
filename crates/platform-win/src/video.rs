@@ -1339,7 +1339,8 @@ mod imp {
         let started = unsafe { GetTickCount64() };
         let mut next_health = started.saturating_add(1000);
         let mut next_mode = started;
-        let mut mode = input::DesktopMode::default();
+        let windows = crate::system::windows_build();
+        let mut mode = input::DesktopMode::new(windows);
         let mut watch = None;
         let mut cadence = input::Cadence::default();
         let mut next_warning = started;
@@ -1440,7 +1441,7 @@ mod imp {
                 };
                 if changed {
                     if display != Some(screen) {
-                        mode = input::DesktopMode::default();
+                        mode = input::DesktopMode::new(windows);
                     }
                     current_display = screen.handle;
                     display = Some(screen);

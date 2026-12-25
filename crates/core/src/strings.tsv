@@ -409,6 +409,7 @@ H.264 и AAC. Быстрое сохранение без конвертации	
 При долгом простое повтор ждёт активности и продолжает работу автоматически. Для следующего клипа нужно до 3 секунд нового видео	After prolonged inactivity, replay waits and resumes automatically. The next clip needs up to 3 seconds of fresh video	长时间无操作时回放会暂停，恢复操作后自动继续。下一段片段需要最多 3 秒的新画面	پس از وقفهٔ طولانی بازپخش خودکار ادامه می‌یابد. کلیپ بعدی تا ۳ ثانیه ویدیوی تازه نیاز دارد
 Рамка захвата	Capture border	捕获边框	کادر ضبط
 Захват без жёлтой рамки	Capture without yellow border	隐藏黄色捕获边框	ضبط بدون کادر زرد
+Эта версия Windows показывает жёлтую рамку при записи окна и рабочего стола. Чтобы записать полноэкранную игру без рамки, выберите монитор	This version of Windows shows a yellow border when recording a window or the desktop. To record a fullscreen game without it, select the monitor	此版本的 Windows 在录制窗口和桌面时会显示黄色边框。要录制没有边框的全屏游戏，请选择显示器	این نسخهٔ Windows هنگام ضبط پنجره و دسکتاپ کادر زرد نشان می‌دهد. برای ضبط بازی تمام‌صفحه بدون کادر، نمایشگر را انتخاب کنید
 VOID запрашивает режим без рамки для каждого сеанса. Если Windows требует разрешение, предоставьте его и перезапустите захват	VOID requests borderless capture each session. If Windows asks, grant permission and restart capture	VOID 每次捕获都会请求隐藏边框。如 Windows 提示，请授予权限并重新启动捕获	برنامه در هر نوبت اجازهٔ ضبط بدون کادر می‌خواهد. اگر ویندوز درخواست کرد، اجازه دهید و ضبط را دوباره شروع کنید
 Разрешить	Allow	允许	اجازه دادن
 Изменить	Change	更改	تغییر

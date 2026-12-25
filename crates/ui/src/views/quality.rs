@@ -366,6 +366,41 @@ fn advanced(ui: &mut Ui, state: &UiState, c: Colors, cfg: &mut Settings, changed
         });
 }
 
+fn capture_border(ui: &mut Ui, c: Colors, state: &UiState, commands: &mut Vec<UiCommand>) {
+    title(ui, "Рамка захвата");
+    card(ui, c, |ui| {
+        if !state.windows.borderless_capture() {
+            hint(
+                ui,
+                c,
+                "Эта версия Windows показывает жёлтую рамку при записи окна и рабочего стола. Чтобы записать полноэкранную игру без рамки, выберите монитор.",
+            );
+            return;
+        }
+        row(
+            ui,
+            128.,
+            |ui| {
+                ui.label(tr(ui, "Захват без жёлтой рамки"));
+                hint(
+                    ui,
+                    c,
+                    "VOID запрашивает режим без рамки для каждого сеанса. Если Windows требует разрешение, предоставьте его и перезапустите захват.",
+                );
+            },
+            |ui| {
+                let (rect, _) = ui.allocate_exact_size(vec2(128., 36.), egui::Sense::hover());
+                if crate::design::Action::new("Разрешить", "video")
+                    .draw(ui, rect, c, "border-permission")
+                    .clicked()
+                {
+                    commands.push(UiCommand::AllowBorderless);
+                }
+            },
+        );
+    });
+}
+
 pub fn render(ui: &mut Ui, state: &UiState, commands: &mut Vec<UiCommand>) {
     let mut cfg = state.settings.clone();
     let c = theme::colors(&cfg.theme, &cfg.accent);
@@ -395,30 +430,7 @@ pub fn render(ui: &mut Ui, state: &UiState, commands: &mut Vec<UiCommand>) {
         "При долгом простое повтор ждёт активности и продолжает работу автоматически. Для следующего клипа нужно до 3 секунд нового видео.",
     );
     ui.add_space(8.);
-    title(ui, "Рамка захвата");
-    card(ui, c, |ui| {
-        row(
-            ui,
-            128.,
-            |ui| {
-                ui.label(tr(ui, "Захват без жёлтой рамки"));
-                hint(
-                    ui,
-                    c,
-                    "VOID запрашивает режим без рамки для каждого сеанса. Если Windows требует разрешение, предоставьте его и перезапустите захват.",
-                );
-            },
-            |ui| {
-                let (rect, _) = ui.allocate_exact_size(vec2(128., 36.), egui::Sense::hover());
-                if crate::design::Action::new("Разрешить", "video")
-                    .draw(ui, rect, c, "border-permission")
-                    .clicked()
-                {
-                    commands.push(UiCommand::AllowBorderless);
-                }
-            },
-        );
-    });
+    capture_border(ui, c, state, commands);
     ui.add_space(8.);
     title(ui, "Папка записей");
     card(ui, c, |ui| {
