@@ -1461,8 +1461,7 @@ pub(super) fn profile_language() -> Language {
     fs::read(config_path())
         .ok()
         .and_then(|bytes| Settings::from_profile(&bytes).ok())
-        .map(|(cfg, _)| Language::from_code(&cfg.language))
-        .unwrap_or_default()
+        .map_or_else(Language::default, |(cfg, _)| Language::from_code(&cfg.language))
 }
 
 fn log_system() {

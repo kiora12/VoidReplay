@@ -1213,8 +1213,10 @@ impl VoidApp {
     }
 
     fn snapshot(&self, overlay: bool) -> UiState {
-        let (thumbnails, hover_preview) =
-            self.thumbs.lock().map(|t| (Arc::clone(&t.ids), t.preview())).unwrap_or_default();
+        let (thumbnails, hover_preview) = self
+            .thumbs
+            .lock()
+            .map_or_else(|_| <_>::default(), |t| (Arc::clone(&t.ids), t.preview()));
         UiState {
             encoders: self.encoders.clone(),
             settings: self.settings.clone(),

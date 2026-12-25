@@ -628,8 +628,7 @@ mod imp {
 
     pub(super) fn available_encoders() -> Vec<Encoder> {
         let cards = create_factory()
-            .map(|factory| adapters::enumerate(&factory, |_| {}))
-            .unwrap_or_default();
+            .map_or_else(|_| Vec::new(), |factory| adapters::enumerate(&factory, |_| {}));
         selection::available(&cards, encoder_present)
     }
 

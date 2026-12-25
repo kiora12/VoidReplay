@@ -18,7 +18,7 @@ const LIMIT: usize = 2048;
 
 impl Window {
     fn read(path: &Path, seek: Option<f64>, stop: &AtomicBool) -> Result<Self, StorageError> {
-        let start = seek.map(|t| format!("{t:.6}")).unwrap_or_default();
+        let start = seek.map_or_else(String::new, |t| format!("{t:.6}"));
         let data = run_cancellable(
             tool("ffprobe")?
                 .args([

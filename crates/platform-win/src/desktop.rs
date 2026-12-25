@@ -3297,8 +3297,7 @@ mod imp {
         }
         let exe = PathBuf::from(&path_str)
             .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
+            .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
         // Exclude the sibling process even though its PID differs. A game or
         // editor with "VoidReplay" merely in its window title remains available.
         if is_void_executable(&exe) {
