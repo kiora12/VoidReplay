@@ -1200,6 +1200,10 @@ VOID не запустился	VOID could not start	VOID 无法启动	VOID اج�
 Панель VOID не открылась	The VOID panel did not open	VOID 面板未能打开	پنل VOID باز نشد
 Панель не ответила за 12 секунд	The panel did not respond within 12 seconds	面板在 12 秒内没有响应	پنل ظرف ۱۲ ثانیه پاسخ نداد
 Процесс панели завершился раньше времени	The panel process exited unexpectedly	面板进程意外退出	فرایند پنل پیش از موعد پایان یافت
+Нужна Windows 10 версии 2004 или новее. Обновите систему	Windows 10 version 2004 or later is required. Update your system	需要 Windows 10 版本 2004 或更高版本。请更新系统	به Windows 10 نسخهٔ 2004 یا جدیدتر نیاز است. سیستم را به‌روزرسانی کنید
+Сейчас установлена сборка	Installed build	当前系统内部版本	نسخهٔ ساخت نصب‌شده
+Windows не скрывает окна VOID от записи экрана. Остановите запись монитора, чтобы открыть панель	Windows cannot hide VOID windows from screen recording. Stop recording the monitor to open the panel	Windows 无法在屏幕录制中隐藏 VOID 窗口。请停止录制显示器后再打开面板	Windows نمی‌تواند پنجره‌های VOID را از ضبط صفحه پنهان کند. برای باز کردن پنل، ضبط نمایشگر را متوقف کنید
+Программная отрисовка недоступна	Software rendering is unavailable	软件显示模式不可用	رندر نرم‌افزاری در دسترس نیست
 Подробности в журнале	Details are in the log	详细信息见日志	جزئیات در گزارش
 В режиме «Только клипы» запись видео отключена	Video recording is off in Clips only mode	仅片段模式下已禁用录像	در حالت «فقط کلیپ» ضبط ویدیو غیرفعال است
 Настройка повтора не сохранена	Could not save your replay preference	无法保存即时回放设置	تنظیم بازپخش ذخیره نشد

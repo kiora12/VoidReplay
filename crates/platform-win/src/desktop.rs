@@ -1347,10 +1347,10 @@ mod imp {
                 return Err(PlatformError::msg("Окно управления уже создано"));
             }
             register_desktop_class()?;
-            // SAFETY: panel is owned by this UI thread. Protect before first paint.
-            unsafe { SetWindowDisplayAffinity(panel, WDA_EXCLUDEFROMCAPTURE) }.map_err(|e| {
-                PlatformError::Win32 { action: "SetWindowDisplayAffinity", detail: e.to_string() }
-            })?;
+            // Protect before the first paint. The panel stays usable without it:
+            // the app reads the result back and the host never records it.
+            // SAFETY: panel is owned by this UI thread.
+            let _ = unsafe { SetWindowDisplayAffinity(panel, WDA_EXCLUDEFROMCAPTURE) };
             DESKTOP.with(|cell| {
                 *cell.borrow_mut() = Some(DesktopState {
                     panel,

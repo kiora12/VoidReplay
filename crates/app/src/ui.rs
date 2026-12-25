@@ -1482,6 +1482,20 @@ pub(crate) fn report_start(args: &[String], error: &anyhow::Error) {
     }
 }
 
+/// WARP ships with every Windows 10 and still composes the transparent overlay.
+#[cfg(windows)]
+fn software_adapter(
+    adapters: &[eframe::wgpu::Adapter],
+    surface: Option<&eframe::wgpu::Surface<'_>>,
+) -> std::result::Result<eframe::wgpu::Adapter, String> {
+    adapters
+        .iter()
+        .filter(|card| card.get_info().device_type == eframe::wgpu::DeviceType::Cpu)
+        .find(|card| surface.is_none_or(|target| card.is_surface_supported(target)))
+        .cloned()
+        .ok_or_else(|| "Программная отрисовка недоступна".to_owned())
+}
+
 fn log_renderer(cc: &eframe::CreationContext<'_>) {
     if let Some(state) = &cc.wgpu_render_state {
         let card = state.adapter.get_info();
@@ -1538,6 +1552,9 @@ fn open_panel(
         setup.instance_descriptor.backends = eframe::wgpu::Backends::DX12;
         setup.instance_descriptor.backend_options.dx12.presentation_system =
             eframe::wgpu::Dx12SwapchainKind::DxgiFromVisual;
+        if args.iter().any(|arg| arg == "--software") {
+            setup.native_adapter_selector = Some(Arc::new(software_adapter));
+        }
     }
     if diagnostic {
         log("UI start");

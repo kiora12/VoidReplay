@@ -21,13 +21,25 @@ use void_platform_win::desktop::FullscreenOrigin;
 use void_platform_win::{DesktopGuard, SingleInstanceGuard};
 use void_storage::StorageError;
 
+const EXPOSED: &str = "Windows не скрывает окна VOID от записи экрана. Остановите запись монитора, чтобы открыть панель.";
+
 mod check;
 mod resume;
 mod updates;
 
 #[cfg(test)]
 mod tests {
-    use super::Mode;
+    use super::{Mode, Renderer};
+
+    #[test]
+    fn software_renderer_is_tried_once_per_failed_start() {
+        let mut renderer = Renderer::default();
+        assert!(renderer.retry());
+        assert_eq!(renderer, Renderer::Software);
+        assert!(!renderer.retry());
+        assert_eq!(renderer, Renderer::Hardware);
+        assert!(renderer.retry());
+    }
 
     #[test]
     fn toggle_uses_confirmed_mode_unless_an_open_is_pending() {
@@ -88,12 +100,22 @@ mod tests {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub(super) enum Request {
-    PrepareFullscreen { show_id: u64, viewport: usize },
+    PrepareFullscreen {
+        show_id: u64,
+        viewport: usize,
+    },
     Settings(u64, Box<Settings>, bool),
     Editing(bool),
     Capture(CaptureCommand, i64),
     Update(void_core::updates::Action),
-    Windows { generation: u64, handles: Vec<usize>, overlay: usize, show_id: u64, opening: bool },
+    Windows {
+        generation: u64,
+        handles: Vec<usize>,
+        overlay: usize,
+        show_id: u64,
+        opening: bool,
+        protected: bool,
+    },
     Protected(u64),
     Message(String),
     Trim(PathBuf, f64, f64),
@@ -236,6 +258,25 @@ impl Drop for Frontend {
     }
 }
 
+/// A broken driver can stop the panel from opening. Try the software renderer
+/// once, then tell the user and start over from the graphics card.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum Renderer {
+    #[default]
+    Hardware,
+    Software,
+}
+
+impl Renderer {
+    const fn retry(&mut self) -> bool {
+        *self = match self {
+            Self::Hardware => Self::Software,
+            Self::Software => Self::Hardware,
+        };
+        matches!(self, Self::Software)
+    }
+}
+
 struct Pending {
     cmd: CaptureCommand,
     at: i64,
@@ -278,6 +319,9 @@ struct Host {
     auto_path: String,
     checked: Option<(bool, bool)>,
     report: Option<JoinHandle<()>>,
+    renderer: Renderer,
+    /// Windows refused to hide the last panel from capture.
+    exposed: bool,
     diagnostic: bool,
     desktop: DesktopGuard,
 }
@@ -348,6 +392,8 @@ impl Host {
             auto_path,
             checked: None,
             report: None,
+            renderer: Renderer::default(),
+            exposed: false,
             diagnostic,
             desktop,
         }
@@ -610,10 +656,19 @@ impl Host {
             self.dirty = true;
         }
     }
+    fn records_monitor(&self) -> bool {
+        let source = match &self.live {
+            Some(live) => &live.source,
+            None if self.pending.is_some() => &self.settings.source,
+            None => return false,
+        };
+        source.starts_with("m:")
+    }
     fn open(&mut self, overlay: bool) -> Result<()> {
         if self.quitting {
             return Ok(());
         }
+        ensure!(!self.exposed || !self.records_monitor(), "{EXPOSED}");
         // A renderer can take a few frames to start. Keep the identity of the
         // game at the hotkey, so an intervening Alt+Tab cancels this request.
         let origin =
@@ -642,6 +697,9 @@ impl Host {
         }
         let mut cmd = Command::new(std::env::current_exe()?);
         cmd.arg("--frontend").stderr(std::process::Stdio::null());
+        if self.renderer == Renderer::Software {
+            cmd.arg("--software");
+        }
         let (process, pipe) = Link::spawn(&mut cmd)?;
         let pid = process.id();
         win::video::set_ui_process(pid);
@@ -696,6 +754,7 @@ impl Host {
         let exit = old.process.try_wait().ok().flatten();
         let graceful = old.closing.is_some() && exit.is_some_and(|code| code.success());
         let failure = old.failure.take();
+        let overlay = old.mode.overlay();
         drop(old);
         win::video::finish_fullscreen();
         win::video::set_ui_process(0);
@@ -717,8 +776,12 @@ impl Host {
         ));
         if !self.quitting {
             if let Some(reason) = failure {
-                log(&format!("Панель не открылась · {reason}"));
-                self.report(reason);
+                log(&format!("Панель не открылась · {:?} · {reason}", self.renderer));
+                if self.renderer.retry() {
+                    self.reopen.get_or_insert(overlay);
+                } else {
+                    self.report(reason);
+                }
             } else if !graceful {
                 self.say("Интерфейс закрылся. Откройте его снова через трей.");
             }
@@ -1141,6 +1204,10 @@ impl Host {
         show_id: u64,
         opening: bool,
     ) {
+        if self.exposed && self.records_monitor() {
+            self.say(EXPOSED);
+            self.hide();
+        }
         if let Some(ui) = &mut self.ui {
             ui.generation = generation;
             ui.windows = handles.into_iter().map(WindowHandle).collect();
@@ -1182,13 +1249,14 @@ impl Host {
                 }
             }
             Request::Protected(_) => {}
-            Request::Windows { generation, handles, overlay, show_id, opening } => {
+            Request::Windows { generation, handles, overlay, show_id, opening, protected } => {
                 ensure!(
                     handles.len() <= 20
                         && !handles.contains(&0)
                         && (overlay == 0 || handles.contains(&overlay)),
                     "Неверный список окон VOID"
                 );
+                self.exposed = !protected;
                 self.windows_changed(generation, handles, overlay, show_id, opening);
             }
             Request::Message(text) => self.say(text),
@@ -1441,6 +1509,11 @@ pub(super) fn run(args: &[String]) -> Result<()> {
         guard
     };
     log_system();
+    let build = win::system::windows_build();
+    ensure!(
+        build.supported(),
+        "Нужна Windows 10 версии 2004 или новее. Обновите систему. Сейчас установлена сборка {build}"
+    );
     #[cfg(windows)]
     let _runtime = win::video::recorder_runtime()?;
     let desktop = DesktopGuard::background(diagnostic)?;
