@@ -14,8 +14,8 @@ use std::{
 use crate::types::{TrackId, US};
 
 const MIN_LIMIT: usize = 512 * 1024 * 1024;
-/// Seconds of new video that fit while a slow disk still owns the exported history.
-const EXPORT_SECONDS: usize = 30;
+/// Seconds of new media that fit in memory while the disk does not respond.
+pub const STALL_SECONDS: usize = 30;
 pub const SWEEP_MARGIN: usize = 4_000_000;
 
 /// Video bitrate plus 2 Mbit/s for every audio track.
@@ -61,7 +61,7 @@ impl Budget {
     /// Exports of the previous session may still own memory. Count it on top.
     pub fn resize(&self, mbps: i32, seconds: i64) {
         let limit = history_bytes(mbps, seconds)
-            .saturating_add(total_mbps(mbps) * 125_000 * EXPORT_SECONDS)
+            .saturating_add(total_mbps(mbps) * 125_000 * STALL_SECONDS)
             .saturating_add(encoder_reserve(mbps))
             .saturating_add(SWEEP_MARGIN)
             .max(MIN_LIMIT)
@@ -283,8 +283,7 @@ mod tests {
             let budget = Budget::default();
             budget.resize(mbps, seconds);
             let reserve = encoder_reserve(mbps);
-            let stalled =
-                history_bytes(mbps, seconds) + total_mbps(mbps) * 125_000 * EXPORT_SECONDS;
+            let stalled = history_bytes(mbps, seconds) + total_mbps(mbps) * 125_000 * STALL_SECONDS;
             let (mut idr_list, mut ring) = history(&budget);
             budget.set_used_for_test(stalled);
             trim_history(&mut idr_list, &mut ring, &VecDeque::new(), &budget, 0, reserve);

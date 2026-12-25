@@ -17,8 +17,8 @@ use std::{
 use crossbeam_channel::{Receiver, Sender, bounded, select};
 use serde::Serialize;
 use void_core::{
-    Budget, CaptureCommand, CaptureEvent, Packet, Request, Settings, Source, Track, TrackId, US,
-    WindowHandle, encoder_reserve, trim_history,
+    Budget, CaptureCommand, CaptureEvent, Packet, Request, STALL_SECONDS, Settings, Source, Track,
+    TrackId, US, WindowHandle, encoder_reserve, trim_history,
 };
 use void_platform_win::{
     CaptureMsg,
@@ -162,6 +162,14 @@ impl Drop for Session {
     fn drop(&mut self) {
         self.stop();
     }
+}
+
+/// Queued packets share their payloads with the replay ring.
+fn writer_capacity(fps: i32, tracks: usize) -> usize {
+    // 48 kHz audio in blocks of 1024 samples.
+    const AAC_PER_SECOND: usize = 47;
+    let video = usize::try_from(fps).unwrap_or(120);
+    (video + tracks.saturating_sub(1) * AAC_PER_SECOND) * STALL_SECONDS
 }
 
 enum Target {
@@ -324,7 +332,7 @@ impl Controller {
     }
 
     fn start_writer(&mut self) -> bool {
-        let (tx, rx) = bounded(768);
+        let (tx, rx) = bounded(writer_capacity(self.cfg.fps, self.tracks.len()));
         let job = self.job(self.recording_game.clone());
         let out = self.out.clone();
         if let Err(error) = thread::Builder::new().name("VOID record".into()).spawn(move || {
@@ -1116,6 +1124,30 @@ mod tests {
         assert_eq!(Target::from_source(&source).label(), "editor.exe");
         source.monitor = true;
         assert!(matches!(Target::from_source(&source), Target::Monitor(WindowHandle(1))));
+    }
+
+    #[test]
+    fn recording_survives_a_stalled_disk() {
+        for fps in [30, 60, 120] {
+            let mut ctl = replay();
+            let audio = [TrackId::Mix, TrackId::Game, TrackId::Mic, TrackId::Chat];
+            let (tx, rx) = bounded(writer_capacity(fps, audio.len() + 1));
+            ctl.writer = Some(tx);
+            ctl.running_from = Some(0);
+            ctl.status.recording = true;
+            for n in 0..i64::from(fps) * 29 {
+                ctl.write(&sample(TrackId::Video, n * US / i64::from(fps), n == 0));
+            }
+            for n in 0..29 * 48_000 / 1024 {
+                for track in audio {
+                    ctl.write(&sample(track, n * 1024 * US / 48_000, true));
+                }
+            }
+            assert!(ctl.status.recording && ctl.writer.is_some(), "{fps} fps");
+            drop(rx);
+            ctl.write(&sample(TrackId::Video, 30 * US, false));
+            assert!(!ctl.status.recording && ctl.writer.is_none());
+        }
     }
 
     #[test]
