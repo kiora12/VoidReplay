@@ -221,6 +221,13 @@ fn run(shared: &Mutex<Mailbox>, rx: &Receiver<()>, ctx: &egui::Context) {
     }
 }
 
+/// Copies outlive a renderer that crashed or was killed while closing.
+pub(super) fn clean_temp() {
+    let _ = thread::Builder::new()
+        .name("void-temp".into())
+        .spawn(|| compat::sweep(&std::env::temp_dir()));
+}
+
 struct Worker {
     shared: Arc<Mutex<Mailbox>>,
     tx: Sender<()>,

@@ -1466,6 +1466,7 @@ pub(crate) fn launch() -> Result<()> {
         fs::create_dir_all(&dir)?;
         let _ = TEST_DATA.set(dir);
     }
+    player::clean_temp();
     let player_check = player_check::Check::from_args(&args)?;
     #[cfg(windows)]
     let _media_runtime = win::playback::Player::ui_runtime()?;
