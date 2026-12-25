@@ -468,18 +468,20 @@ mod imp {
                 ended: self.ended,
             })
         }
+        /// On failure the current picture size stays in use until the next switch.
         pub fn set_fullscreen(&mut self, fullscreen: bool) -> Result<()> {
-            if self.fullscreen != fullscreen {
-                if self.output.is_some() {
-                    let width = self.session.NaturalVideoWidth()?;
-                    let height = self.session.NaturalVideoHeight()?;
-                    if fit(width, height, fullscreen) != fit(width, height, self.fullscreen) {
-                        self.output = Some(Output::new(width, height, fullscreen)?);
-                        // A paused decoder won't emit another callback until playback resumes.
-                        self.flags.fetch_or(FRAME, Ordering::Release);
-                    }
+            if self.fullscreen == fullscreen {
+                return Ok(());
+            }
+            self.fullscreen = fullscreen;
+            if let Some(current) = &self.output {
+                let width = self.session.NaturalVideoWidth()?;
+                let height = self.session.NaturalVideoHeight()?;
+                if fit(width, height, fullscreen) != (current.width, current.height) {
+                    self.output = Some(Output::new(width, height, fullscreen)?);
+                    // A paused decoder won't emit another callback until playback resumes.
+                    self.flags.fetch_or(FRAME, Ordering::Release);
                 }
-                self.fullscreen = fullscreen;
             }
             Ok(())
         }

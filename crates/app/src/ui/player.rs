@@ -123,7 +123,7 @@ fn run(shared: &Mutex<Mailbox>, rx: &Receiver<()>, ctx: &egui::Context) {
             let _ = rx.try_recv();
             (m.serial, std::mem::take(&mut m.commands), m.fullscreen)
         };
-        let forced = !commands.is_empty();
+        let mut forced = !commands.is_empty();
         if matches!(commands.first(), Some(Cmd::Open { .. } | Cmd::Close)) {
             player = None;
             idle = false;
@@ -152,7 +152,10 @@ fn run(shared: &Mutex<Mailbox>, rx: &Receiver<()>, ctx: &egui::Context) {
                 }
             }
             let Some(p) = &mut player else { return Ok(None) };
-            p.set_fullscreen(fullscreen)?;
+            if let Err(e) = p.set_fullscreen(fullscreen) {
+                warning = Some(format!("Прежний размер видео сохранён · {e}"));
+                forced = true;
+            }
             let frame = p.poll(poll_interval(forced, idle))?;
             if !forced && frame.is_none() && last.elapsed() < Duration::from_millis(150) {
                 return Ok(None);
