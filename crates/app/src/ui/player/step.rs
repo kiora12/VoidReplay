@@ -3,6 +3,7 @@
 //! not decode order) on the player worker and seek to adjacent samples.
 use super::{Cmd, Player};
 use anyhow::{Context, Result, ensure};
+use std::sync::atomic::{AtomicBool, Ordering};
 use void_storage::FrameIndex;
 
 #[derive(Default)]
@@ -12,7 +13,12 @@ pub(super) struct Timeline {
 }
 
 impl Timeline {
-    pub(super) fn apply(&mut self, player: Option<&mut Player>, cmd: &Cmd) -> Result<()> {
+    pub(super) fn apply(
+        &mut self,
+        player: Option<&mut Player>,
+        cmd: &Cmd,
+        stop: &AtomicBool,
+    ) -> Result<()> {
         match cmd {
             Cmd::Open { path, .. } => *self = Self { index: FrameIndex::new(path), cursor: None },
             Cmd::Close => *self = Self::default(),
@@ -22,7 +28,10 @@ impl Timeline {
                 let state = p.state()?;
                 ensure!(state.paused && state.duration > 0., "Поставьте видео на паузу");
                 let pos = self.cursor.unwrap_or(state.position);
-                let next = self.index.resolve(pos, *delta)?;
+                let next = match self.index.resolve(pos, *delta, stop) {
+                    Err(_) if stop.load(Ordering::Acquire) => return Ok(()),
+                    next => next?,
+                };
                 // Round a microsecond-precision PTS up, never into its predecessor.
                 p.seek(next + 0.000_001)?;
                 self.cursor = Some(next);
@@ -43,7 +52,8 @@ pub(super) mod tests {
         let mut p = Player::open(&path, 0.)?;
         p.mute(true)?;
         let mut t = Timeline::default();
-        t.apply(None, &Cmd::Open { path, at_secs: 0. })?;
+        let stop = AtomicBool::new(false);
+        t.apply(None, &Cmd::Open { path, at_secs: 0. }, &stop)?;
         let read = |p: &mut Player| -> Result<_> {
             let at = std::time::Instant::now();
             let mut last = None;
@@ -64,7 +74,7 @@ pub(super) mod tests {
         let start = read(&mut p)?;
         let mut frames = Vec::new();
         for (dir, want) in [(1, 1.016_667), (1, 1.050), (-1, 1.016_667), (-1, 1.)] {
-            t.apply(Some(&mut p), &Cmd::Step(dir))?;
+            t.apply(Some(&mut p), &Cmd::Step(dir), &stop)?;
             frames.push(read(&mut p)?);
             let s = p.state()?;
             eprintln!("frame {want:.6} position {:.7}", s.position);
