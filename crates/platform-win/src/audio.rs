@@ -844,7 +844,7 @@ mod imp {
         }
         let mut mic = Vec::new();
         let mut mix = Vec::new();
-        while let Ok(crate::CaptureMsg::Packet(pkt)) = rx.try_recv() {
+        while let Ok(void_core::CaptureMsg::Packet(pkt)) = rx.try_recv() {
             let track = if pkt.track == TrackId::Mic { &mut mic } else { &mut mix };
             track.push((pkt.pts_us, pkt.duration_us));
         }

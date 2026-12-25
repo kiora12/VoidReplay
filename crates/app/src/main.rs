@@ -124,8 +124,14 @@ fn self_test(args: &[String]) -> Result<()> {
     settings.validate(&src, |_| false)?;
 
     let (rtx, results) = crossbeam_channel::bounded(128);
-    let mut session =
-        Session::start(settings, src, CaptureCommand::Replay, rtx.clone(), Budget::default());
+    let mut session = Session::start(
+        win::WindowsCapture,
+        settings,
+        src,
+        CaptureCommand::Replay,
+        rtx.clone(),
+        Budget::default(),
+    );
     let start = win::now();
     let mut done = 0_usize;
     let mut status = Status::default();

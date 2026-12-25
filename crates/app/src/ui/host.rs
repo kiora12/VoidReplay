@@ -1001,6 +1001,7 @@ impl Host {
         };
         self.replay.begin(&target, cmd, automatic);
         self.session = Some(Session::start(
+            win::WindowsCapture,
             profile,
             target,
             cmd,

@@ -6,6 +6,7 @@
 pub mod encoder;
 pub use encoder::Encoder;
 pub mod audio_dsp;
+pub mod capture;
 pub mod compat;
 pub mod export;
 pub mod frame_clock;
@@ -24,6 +25,7 @@ pub mod updates;
 pub use audio_dsp::{
     AUDIO_BLOCK_FRAMES, AUDIO_SAMPLE_RATE, PcmAlignmentWindow, StereoFrame, StereoLookaheadLimiter,
 };
+pub use capture::{Capture, CaptureJob, CaptureMsg};
 pub use compat::WindowsBuild;
 pub use frame_clock::FrameClock;
 pub use hotkeys::{HotkeyError, parse_key, validate_keys};

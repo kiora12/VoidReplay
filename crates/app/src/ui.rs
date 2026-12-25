@@ -472,7 +472,14 @@ impl VoidApp {
         self.status.active = true;
         self.status.replay = matches!(cmd, CaptureCommand::Replay);
         self.status.recording = matches!(cmd, CaptureCommand::Record);
-        self.session = Some(Session::start(capture, target, cmd, out_tx, self.budget.clone()));
+        self.session = Some(Session::start(
+            win::WindowsCapture,
+            capture,
+            target,
+            cmd,
+            out_tx,
+            self.budget.clone(),
+        ));
         Ok(())
     }
 
